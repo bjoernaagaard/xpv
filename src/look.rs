@@ -19,8 +19,8 @@ use crate::color::{
 use crate::compare::compare_pngs;
 use crate::harness::prepare_target;
 use crate::report::{
-    ChecklistItem, DomMetrics, LookReport, LookRequest, MeasuredTable, MeasuredText, VisualDefect,
-    ensure_parent_dir, is_http_url, sort_defects, summarize_defects,
+    ChecklistItem, DefectRule, DomMetrics, LookReport, LookRequest, MeasuredTable, MeasuredText,
+    VisualDefect, ensure_parent_dir, is_http_url, sort_defects, summarize_defects,
 };
 
 /// Parses a `WIDTHxHEIGHT` viewport string (minimum `100x100`, e.g. `1280x720`).
@@ -52,20 +52,12 @@ pub(crate) fn analyze_dom_metrics(
     check_palette_colors(metrics, catalog, &mut defects);
     check_tables(metrics, catalog, &mut defects);
     if metrics.content_area_ratio > 0.0 && metrics.content_area_ratio < 0.15 {
-        defects.push(VisualDefect::from_catalog(
-            catalog,
-            "wasted-whitespace",
-            Tier::Ugly,
-            "dom",
-            "document",
-            format!(
+        defects.push(VisualDefect::from_catalog(catalog, DefectRule { rule_id: "wasted-whitespace", tier: Tier::Ugly, source: "dom", fix: "Tighten outer margins or resize figure container to fill the viewport cleanly." }, "document", format!(
                 "content covers {:.1}% of {}x{} viewport",
                 metrics.content_area_ratio * 100.0,
                 metrics.viewport_width,
                 metrics.viewport_height
-            ),
-            "Tighten outer margins or resize figure container to fill the viewport cleanly.",
-        ));
+            )));
     }
     sort_defects(&mut defects);
     defects
@@ -90,23 +82,27 @@ fn check_single_text_item(
     if item.font_size_px < 10.0 {
         defects.push(VisualDefect::from_catalog(
             catalog,
-            "tiny-axis-labels",
-            Tier::Bad,
-            "dom",
+            DefectRule {
+                rule_id: "tiny-axis-labels",
+                tier: Tier::Bad,
+                source: "dom",
+                fix: "Raise label font size to at least 11px for legibility.",
+            },
             item.selector.clone(),
             format!("{:.1}px font on \"{}\"", item.font_size_px, item.text),
-            "Raise label font size to at least 11px for legibility.",
         ));
     }
     if item.rotation_deg > 15.0 {
         defects.push(VisualDefect::from_catalog(
             catalog,
-            "rotated-ticks",
-            Tier::Bad,
-            "dom",
+            DefectRule {
+                rule_id: "rotated-ticks",
+                tier: Tier::Bad,
+                source: "dom",
+                fix: "Switch to horizontal bars or abbreviate labels so text reads horizontally.",
+            },
             item.selector.clone(),
             format!("{:.0}deg rotation on \"{}\"", item.rotation_deg, item.text),
-            "Switch to horizontal bars or abbreviate labels so text reads horizontally.",
         ));
     }
     if item.x < -1.0
@@ -116,15 +112,17 @@ fn check_single_text_item(
     {
         defects.push(VisualDefect::from_catalog(
             catalog,
-            "clipped-text",
-            Tier::Bad,
-            "dom",
+            DefectRule {
+                rule_id: "clipped-text",
+                tier: Tier::Bad,
+                source: "dom",
+                fix: "Increase container padding or shorten label so it fits inside the viewport.",
+            },
             item.selector.clone(),
             format!(
                 "text \"{}\" extends outside {}x{} viewport",
                 item.text, metrics.viewport_width, metrics.viewport_height
             ),
-            "Increase container padding or shorten label so it fits inside the viewport.",
         ));
     }
     check_text_contrast_and_case(item, catalog, defects);
@@ -144,16 +142,18 @@ fn check_text_contrast_and_case(
         if ratio < min_ratio {
             defects.push(VisualDefect::from_catalog(
                 catalog,
-                "low-contrast",
-                Tier::Bad,
-                "dom",
+                DefectRule {
+                    rule_id: "low-contrast",
+                    tier: Tier::Bad,
+                    source: "dom",
+                    fix: &format!(
+                        "Darken or lighten text color to reach at least {min_ratio:.1}:1 contrast."
+                    ),
+                },
                 item.selector.clone(),
                 format!(
                     "{ratio:.2}:1 WCAG contrast ({} on {}) for \"{}\"",
                     item.color, item.background, item.text
-                ),
-                format!(
-                    "Darken or lighten text color to reach at least {min_ratio:.1}:1 contrast."
                 ),
             ));
         }
@@ -162,12 +162,14 @@ fn check_text_contrast_and_case(
     if letters.len() >= 10 && letters.iter().all(|c| c.is_uppercase()) {
         defects.push(VisualDefect::from_catalog(
             catalog,
-            "all-caps-text",
-            Tier::Ugly,
-            "dom",
+            DefectRule {
+                rule_id: "all-caps-text",
+                tier: Tier::Ugly,
+                source: "dom",
+                fix: "Use sentence case instead of all-caps for faster reading.",
+            },
             item.selector.clone(),
             format!("ALL CAPS label \"{}\"", item.text),
-            "Use sentence case instead of all-caps for faster reading.",
         ));
     }
 }
@@ -183,15 +185,7 @@ fn check_text_collisions(
             if rects_overlap(a, b)
                 && reported_pairs.insert((a.selector.clone(), b.selector.clone()))
             {
-                defects.push(VisualDefect::from_catalog(
-                    catalog,
-                    "label-collision",
-                    Tier::Bad,
-                    "dom",
-                    format!("{} <-> {}", a.selector, b.selector),
-                    format!("overlapping text \"{}\" and \"{}\"", a.text, b.text),
-                    "Reposition, stagger, or shorten labels so bounding boxes do not collide.",
-                ));
+                defects.push(VisualDefect::from_catalog(catalog, DefectRule { rule_id: "label-collision", tier: Tier::Bad, source: "dom", fix: "Reposition, stagger, or shorten labels so bounding boxes do not collide." }, format!("{} <-> {}", a.selector, b.selector), format!("overlapping text \"{}\" and \"{}\"", a.text, b.text)));
             }
         }
     }
@@ -231,42 +225,28 @@ fn check_palette_colors(
         .collect();
 
     if chromatic.len() > 8 {
-        defects.push(VisualDefect::from_catalog(
-            catalog,
-            "too-many-colors",
-            Tier::Bad,
-            "dom",
-            "svg",
-            format!("{} distinct chromatic series colors", chromatic.len()),
-            "Limit categorical color encodings to 6–8 distinct hues and group minor series.",
-        ));
+        defects.push(VisualDefect::from_catalog(catalog, DefectRule { rule_id: "too-many-colors", tier: Tier::Bad, source: "dom", fix: "Limit categorical color encodings to 6–8 distinct hues and group minor series." }, "svg", format!("{} distinct chromatic series colors", chromatic.len())));
     }
 
     for (i, &(c1, s1, rgb1, area1)) in chromatic.iter().enumerate() {
         if area1 > 4000.0 && is_oversaturated_fill(rgb1) {
             defects.push(VisualDefect::from_catalog(
                 catalog,
-                "oversaturated-fill",
-                Tier::Ugly,
-                "dom",
+                DefectRule {
+                    rule_id: "oversaturated-fill",
+                    tier: Tier::Ugly,
+                    source: "dom",
+                    fix: "Desaturate large filled areas to lower visual vibration.",
+                },
                 s1,
                 format!("high OKLab chroma fill {c1} over {area1:.0}px^2"),
-                "Desaturate large filled areas to lower visual vibration.",
             ));
         }
         for &(c2, s2, rgb2, _) in chromatic.iter().skip(i + 1) {
             let modes = cvd_collisions(rgb1, rgb2);
             if !modes.is_empty() {
                 let mode_list: Vec<String> = modes.iter().map(ToString::to_string).collect();
-                defects.push(VisualDefect::from_catalog(
-                    catalog,
-                    "cvd-collision",
-                    Tier::Bad,
-                    "dom",
-                    format!("{s1} <-> {s2}"),
-                    format!("{c1} and {c2} collapse under {}", mode_list.join(", ")),
-                    "Use a CVD-safe palette (Okabe-Ito or viridis) and pair color with labels or line styles.",
-                ));
+                defects.push(VisualDefect::from_catalog(catalog, DefectRule { rule_id: "cvd-collision", tier: Tier::Bad, source: "dom", fix: "Use a CVD-safe palette (Okabe-Ito or viridis) and pair color with labels or line styles." }, format!("{s1} <-> {s2}"), format!("{c1} and {c2} collapse under {}", mode_list.join(", "))));
             }
         }
     }
@@ -282,63 +262,73 @@ fn check_single_table(tbl: &MeasuredTable, catalog: &BookCatalog, defects: &mut 
     if tbl.vertical_border_cells > 0 {
         defects.push(VisualDefect::from_catalog(
             catalog,
-            "table-vertical-rules",
-            Tier::Ugly,
-            "dom",
+            DefectRule {
+                rule_id: "table-vertical-rules",
+                tier: Tier::Ugly,
+                source: "dom",
+                fix: "Remove vertical table gridlines and separate columns with whitespace.",
+            },
             tbl.selector.clone(),
             format!(
                 "{}/{} cells draw vertical borders",
                 tbl.vertical_border_cells, tbl.total_cells
             ),
-            "Remove vertical table gridlines and separate columns with whitespace.",
         ));
     }
     if tbl.zebra_striping {
         defects.push(VisualDefect::from_catalog(
             catalog,
-            "table-zebra-striping",
-            Tier::Ugly,
-            "dom",
+            DefectRule {
+                rule_id: "table-zebra-striping",
+                tier: Tier::Ugly,
+                source: "dom",
+                fix: "Drop zebra striping and use whitespace or subtle horizontal row dividers.",
+            },
             tbl.selector.clone(),
             format!("alternating row shading across {} rows", tbl.rows),
-            "Drop zebra striping and use whitespace or subtle horizontal row dividers.",
         ));
     }
     if tbl.left_aligned_numbers > 0 {
         defects.push(VisualDefect::from_catalog(
             catalog,
-            "table-number-alignment",
-            Tier::Bad,
-            "dom",
+            DefectRule {
+                rule_id: "table-number-alignment",
+                tier: Tier::Bad,
+                source: "dom",
+                fix: "Right-align numeric columns with tabular-nums so decimal places line up.",
+            },
             tbl.selector.clone(),
             format!(
                 "{}/{} numeric cells are left-aligned",
                 tbl.left_aligned_numbers, tbl.total_numbers
             ),
-            "Right-align numeric columns with tabular-nums so decimal places line up.",
         ));
     }
     if tbl.min_padding_px < 4.0 && tbl.total_cells > 0 {
         defects.push(VisualDefect::from_catalog(
             catalog,
-            "table-cramped-cells",
-            Tier::Ugly,
-            "dom",
+            DefectRule {
+                rule_id: "table-cramped-cells",
+                tier: Tier::Ugly,
+                source: "dom",
+                fix: "Add at least 6px vertical and 8px horizontal cell padding.",
+            },
             tbl.selector.clone(),
             format!("minimum cell padding {:.1}px (< 4px)", tbl.min_padding_px),
-            "Add at least 6px vertical and 8px horizontal cell padding.",
         ));
     }
     for header in &tbl.headers {
         if header.contains('_') && !header.contains(' ') {
             defects.push(VisualDefect::from_catalog(
                 catalog,
-                "table-raw-header",
-                Tier::Ugly,
-                "dom",
+                DefectRule {
+                    rule_id: "table-raw-header",
+                    tier: Tier::Ugly,
+                    source: "dom",
+                    fix: "Replace snake_case column names with human-readable labels and units.",
+                },
                 tbl.selector.clone(),
                 format!("raw identifier header \"{header}\""),
-                "Replace snake_case column names with human-readable labels and units.",
             ));
         }
     }

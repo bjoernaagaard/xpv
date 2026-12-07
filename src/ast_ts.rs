@@ -9,7 +9,7 @@ use ast_grep_language::SupportLang;
 use regex::Regex;
 
 use crate::catalog::{BookCatalog, Tier};
-use crate::report::{VisualDefect, dedup_defects};
+use crate::report::{DefectRule, VisualDefect, dedup_defects};
 
 #[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static TS_DOMAIN_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -59,15 +59,18 @@ impl<'a> TsScanner<'a> {
         }
     }
 
-    fn push(&mut self, rule_id: &str, tier: Tier, line: usize, measured: String, fix: &str) {
+    fn push(&mut self, rule_id: &str, tier: Tier, line: usize, measured_and_fix: (String, &str)) {
+        let (measured, fix) = measured_and_fix;
         self.defects.push(VisualDefect::from_catalog(
             self.catalog,
-            rule_id,
-            tier,
-            "ast-ts",
+            DefectRule {
+                rule_id,
+                tier,
+                source: "ast-ts",
+                fix,
+            },
             format!("{}:{line}", self.file),
             measured,
-            fix,
         ));
     }
 
@@ -108,8 +111,10 @@ impl<'a> TsScanner<'a> {
                 "rainbow-colorscale",
                 Tier::Bad,
                 line,
-                format!("non-monotonic rainbow scale {}", text.trim()),
-                "Replace with a perceptually uniform palette (viridis, cividis, or Okabe-Ito).",
+                (
+                    format!("non-monotonic rainbow scale {}", text.trim()),
+                    "Replace with a perceptually uniform palette (viridis, cividis, or Okabe-Ito).",
+                ),
             );
         }
     }
@@ -139,8 +144,10 @@ impl<'a> TsScanner<'a> {
                     "dual-axis",
                     Tier::Wrong,
                     line,
-                    "right-side secondary <YAxis> detected".to_string(),
-                    "Use stacked small multiples or indexed values instead of dual y-axes.",
+                    (
+                        "right-side secondary <YAxis> detected".to_string(),
+                        "Use stacked small multiples or indexed values instead of dual y-axes.",
+                    ),
                 );
             }
         }
@@ -149,8 +156,10 @@ impl<'a> TsScanner<'a> {
                 "pie-chart",
                 Tier::Bad,
                 line,
-                "pie chart component encodes values as angle/area".to_string(),
-                "Use a sorted horizontal bar or dot chart on a shared baseline.",
+                (
+                    "pie chart component encodes values as angle/area".to_string(),
+                    "Use a sorted horizontal bar or dot chart on a shared baseline.",
+                ),
             );
         }
     }
@@ -164,8 +173,10 @@ impl<'a> TsScanner<'a> {
                 "table-vertical-rules",
                 Tier::Ugly,
                 line,
-                "vertical cell border class/style in table".to_string(),
-                "Remove vertical table gridlines and separate columns with horizontal padding.",
+                (
+                    "vertical cell border class/style in table".to_string(),
+                    "Remove vertical table gridlines and separate columns with horizontal padding.",
+                ),
             );
         }
         if TS_ZEBRA_RE.is_match(text) {
@@ -173,8 +184,10 @@ impl<'a> TsScanner<'a> {
                 "table-zebra-striping",
                 Tier::Ugly,
                 line,
-                "zebra/alternating row striping in table".to_string(),
-                "Drop zebra striping and use clean row spacing or subtle horizontal hairlines.",
+                (
+                    "zebra/alternating row striping in table".to_string(),
+                    "Drop zebra striping and use clean row spacing or subtle horizontal hairlines.",
+                ),
             );
         }
     }
@@ -195,8 +208,10 @@ impl<'a> TsScanner<'a> {
                 "pie-chart",
                 Tier::Bad,
                 line,
-                "pie/doughnut series configuration".to_string(),
-                "Replace with a sorted horizontal bar or dot chart.",
+                (
+                    "pie/doughnut series configuration".to_string(),
+                    "Replace with a sorted horizontal bar or dot chart.",
+                ),
             );
         }
         if text.contains("bar3D") || text.contains("scatter3D") || text.contains("is3D: true") {
@@ -204,8 +219,10 @@ impl<'a> TsScanner<'a> {
                 "extra-dimensions",
                 Tier::Wrong,
                 line,
-                "3D chart encoding distorts quantitative reading".to_string(),
-                "Switch to a 2D chart or faceted small multiples.",
+                (
+                    "3D chart encoding distorts quantitative reading".to_string(),
+                    "Switch to a 2D chart or faceted small multiples.",
+                ),
             );
         }
         if text.starts_with("yAxis:") && text.contains('[') && text.matches('{').count() >= 2 {
@@ -213,8 +230,10 @@ impl<'a> TsScanner<'a> {
                 "dual-axis",
                 Tier::Wrong,
                 line,
-                "multiple yAxis entries in chart config".to_string(),
-                "Split dual-axis series into stacked panels with aligned x-axes.",
+                (
+                    "multiple yAxis entries in chart config".to_string(),
+                    "Split dual-axis series into stacked panels with aligned x-axes.",
+                ),
             );
         }
         if text.starts_with("caption:") || text.starts_with("source:") {
@@ -237,8 +256,10 @@ impl<'a> TsScanner<'a> {
                     "non-zero-baseline",
                     Tier::Wrong,
                     line,
-                    format!("bar chart domain starts at {lo} instead of 0"),
-                    "Set bar chart domain/min to 0, or switch to a dot/line plot.",
+                    (
+                        format!("bar chart domain starts at {lo} instead of 0"),
+                        "Set bar chart domain/min to 0, or switch to a dot/line plot.",
+                    ),
                 );
             }
             if line_text.contains("beginAtZero: false") {
@@ -246,8 +267,10 @@ impl<'a> TsScanner<'a> {
                     "non-zero-baseline",
                     Tier::Wrong,
                     line,
-                    "Chart.js bar chart disables beginAtZero".to_string(),
-                    "Set beginAtZero: true for bar charts.",
+                    (
+                        "Chart.js bar chart disables beginAtZero".to_string(),
+                        "Set beginAtZero: true for bar charts.",
+                    ),
                 );
             }
             if is_ts_log_scale(line_text) {
@@ -255,8 +278,10 @@ impl<'a> TsScanner<'a> {
                     "log-scale-bars",
                     Tier::Wrong,
                     line,
-                    "bar chart drawn on logarithmic scale".to_string(),
-                    "Switch to a dot/scatter plot when using logarithmic scales.",
+                    (
+                        "bar chart drawn on logarithmic scale".to_string(),
+                        "Switch to a dot/scatter plot when using logarithmic scales.",
+                    ),
                 );
             }
         }
@@ -292,8 +317,10 @@ pub(crate) fn analyze_typescript_source(
             "dual-axis",
             Tier::Wrong,
             line,
-            format!("{count} <YAxis> elements in one chart"),
-            "Replace dual y-axes with stacked small-multiple panels.",
+            (
+                format!("{count} <YAxis> elements in one chart"),
+                "Replace dual y-axes with stacked small-multiple panels.",
+            ),
         );
     }
 
@@ -306,8 +333,10 @@ pub(crate) fn analyze_typescript_source(
             "missing-source",
             Tier::Ugly,
             1,
-            "no source note or figcaption found in component".to_string(),
-            "Add a <figcaption> or source note naming dataset and period.",
+            (
+                "no source note or figcaption found in component".to_string(),
+                "Add a <figcaption> or source note naming dataset and period.",
+            ),
         );
     }
 

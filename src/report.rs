@@ -134,25 +134,31 @@ pub(crate) struct VisualDefect {
     pub(crate) citation: String,
 }
 
+/// Static rule descriptor for constructing a [`VisualDefect`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DefectRule<'a> {
+    pub(crate) rule_id: &'a str,
+    pub(crate) tier: Tier,
+    pub(crate) source: &'a str,
+    pub(crate) fix: &'a str,
+}
+
 impl VisualDefect {
-    /// Constructs a defect with its canonical 19-book citation resolved by `rule_id`.
+    /// Constructs a defect with its canonical 19-book citation resolved by `rule.rule_id`.
     pub(crate) fn from_catalog(
         catalog: &BookCatalog,
-        rule_id: &str,
-        tier: Tier,
-        source: &str,
+        rule: DefectRule<'_>,
         location: impl Into<String>,
         measured: impl Into<String>,
-        fix: impl Into<String>,
     ) -> Self {
         Self {
-            rule_id: rule_id.to_string(),
-            tier,
-            source: source.to_string(),
+            rule_id: rule.rule_id.to_string(),
+            tier: rule.tier,
+            source: rule.source.to_string(),
             location: location.into(),
             measured: measured.into(),
-            fix: fix.into(),
-            citation: catalog.short_citation(rule_id),
+            fix: rule.fix.to_string(),
+            citation: catalog.short_citation(rule.rule_id),
         }
     }
 }

@@ -20,7 +20,7 @@ npm run build
 
 [tasks.smoke]
 description = "Run real E2E CLI, starter, catalog, sidecar, MCP, and npm wrapper smoke checks"
-run = """
+run = '''
 set -euo pipefail
 BIN="${XPV_BIN:-${CARGO_TARGET_DIR:-target}/debug/xpv}"
 if [ ! -x "$BIN" ]; then
@@ -42,7 +42,6 @@ assert len(sidecar["entries"]) > 0
 
 with tempfile.TemporaryDirectory() as tmp:
     t = pathlib.Path(tmp)
-    # 1. Starter roundtrip: every starter must pass static look with 0 defects
     for lang, lib, ext in [
         ("ts", "recharts", "tsx"),
         ("ts", "observable-plot", "ts"),
@@ -59,7 +58,6 @@ with tempfile.TemporaryDirectory() as tmp:
         rep = json.loads(res)
         assert rep["summary"]["total"] == 0, f"{lang}/{lib} starter had defects: {rep['defects']}"
 
-    # 2. Negative AST + catalog lookup integrity (every emitted rule_id must exist in `xpv book`)
     bad_py = t / "bad.py"
     bad_py.write_text("import plotly.express as px\nfig = px.bar(df, x='a', y='b', range_y=[10, 100])\n")
     rep_py = json.loads(subprocess.check_output([bin_path, "look", str(bad_py), "--static-only", "--format", "json"], text=True))
@@ -68,7 +66,6 @@ with tempfile.TemporaryDirectory() as tmp:
     for rid in ids_py:
         subprocess.run([bin_path, "book", rid, "--format", "json"], check=True, stdout=subprocess.DEVNULL)
 
-    # 3. MCP JSON-RPC initialize, tools/list, book_rule, look_inspect, malformed JSON
     reqs = "\n".join([
         json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
         json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
@@ -84,4 +81,4 @@ with tempfile.TemporaryDirectory() as tmp:
     assert msgs[4]["error"]["code"] == -32700
 PY
 XPV_BIN="$BIN" node npm/bin/xpv.mjs --version >/dev/null
-"""
+'''

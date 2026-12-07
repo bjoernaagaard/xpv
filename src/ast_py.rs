@@ -8,7 +8,7 @@ use ast_grep_language::SupportLang;
 use regex::Regex;
 
 use crate::catalog::{BookCatalog, Tier};
-use crate::report::{VisualDefect, dedup_defects};
+use crate::report::{DefectRule, VisualDefect, dedup_defects};
 
 #[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static NUM_LIST_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -45,15 +45,18 @@ impl<'a> PyScanContext<'a> {
         }
     }
 
-    fn push(&mut self, rule_id: &str, tier: Tier, line: usize, measured: String, fix: &str) {
+    fn push(&mut self, rule_id: &str, tier: Tier, line: usize, measured_and_fix: (String, &str)) {
+        let (measured, fix) = measured_and_fix;
         self.defects.push(VisualDefect::from_catalog(
             self.catalog,
-            rule_id,
-            tier,
-            "ast-py",
+            DefectRule {
+                rule_id,
+                tier,
+                source: "ast-py",
+                fix,
+            },
             format!("{}:{line}", self.file),
             measured,
-            fix,
         ));
     }
 
@@ -75,8 +78,10 @@ impl<'a> PyScanContext<'a> {
                 "non-zero-baseline",
                 Tier::Wrong,
                 line,
-                format!("bar chart axis starts at {lo} instead of 0"),
-                "Start bar-chart quantitative axes at 0, or switch to a dot/line plot when comparing small differences.",
+                (
+                    format!("bar chart axis starts at {lo} instead of 0"),
+                    "Start bar-chart quantitative axes at 0, or switch to a dot/line plot when comparing small differences.",
+                ),
             );
         }
         if is_log_scale_call(call) {
@@ -84,8 +89,10 @@ impl<'a> PyScanContext<'a> {
                 "log-scale-bars",
                 Tier::Wrong,
                 line,
-                "bar chart drawn on a logarithmic axis".to_string(),
-                "Use points (dot plot or scatter) on logarithmic scales because bar length requires a zero baseline.",
+                (
+                    "bar chart drawn on a logarithmic axis".to_string(),
+                    "Use points (dot plot or scatter) on logarithmic scales because bar length requires a zero baseline.",
+                ),
             );
         }
     }
@@ -96,8 +103,10 @@ impl<'a> PyScanContext<'a> {
                 "dual-axis",
                 Tier::Wrong,
                 line,
-                "dual independent y-axes detected".to_string(),
-                "Replace dual axes with stacked small-multiple panels or indexed percentage change.",
+                (
+                    "dual independent y-axes detected".to_string(),
+                    "Replace dual axes with stacked small-multiple panels or indexed percentage change.",
+                ),
             );
         }
         if is_3d_call(call) {
@@ -105,8 +114,10 @@ impl<'a> PyScanContext<'a> {
                 "extra-dimensions",
                 Tier::Wrong,
                 line,
-                "3D projection used for quantitative display".to_string(),
-                "Use a 2D view (small multiples, contour, or heatmap) to avoid perspective distortion.",
+                (
+                    "3D projection used for quantitative display".to_string(),
+                    "Use a 2D view (small multiples, contour, or heatmap) to avoid perspective distortion.",
+                ),
             );
         }
     }
@@ -121,8 +132,10 @@ impl<'a> PyScanContext<'a> {
                 "pie-chart",
                 Tier::Bad,
                 line,
-                "pie/arc chart encodes values as angle/area".to_string(),
-                "Replace with a sorted horizontal bar or dot chart on a common baseline.",
+                (
+                    "pie/arc chart encodes values as angle/area".to_string(),
+                    "Replace with a sorted horizontal bar or dot chart on a common baseline.",
+                ),
             );
         }
         if is_bar_call(call) && (call.contains("error_y=") || call.contains("yerr=")) {
@@ -130,8 +143,10 @@ impl<'a> PyScanContext<'a> {
                 "dynamite-plot",
                 Tier::Bad,
                 line,
-                "bar chart with error bars hides distribution shape".to_string(),
-                "Show raw points with a point-interval or violin/strip summary instead of a dynamite plot.",
+                (
+                    "bar chart with error bars hides distribution shape".to_string(),
+                    "Show raw points with a point-interval or violin/strip summary instead of a dynamite plot.",
+                ),
             );
         }
     }
@@ -174,8 +189,10 @@ pub(crate) fn analyze_python_source(
                     "rainbow-colorscale",
                     Tier::Bad,
                     line,
-                    format!("non-monotonic rainbow scale {}", text.trim()),
-                    "Switch to a perceptually uniform colorscale such as viridis, cividis, or plasma.",
+                    (
+                        format!("non-monotonic rainbow scale {}", text.trim()),
+                        "Switch to a perceptually uniform colorscale such as viridis, cividis, or plasma.",
+                    ),
                 );
             }
         }
@@ -190,8 +207,10 @@ pub(crate) fn analyze_python_source(
             "missing-source",
             Tier::Ugly,
             1,
-            "no data source or caption annotation found".to_string(),
-            "Add a short source note naming the dataset and time window.",
+            (
+                "no data source or caption annotation found".to_string(),
+                "Add a short source note naming the dataset and time window.",
+            ),
         );
     }
 
