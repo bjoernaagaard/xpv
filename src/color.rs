@@ -1,0 +1,317 @@
+//! Pure color-science routines for `xpv`: CSS/hex/RGB/HSL parsing,
+//! Machado et al. (2009) color-vision deficiency simulation, `OKLab` perceptual
+//! distance and chroma checks, WCAG 2.1 contrast ratio, and luminance monotonicity.
+
+use std::fmt;
+
+/// sRGB color with channels normalized to `0.0..=1.0`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rgb {
+    pub r: f64,
+    pub g: f64,
+    pub b: f64,
+}
+
+/// Color-vision deficiency modes simulated with Machado et al. (2009) severity-0.8 matrices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CvdKind {
+    Deuteranomaly,
+    Protanomaly,
+    Tritanomaly,
+}
+
+impl fmt::Display for CvdKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Deuteranomaly => f.write_str("deuteranomaly"),
+            Self::Protanomaly => f.write_str("protanomaly"),
+            Self::Tritanomaly => f.write_str("tritanomaly"),
+        }
+    }
+}
+
+/// Minimum normal-vision `OKLab` separation required before treating a CVD collapse as a collision.
+const MIN_NORMAL_DELTA: f64 = 0.12;
+/// Simulated `OKLab` distance below which two categorical series collapse under CVD.
+const CVD_COLLISION_DELTA: f64 = 0.075;
+/// `OKLab` chroma threshold above which large filled areas look overly saturated.
+const OVERSATURATED_CHROMA: f64 = 0.22;
+/// Small luminance reversal tolerance for perceptually smooth multi-hue sequential palettes.
+const LUMINANCE_TOLERANCE: f64 = 0.04;
+
+/// Parses a CSS color string (`#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`, `hsla()`,
+/// or common named CSS colors) into normalized sRGB.
+pub fn parse_color(input: &str) -> Option<Rgb> {
+    let trimmed = input.trim().to_ascii_lowercase();
+    if let Some(named) = named_css_color(&trimmed) {
+        return Some(named);
+    }
+    if let Some(hex) = trimmed.strip_prefix('#') {
+        return parse_hex(hex);
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix("rgb(")
+        .or_else(|| trimmed.strip_prefix("rgba("))
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        return parse_rgb_fn(inner);
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix("hsl(")
+        .or_else(|| trimmed.strip_prefix("hsla("))
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        return parse_hsl_fn(inner);
+    }
+    None
+}
+
+fn named_css_color(name: &str) -> Option<Rgb> {
+    let (red, green, blue) = match name {
+        "black" => (0, 0, 0),
+        "white" => (255, 255, 255),
+        "gray" | "grey" => (128, 128, 128),
+        "darkgray" | "darkgrey" => (169, 169, 169),
+        "lightgray" | "lightgrey" => (211, 211, 211),
+        "red" => (255, 0, 0),
+        "crimson" => (220, 20, 60),
+        "firebrick" => (178, 34, 34),
+        "darkred" => (139, 0, 0),
+        "green" => (0, 128, 0),
+        "lime" => (0, 255, 0),
+        "forestgreen" => (34, 139, 34),
+        "darkgreen" => (0, 100, 0),
+        "seagreen" => (46, 139, 87),
+        "teal" => (0, 128, 128),
+        "blue" => (0, 0, 255),
+        "navy" => (0, 0, 128),
+        "royalblue" => (65, 105, 225),
+        "steelblue" => (70, 130, 180),
+        "dodgerblue" => (30, 144, 255),
+        "cyan" | "aqua" => (0, 255, 255),
+        "orange" => (255, 165, 0),
+        "darkorange" => (255, 140, 0),
+        "gold" => (255, 215, 0),
+        "yellow" => (255, 255, 0),
+        "purple" => (128, 0, 128),
+        "violet" => (238, 130, 238),
+        "magenta" | "fuchsia" => (255, 0, 255),
+        "pink" => (255, 192, 203),
+        "brown" => (165, 42, 42),
+        _ => return None,
+    };
+    Some(Rgb {
+        r: f64::from(red) / 255.0,
+        g: f64::from(green) / 255.0,
+        b: f64::from(blue) / 255.0,
+    })
+}
+
+fn parse_hex(hex: &str) -> Option<Rgb> {
+    if !hex.is_ascii() {
+        return None;
+    }
+    if hex.len() == 6 || hex.len() == 8 {
+        let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let green = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let blue = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        return Some(Rgb {
+            r: f64::from(red) / 255.0,
+            g: f64::from(green) / 255.0,
+            b: f64::from(blue) / 255.0,
+        });
+    }
+    if hex.len() == 3 {
+        let red = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+        let green = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+        let blue = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+        return Some(Rgb {
+            r: f64::from(red) / 255.0,
+            g: f64::from(green) / 255.0,
+            b: f64::from(blue) / 255.0,
+        });
+    }
+    None
+}
+
+fn parse_rgb_fn(inner: &str) -> Option<Rgb> {
+    let separator_normalized = inner.replace('/', " ");
+    let tokens: Vec<&str> = if inner.contains(',') {
+        inner.split(',').take(3).collect()
+    } else {
+        separator_normalized.split_whitespace().take(3).collect()
+    };
+    let parts: Vec<f64> = tokens
+        .into_iter()
+        .filter_map(|p| {
+            let trimmed = p.trim();
+            if let Some(pct) = trimmed.strip_suffix('%') {
+                pct.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .map(|val| (val / 100.0).clamp(0.0, 1.0))
+            } else {
+                trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .map(|val| (val / 255.0).clamp(0.0, 1.0))
+            }
+        })
+        .collect();
+    if parts.len() == 3 {
+        Some(Rgb {
+            r: parts[0],
+            g: parts[1],
+            b: parts[2],
+        })
+    } else {
+        None
+    }
+}
+
+fn parse_hsl_fn(inner: &str) -> Option<Rgb> {
+    let raw: Vec<&str> = inner.split(',').take(3).map(str::trim).collect();
+    if raw.len() != 3 {
+        return None;
+    }
+    let hue = raw[0]
+        .trim_end_matches("deg")
+        .parse::<f64>()
+        .ok()?
+        .rem_euclid(360.0);
+    let sat = (raw[1].trim_end_matches('%').parse::<f64>().ok()? / 100.0).clamp(0.0, 1.0);
+    let light = (raw[2].trim_end_matches('%').parse::<f64>().ok()? / 100.0).clamp(0.0, 1.0);
+    let chroma = (1.0 - (2.0 * light - 1.0).abs()) * sat;
+    let second = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let offset = light - chroma / 2.0;
+    let (r1, g1, b1) = match hue {
+        val if val < 60.0 => (chroma, second, 0.0),
+        val if val < 120.0 => (second, chroma, 0.0),
+        val if val < 180.0 => (0.0, chroma, second),
+        val if val < 240.0 => (0.0, second, chroma),
+        val if val < 300.0 => (second, 0.0, chroma),
+        _ => (chroma, 0.0, second),
+    };
+    Some(Rgb {
+        r: (r1 + offset).clamp(0.0, 1.0),
+        g: (g1 + offset).clamp(0.0, 1.0),
+        b: (b1 + offset).clamp(0.0, 1.0),
+    })
+}
+
+fn srgb_to_linear(channel: f64) -> f64 {
+    if channel <= 0.04045 {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(channel: f64) -> f64 {
+    let clamped = channel.clamp(0.0, 1.0);
+    if clamped <= 0.003_130_8 {
+        12.92 * clamped
+    } else {
+        1.055 * clamped.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// Simulates color-vision deficiency in linear RGB using Machado et al. (2009) severity 0.8.
+pub fn simulate_cvd(rgb: Rgb, kind: CvdKind) -> Rgb {
+    let red = srgb_to_linear(rgb.r);
+    let green = srgb_to_linear(rgb.g);
+    let blue = srgb_to_linear(rgb.b);
+    let mat: [[f64; 3]; 3] = match kind {
+        CvdKind::Deuteranomaly => [
+            [0.367_322, 0.860_646, -0.227_968],
+            [0.280_085, 0.672_501, 0.047_413],
+            [-0.011_820, 0.042_940, 0.968_881],
+        ],
+        CvdKind::Protanomaly => [
+            [0.152_286, 1.052_583, -0.204_868],
+            [0.114_503, 0.786_281, 0.099_216],
+            [-0.003_882, -0.048_116, 1.051_998],
+        ],
+        CvdKind::Tritanomaly => [
+            [1.255_528, -0.076_749, -0.178_779],
+            [-0.078_411, 0.930_809, 0.147_602],
+            [0.004_733, 0.691_367, 0.303_900],
+        ],
+    };
+    Rgb {
+        r: linear_to_srgb(mat[0][0] * red + mat[0][1] * green + mat[0][2] * blue),
+        g: linear_to_srgb(mat[1][0] * red + mat[1][1] * green + mat[1][2] * blue),
+        b: linear_to_srgb(mat[2][0] * red + mat[2][1] * green + mat[2][2] * blue),
+    }
+}
+
+fn to_oklab(rgb: Rgb) -> (f64, f64, f64) {
+    let red = srgb_to_linear(rgb.r);
+    let green = srgb_to_linear(rgb.g);
+    let blue = srgb_to_linear(rgb.b);
+    let long = (0.412_221_470_8 * red + 0.536_332_536_3 * green + 0.051_445_992_9 * blue).cbrt();
+    let med = (0.211_903_498_2 * red + 0.680_699_545_1 * green + 0.107_396_956_6 * blue).cbrt();
+    let short = (0.088_302_461_9 * red + 0.281_718_837_6 * green + 0.629_978_700_5 * blue).cbrt();
+    (
+        0.210_454_255_3 * long + 0.793_617_785_0 * med - 0.004_072_046_8 * short,
+        1.977_998_495_1 * long - 2.428_592_205_0 * med + 0.450_593_709_9 * short,
+        0.025_904_037_1 * long + 0.782_771_766_2 * med - 0.808_675_766_0 * short,
+    )
+}
+
+/// Euclidean perceptual distance in `OKLab` between two sRGB colors.
+pub fn oklab_distance(a: Rgb, b: Rgb) -> f64 {
+    let (l1, a1, b1) = to_oklab(a);
+    let (l2, a2, b2) = to_oklab(b);
+    let dl = l1 - l2;
+    let da = a1 - a2;
+    let db = b1 - b2;
+    (dl * dl + da * da + db * db).sqrt()
+}
+
+/// Returns every CVD mode under which two distinct categorical colors collapse together.
+pub fn cvd_collisions(a: Rgb, b: Rgb) -> Vec<CvdKind> {
+    if oklab_distance(a, b) < MIN_NORMAL_DELTA {
+        return Vec::new();
+    }
+    [
+        CvdKind::Deuteranomaly,
+        CvdKind::Protanomaly,
+        CvdKind::Tritanomaly,
+    ]
+    .into_iter()
+    .filter(|&kind| {
+        oklab_distance(simulate_cvd(a, kind), simulate_cvd(b, kind)) < CVD_COLLISION_DELTA
+    })
+    .collect()
+}
+
+/// Whether `rgb` exceeds `OKLab` chroma bounds for large filled areas.
+pub fn is_oversaturated_fill(rgb: Rgb) -> bool {
+    let (_, a, b) = to_oklab(rgb);
+    a.hypot(b) >= OVERSATURATED_CHROMA
+}
+
+/// Relative Rec. 709 luminance in `0.0..=1.0`.
+pub fn relative_luminance(rgb: Rgb) -> f64 {
+    0.2126 * srgb_to_linear(rgb.r) + 0.7152 * srgb_to_linear(rgb.g) + 0.0722 * srgb_to_linear(rgb.b)
+}
+
+/// WCAG 2.1 contrast ratio between foreground and background (`1.0..=21.0`).
+pub fn contrast_ratio(fg: Rgb, bg: Rgb) -> f64 {
+    let l1 = relative_luminance(fg);
+    let l2 = relative_luminance(bg);
+    let (bright, dark) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (bright + 0.05) / (dark + 0.05)
+}
+
+/// Whether a custom continuous colorscale has monotonic lightness.
+pub fn is_luminance_monotonic(stops: &[Rgb]) -> bool {
+    if stops.len() < 3 {
+        return true;
+    }
+    let lums: Vec<f64> = stops.iter().copied().map(relative_luminance).collect();
+    let inc = lums.windows(2).all(|w| w[1] + LUMINANCE_TOLERANCE >= w[0]);
+    let dec = lums.windows(2).all(|w| w[1] <= w[0] + LUMINANCE_TOLERANCE);
+    inc || dec
+}

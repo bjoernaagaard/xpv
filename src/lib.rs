@@ -1,0 +1,6 @@
+//! Library root for `xpv`: 19-book presentation catalog, WCAG/CVD/OKLab color science,
+//! headless Chrome CDP inspection, Python/TypeScript static checks, starters, and MCP server.
+
+pub mod catalog;
+pub mod cli;
+pub mod color;
