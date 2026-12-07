@@ -1,0 +1,21 @@
+{
+  "name": "xpv",
+  "version": "0.1.0",
+  "description": "Stateless, visual-first 19-book chart, table, and view inspector for Python, TypeScript, and coding agents over CLI and 3 MCP tools.",
+  "author": {
+    "name": "Bjørn Aagaard",
+    "url": "https://git.cafe/dynd"
+  },
+  "homepage": "https://xpv-docs.aagaardbs.workers.dev/",
+  "repository": "https://git.cafe/dynd/xpv",
+  "license": "MIT",
+  "mcpServers": "./mcp.json",
+  "keywords": [
+    "visualization",
+    "charts",
+    "tables",
+    "dataviz",
+    "wcag",
+    "agents"
+  ]
+}

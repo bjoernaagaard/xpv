@@ -1,16 +1,41 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
 const exeName = process.platform === "win32" ? "xpv.exe" : "xpv";
+const require = createRequire(import.meta.url);
+
+const PLATFORM_PACKAGES = {
+  "linux:x64": "@dynd/xpv-linux-x64",
+  "linux:arm64": "@dynd/xpv-linux-arm64",
+  "darwin:arm64": "@dynd/xpv-darwin-arm64",
+};
+
+function resolvePlatformPackageBinary() {
+  const pkg = PLATFORM_PACKAGES[`${process.platform}:${process.arch}`];
+  if (!pkg) return null;
+  try {
+    const pkgJson = require.resolve(`${pkg}/package.json`);
+    const binPath = resolve(dirname(pkgJson), "bin", exeName);
+    if (existsSync(binPath)) return binPath;
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 function resolveBinary() {
   if (process.env.XPV_BIN && existsSync(process.env.XPV_BIN)) {
     return process.env.XPV_BIN;
+  }
+  const platformBin = resolvePlatformPackageBinary();
+  if (platformBin) {
+    return platformBin;
   }
   const candidates = [
     resolve(here, exeName),

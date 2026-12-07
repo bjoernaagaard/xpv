@@ -1,0 +1,312 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and smoke-test wheels without publishing to PyPI or tagging
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.read.outputs.rust }}
+      version: ${{ steps.read.outputs.version }}
+      tag: ${{ steps.read.outputs.tag }}
+      publish: ${{ steps.read.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: read
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_DRY_RUN: ${{ vars.RELEASE_DRY_RUN }}
+          REF: ${{ github.ref }}
+        run: |
+          python3 - <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import json, os, subprocess, sys, tomllib
+          from pathlib import Path
+
+          rust = tomllib.loads(Path("mise.toml").read_text())["tools"]["rust"]
+          rust_version = rust if isinstance(rust, str) else rust["version"]
+          cargo_version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+          pyproject_version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          plugin_version = json.loads(Path(".claude-plugin/plugin.json").read_text())["version"]
+          mcp_args = json.loads(Path("mcp.json").read_text())["mcpServers"]["xpv"]["args"]
+          npm_pkg = json.loads(Path("npm/package.json").read_text())
+
+          for label, val in [
+              ("pyproject.toml", pyproject_version),
+              (".claude-plugin/plugin.json", plugin_version),
+              ("npm/package.json", npm_pkg["version"]),
+          ]:
+              if val != cargo_version:
+                  print(f"::error title=Version mismatch::{label} ({val}) != Cargo.toml ({cargo_version})", file=sys.stderr)
+                  sys.exit(1)
+
+          for plat, dep_ver in npm_pkg.get("optionalDependencies", {}).items():
+              if dep_ver != cargo_version:
+                  print(f"::error title=Version mismatch::npm optionalDependency {plat} ({dep_ver}) != {cargo_version}", file=sys.stderr)
+                  sys.exit(1)
+
+          for pfile in sorted(Path("npm/platforms").glob("*/package.json")):
+              pval = json.loads(pfile.read_text())["version"]
+              if pval != cargo_version:
+                  print(f"::error title=Version mismatch::{pfile} ({pval}) != {cargo_version}", file=sys.stderr)
+                  sys.exit(1)
+
+          expected_mcp = f"xpv@{cargo_version}"
+          if expected_mcp not in mcp_args:
+              print(f"::error title=Version mismatch::mcp.json args {mcp_args} missing {expected_mcp}", file=sys.stderr)
+              sys.exit(1)
+
+          tag = f"v{cargo_version}"
+          publish = (
+              os.environ.get("DRY_RUN", "false").lower() != "true"
+              and os.environ.get("RELEASE_DRY_RUN", "false").lower() != "true"
+          )
+
+          if publish:
+              if os.environ.get("REF") != "refs/heads/main":
+                  print(f"::error title=Wrong branch::Publishing requires refs/heads/main, got {os.environ.get('REF')}", file=sys.stderr)
+                  sys.exit(1)
+              existing = subprocess.run(
+                  ["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}"],
+                  capture_output=True,
+                  text=True,
+                  check=True,
+              ).stdout.strip()
+              if existing:
+                  print(f"::error title=Tag exists::Tag {tag} already exists on origin; bump version before releasing", file=sys.stderr)
+                  sys.exit(1)
+
+          print(f"rust={rust_version}")
+          print(f"version={cargo_version}")
+          print(f"tag={tag}")
+          print(f"publish={'true' if publish else 'false'}")
+          PYTHON
+
+  wheels:
+    name: ${{ matrix.name }}
+    needs: [plan]
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    timeout-minutes: 15
+    env:
+      MBX_DISABLE: "1"
+      RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux (x86_64)
+            runner: '["self-hosted", "homelab"]'
+            rust_target: x86_64-unknown-linux-gnu
+            manylinux: "2014"
+            artifact: wheels-linux-x86_64
+            npm_platform: linux-x64
+            smoke: true
+          - name: linux (aarch64)
+            runner: '["self-hosted", "homelab"]'
+            rust_target: aarch64-unknown-linux-gnu
+            manylinux: "2014"
+            artifact: wheels-linux-aarch64
+            npm_platform: linux-arm64
+            smoke: false
+          - name: musllinux (x86_64)
+            runner: '["self-hosted", "homelab"]'
+            rust_target: x86_64-unknown-linux-musl
+            manylinux: musllinux_1_2
+            artifact: wheels-musllinux-x86_64
+            npm_platform: ""
+            smoke: false
+          - name: musllinux (aarch64)
+            runner: '["self-hosted", "homelab"]'
+            rust_target: aarch64-unknown-linux-musl
+            manylinux: musllinux_1_2
+            artifact: wheels-musllinux-aarch64
+            npm_platform: ""
+            smoke: false
+          - name: macos (aarch64)
+            runner: '["self-hosted", "mini"]'
+            rust_target: ""
+            manylinux: ""
+            artifact: wheels-macos-aarch64
+            npm_platform: darwin-arm64
+            smoke: true
+    steps:
+      - name: Configure target dir
+        shell: bash
+        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust toolchain
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          RUST_TOOLCHAIN: ${{ needs.plan.outputs.rust }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$RUST_TARGET"
+      - name: Install Rust toolchain on macOS
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          RUST_TOOLCHAIN: ${{ needs.plan.outputs.rust }}
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Build Linux wheel
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+          MANYLINUX: ${{ matrix.manylinux }}
+        run: |
+          export CARGO_ZIGBUILD_CACHE_DIR="$RUNNER_TEMP/zigbuild"
+          export CARGO_ZIGBUILD_PYTHON_PATH="$RUNNER_TEMP/maturin/bin/python"
+          uv venv "$RUNNER_TEMP/maturin" --python /usr/bin/python3
+          uv pip install --python "$CARGO_ZIGBUILD_PYTHON_PATH" \
+            maturin==1.16.0 ziglang==0.17.1 patchelf==0.19.3.0
+          export PATH="$RUNNER_TEMP/maturin/bin:$PATH"
+          maturin build \
+            --target "$RUST_TARGET" \
+            --manylinux "$MANYLINUX" \
+            --release --out dist --zig
+      - name: Build macOS wheel
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: uvx --from maturin==1.16.0 maturin build --release --out dist
+      - name: Smoke-test wheel
+        if: matrix.smoke
+        shell: bash
+        run: |
+          wheel=$(ls dist/*.whl)
+          uv run --isolated --no-project --with "$wheel" -- xpv commands --format json >/dev/null
+          uv run --isolated --no-project --with "$wheel" -- xpv book zero-baseline --format json >/dev/null
+          mcp_out=$(printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | uv run --isolated --no-project --with "$wheel" -- xpv mcp)
+          grep -q 'look_inspect' <<< "$mcp_out"
+      - name: Stage npm platform tarball
+        if: matrix.npm_platform != ''
+        shell: bash
+        env:
+          NPM_PLATFORM: ${{ matrix.npm_platform }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          mkdir -p "npm/platforms/${NPM_PLATFORM}/bin"
+          if [ -n "$RUST_TARGET" ]; then
+            bin="$CARGO_TARGET_DIR/$RUST_TARGET/release/xpv"
+          else
+            bin="$CARGO_TARGET_DIR/release/xpv"
+          fi
+          cp "$bin" "npm/platforms/${NPM_PLATFORM}/bin/xpv"
+          chmod +x "npm/platforms/${NPM_PLATFORM}/bin/xpv"
+          mkdir -p npm-dist
+          (cd "npm/platforms/${NPM_PLATFORM}" && npm pack --pack-destination ../../../npm-dist)
+      - name: Upload artifacts to R2
+        shell: bash
+        env:
+          ARTIFACT_NAME: ${{ matrix.artifact }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_CI_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          mise trust --quiet
+          mise run ci:r2-put "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$ARTIFACT_NAME" dist/*
+          if [ -d npm-dist ] && ls npm-dist/*.tgz >/dev/null 2>&1; then
+            mise run ci:r2-put "$GITHUB_REPOSITORY" "$GITHUB_SHA" "npm-${ARTIFACT_NAME}" npm-dist/*
+          fi
+
+  sdist:
+    needs: [plan]
+    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    timeout-minutes: 10
+    env:
+      MBX_DISABLE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Build sdist and root npm tarball
+        shell: bash
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          uvx --from maturin==1.16.0 maturin sdist --out dist
+          mkdir -p npm-dist
+          (cd npm && npm pack --pack-destination ../npm-dist)
+      - name: Upload sdist and root npm tarball to R2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_CI_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          mise trust --quiet
+          mise run ci:r2-put "$GITHUB_REPOSITORY" "$GITHUB_SHA" wheels-sdist dist/*
+          mise run ci:r2-put "$GITHUB_REPOSITORY" "$GITHUB_SHA" npm-root npm-dist/*
+
+  publish:
+    name: Publish to PyPI
+    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    timeout-minutes: 10
+    if: ${{ needs.plan.outputs.publish == 'true' }}
+    needs: [plan, wheels, sdist]
+    steps:
+      - name: Download build artifacts from R2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_CI_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: mise run ci:r2-get "$GITHUB_REPOSITORY" "$GITHUB_SHA" .
+      - name: Check release version matches sdist
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          expected="wheels-sdist/xpv-${RELEASE_VERSION}.tar.gz"
+          test -f "$expected" || { echo "version $RELEASE_VERSION does not match $(ls wheels-sdist)"; exit 1; }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Publish # jactionlint ignore=use-trusted-publishing
+        env:
+          UV_PUBLISH_TOKEN: ${{ secrets.UV_PUBLISH_TOKEN }}
+        run: |
+          set -o pipefail
+          uv publish 'wheels-*/*' 2>&1 | tee publish.log || {
+            echo "::error title=uv publish failed::$(grep -v '^Uploading\|^Publishing' publish.log | tail -n 6 | tr '\n' ' ')"
+            exit 1
+          }
+
+  gitcafe-release:
+    name: GitCafe Release
+    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    timeout-minutes: 10
+    if: ${{ needs.plan.outputs.publish == 'true' }}
+    needs: [plan, wheels, sdist, publish]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Download build artifacts from R2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_CI_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          mise trust --quiet
+          mise run ci:r2-get "$GITHUB_REPOSITORY" "$GITHUB_SHA" dist-all
+      - name: Create GitCafe release and upload assets
+        env:
+          CAFE_REPO: ${{ github.repository }}
+          CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+        run: mise run ci:release-upload "$RELEASE_TAG" dist-all/*/*

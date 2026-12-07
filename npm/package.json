@@ -10,6 +10,11 @@
   "files": [
     "bin/"
   ],
+  "optionalDependencies": {
+    "@dynd/xpv-linux-x64": "0.1.0",
+    "@dynd/xpv-linux-arm64": "0.1.0",
+    "@dynd/xpv-darwin-arm64": "0.1.0"
+  },
   "repository": {
     "type": "git",
     "url": "https://git.cafe/dynd/xpv.git"

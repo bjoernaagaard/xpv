@@ -5,6 +5,7 @@ edition = "2024"
 description = "Stateless, visual-first 19-book chart, table, and view inspector for Python, TypeScript, and coding agents"
 license = "MIT"
 repository = "https://git.cafe/dynd/xpv"
+homepage = "https://xpv-docs.aagaardbs.workers.dev/"
 readme = "README.md"
 keywords = ["visualization", "charts", "tables", "dataviz", "agents"]
 categories = ["command-line-utilities", "development-tools"]
