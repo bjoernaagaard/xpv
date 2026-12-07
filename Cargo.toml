@@ -25,6 +25,7 @@ ast-grep-core = "0.51.3"
 ast-grep-language = "0.51.3"
 base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive"] }
+png = "0.17.16"
 regex = "1.13.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde-saphyr = "2.1.1"

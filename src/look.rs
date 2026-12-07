@@ -2,9 +2,10 @@
 //! WCAG/CVD color science, and 19-book citations.
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anstyle::{AnsiColor, Style};
 use anyhow::{Context as _, Result, bail};
@@ -16,6 +17,8 @@ use crate::catalog::{Catalog, Tier};
 use crate::cdp::{DomMetrics, MeasuredText, render_and_probe};
 use crate::cli::{LookArgs, OutputFormat, Theme};
 use crate::color::{Rgb, contrast_ratio, cvd_collisions, is_oversaturated_fill, parse_color};
+use crate::compare::{CompareReport, compare_pngs};
+use crate::harness::prepare_target;
 
 /// One ranked visual or data-integrity defect emitted by `xpv look`.
 #[derive(Debug, Clone, Serialize)]
@@ -38,6 +41,17 @@ pub struct LookSummary {
     pub total: usize,
 }
 
+/// Optional judgment review question included when `--checklist` is passed.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChecklistItem {
+    pub id: String,
+    pub tier: Tier,
+    pub principle: String,
+    pub text: String,
+    pub look: String,
+    pub citation: String,
+}
+
 /// Top-level JSON report emitted by `xpv look`.
 #[derive(Debug, Clone, Serialize)]
 pub struct LookReport {
@@ -49,6 +63,10 @@ pub struct LookReport {
     pub dom_metrics: Option<DomMetrics>,
     pub defects: Vec<Defect>,
     pub summary: LookSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compare: Option<CompareReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checklist: Option<Vec<ChecklistItem>>,
 }
 
 /// Parses a `WIDTHxHEIGHT` viewport string (e.g., `1280x720`).
@@ -373,8 +391,8 @@ pub fn summarize_defects(defects: &[Defect]) -> LookSummary {
     }
 }
 
-/// Runs `xpv look`.
-pub fn run_look(args: &LookArgs) -> Result<()> {
+/// Executes full `xpv look` inspection and returns the structured `LookReport`.
+pub fn inspect(args: &LookArgs) -> Result<LookReport> {
     let catalog = Catalog::load()?;
     let (width, height) = parse_viewport(&args.viewport)?;
     let is_url = args.target.starts_with("http://") || args.target.starts_with("https://");
@@ -390,14 +408,8 @@ pub fn run_look(args: &LookArgs) -> Result<()> {
     let (dom_metrics, screenshot_path) = if args.static_only {
         (None, None)
     } else {
-        let render_url = if is_url {
-            args.target.clone()
-        } else {
-            let abs = fs::canonicalize(Path::new(&args.target))
-                .with_context(|| format!("target path does not exist: {}", args.target))?;
-            format!("file://{}", abs.display())
-        };
-        let rendered = render_and_probe(&render_url, width, height, args.theme)?;
+        let prepared = prepare_target(&args.target)?;
+        let rendered = render_and_probe(&prepared.url, width, height, args.theme)?;
         let shot_path = args
             .screenshot
             .clone()
@@ -416,6 +428,39 @@ pub fn run_look(args: &LookArgs) -> Result<()> {
         )
     };
 
+    let compare = match (&args.compare, &screenshot_path) {
+        (Some(before), Some(after)) => Some(compare_pngs(before, Path::new(after))?),
+        _ => None,
+    };
+
+    let checklist = if args.checklist {
+        let wf = dom_metrics.as_ref().map_or("charts", |m| {
+            if m.table_count > 0 && m.svg_count == 0 && m.canvas_count == 0 {
+                "tables"
+            } else {
+                "charts"
+            }
+        });
+        Some(
+            catalog
+                .filter_rules(Some(wf), None, None)
+                .into_iter()
+                .filter(|r| r.mode == "judgment" || r.mode == "hybrid")
+                .take(12)
+                .map(|r| ChecklistItem {
+                    id: r.id.clone(),
+                    tier: r.tier,
+                    principle: r.principle.clone(),
+                    text: r.text.clone(),
+                    look: r.look.clone(),
+                    citation: catalog.short_citation(&r.id),
+                })
+                .collect(),
+        )
+    } else {
+        None
+    };
+
     sort_defects(&mut defects);
     let summary = summarize_defects(&defects);
     let report = LookReport {
@@ -427,9 +472,49 @@ pub fn run_look(args: &LookArgs) -> Result<()> {
         dom_metrics,
         defects,
         summary,
+        compare,
+        checklist,
     };
 
+    if let Some(session_path) = &args.session {
+        append_session_entry(session_path, &report)?;
+    }
+
+    Ok(report)
+}
+
+/// Runs `xpv look` and prints the formatted report to stdout.
+pub fn run_look(args: &LookArgs) -> Result<()> {
+    let report = inspect(args)?;
     emit_report(&report, args.format)
+}
+
+fn append_session_entry(path: &Path, report: &LookReport) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let timestamp_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let entry = serde_json::json!({
+        "timestamp_ms": timestamp_ms,
+        "target": report.target,
+        "viewport": report.viewport,
+        "screenshot_path": report.screenshot_path,
+        "summary": report.summary,
+        "defect_ids": report.defects.iter().map(|d| &d.rule_id).collect::<Vec<_>>(),
+        "changed_pixel_ratio": report.compare.as_ref().map(|c| c.changed_pixel_ratio),
+    });
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .with_context(|| format!("failed to open session log {}", path.display()))?;
+    writeln!(file, "{}", serde_json::to_string(&entry)?)?;
+    Ok(())
 }
 
 fn analyze_source_file(path: &Path, catalog: &Catalog) -> Result<Vec<Defect>> {

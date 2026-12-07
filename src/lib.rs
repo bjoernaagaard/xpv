@@ -7,4 +7,6 @@ pub mod catalog;
 pub mod cdp;
 pub mod cli;
 pub mod color;
+pub mod compare;
+pub mod harness;
 pub mod look;
