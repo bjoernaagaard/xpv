@@ -200,7 +200,7 @@ questions:
     look: "Decoration and software defaults that draw the eye, and patterns that could be noise or an artifact of how the data were collected."
     kinds: ["any", "table"]
     facts: []
-    plotly: "Default to Warm Editorial (`xpd api xpd/recipe/plotly-chart`) or help the user pick a non-tinted theme, and remove what does not serve the data."
+    plotly: "Default to Warm Editorial (`xpv init --lang py --lib plotly`) or help the user pick a non-tinted theme, and remove what does not serve the data."
     mode: "judgment"
   - id: compare
     tier: bad
@@ -654,7 +654,7 @@ questions:
     look: "Background fills, boxes, tick marks, heavy axes, and notes that apply to every mark."
     kinds: ["any"]
     facts: ["axes"]
-    plotly: "Use Warm Editorial (`xpd api xpd/recipe/plotly-chart`) or another intentional non-tinted theme and remove what carries no data."
+    plotly: "Use Warm Editorial (`xpv init --lang py --lib plotly`) or another intentional non-tinted theme and remove what carries no data."
     mode: "hybrid"
   - id: repeat-cycle
     tier: bad
@@ -793,7 +793,7 @@ questions:
     look: "Grid color and weight against the data, and whether the grid hides peaks."
     kinds: ["any"]
     facts: ["axes"]
-    plotly: "Suppress x-axis gridlines and keep only faint directional gridlines perpendicular to the measured axis (as in Warm Editorial, `xpd api xpd/recipe/plotly-chart`)."
+    plotly: "Suppress x-axis gridlines and keep only faint directional gridlines perpendicular to the measured axis (as in Warm Editorial, `xpv init --lang py --lib plotly`)."
     mode: "hybrid"
   - id: duck
     tier: ugly
@@ -850,7 +850,7 @@ questions:
     look: "The frame, axis line, ticks and baseline around the bars."
     kinds: ["bar", "histogram", "box"]
     facts: []
-    plotly: "Use a clean non-tinted theme (such as Warm Editorial in `xpd api xpd/recipe/plotly-chart`) with showline=False on the value axis."
+    plotly: "Use a clean non-tinted theme (such as Warm Editorial in `xpv init --lang py --lib plotly`) with showline=False on the value axis."
     mode: "hybrid"
   - id: range-frame
     tier: ugly
@@ -2073,7 +2073,7 @@ questions:
     look: "Inspect pale strokes, small text and adjacent graphical layers against the actual fills or output medium."
     kinds: ["any"]
     facts: []
-    plotly: "Keep non-data chrome light and clear of plotted marks using Warm Editorial (`xpd api xpd/recipe/plotly-chart`) or a user-chosen non-tinted theme with direct labels."
+    plotly: "Keep non-data chrome light and clear of plotted marks using Warm Editorial (`xpv init --lang py --lib plotly`) or a user-chosen non-tinted theme with direct labels."
     mode: "judgment"
   - id: keep-plot-text-clear
     tier: bad
@@ -2090,7 +2090,7 @@ questions:
     look: "Check annotation positions, collisions with data, any note that looks like a mark and whether general explanations can sit outside the plotting region."
     kinds: ["any"]
     facts: []
-    plotly: "Keep non-data chrome light and clear of plotted marks using Warm Editorial (`xpd api xpd/recipe/plotly-chart`) or a user-chosen non-tinted theme with direct labels."
+    plotly: "Keep non-data chrome light and clear of plotted marks using Warm Editorial (`xpv init --lang py --lib plotly`) or a user-chosen non-tinted theme with direct labels."
     mode: "hybrid"
   - id: legible-overlapping-layers
     tier: bad
@@ -2121,7 +2121,7 @@ questions:
     look: "Inspect crossings, obscured map symbols and overlapping lines or fills. Check whether contrast, transparency, ordering or separate views preserves the evidence."
     kinds: ["any"]
     facts: []
-    plotly: "Keep non-data chrome light and clear of plotted marks using Warm Editorial (`xpd api xpd/recipe/plotly-chart`) or a user-chosen non-tinted theme with direct labels."
+    plotly: "Keep non-data chrome light and clear of plotted marks using Warm Editorial (`xpv init --lang py --lib plotly`) or a user-chosen non-tinted theme with direct labels."
     mode: "judgment"
   - id: align-commentary-with-display
     tier: bad
@@ -4098,6 +4098,15 @@ findings:
     group: words-and-layout
   - id: label-collision
     questions: [labels-on-graphic, craft]
+    group: words-and-layout
+  - id: clipped-text
+    questions: [labels-on-graphic, craft]
+    group: words-and-layout
+  - id: low-contrast
+    questions: [foreground-contrast]
+    group: words-and-layout
+  - id: wasted-whitespace
+    questions: [horizontal-shape]
     group: words-and-layout
   - id: data-on-axis-line
     questions: [data-on-axis-line]

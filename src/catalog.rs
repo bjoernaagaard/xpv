@@ -49,7 +49,7 @@ impl Tier {
 pub struct BookMeta {
     pub short: String,
     pub title: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub path: String,
     #[serde(default)]
     pub sha256: String,

@@ -142,7 +142,9 @@ fn render_node(abs: &Path) -> Result<PreparedTarget> {
 fn render_tsx_preview(abs: &Path) -> Result<PreparedTarget> {
     let source = fs::read_to_string(abs)
         .with_context(|| format!("failed to read TSX component {}", abs.display()))?;
-    if let (Some(start), Some(end)) = (source.find("<svg"), source.rfind("</svg>")) {
+    if let (Some(start), Some(end)) = (source.find("<svg"), source.rfind("</svg>"))
+        && start < end
+    {
         let fragment = &source[start..end + 6];
         let html = wrap_if_fragment(fragment);
         return write_temp_html("tsx", &html);

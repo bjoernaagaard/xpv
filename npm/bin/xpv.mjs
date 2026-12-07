@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
-const exeName = process.platform === "win32" ? "xpv.exe" : "xpv";
+const exeName = "xpv";
 const require = createRequire(import.meta.url);
 
 const PLATFORM_PACKAGES = {
@@ -23,7 +23,10 @@ function resolvePlatformPackageBinary() {
     const pkgJson = require.resolve(`${pkg}/package.json`);
     const binPath = resolve(dirname(pkgJson), "bin", exeName);
     if (existsSync(binPath)) return binPath;
-  } catch {
+  } catch (err) {
+    if (err && err.code !== "MODULE_NOT_FOUND") {
+      console.error(`xpv wrapper warning: failed resolving ${pkg}: ${err.message}`);
+    }
     return null;
   }
   return null;
@@ -37,10 +40,13 @@ function resolveBinary() {
   if (platformBin) {
     return platformBin;
   }
+  const targetRoot = process.env.CARGO_TARGET_DIR
+    ? resolve(process.env.CARGO_TARGET_DIR)
+    : resolve(repoRoot, "target");
   const candidates = [
     resolve(here, exeName),
-    resolve(repoRoot, "target", "release", exeName),
-    resolve(repoRoot, "target", "debug", exeName),
+    resolve(targetRoot, "release", exeName),
+    resolve(targetRoot, "debug", exeName),
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
@@ -61,8 +67,8 @@ function resolveBinary() {
           return msg.executable;
         }
       }
-    } catch {
-      // Fall through to PATH lookup.
+    } catch (err) {
+      console.error(`xpv wrapper warning: local cargo build failed (${err.message}); falling back to PATH`);
     }
   }
   return exeName;
