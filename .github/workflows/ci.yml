@@ -1,20 +1,51 @@
 name: CI
 
 on:
+  pull_request:
   push:
     branches: [main]
-  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: rustfmt, clippy
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo build --release --bin xpv
-      - run: ./target/release/xpv commands --format json
-      - run: ./target/release/xpv book zero-baseline --format json
+          clean: false
+      - name: Configure environment
+        run: |
+          git clean -fd
+          if [ -L target ]; then rm target; fi
+          CARGO_TARGET_DIR="$HOME/.cache/xpv-ci/target/${RUNNER_NAME:-local}"
+          mkdir -p "$CARGO_TARGET_DIR"
+          echo "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" >> "$GITHUB_ENV"
+          echo "MBX_DISABLE=1" >> "$GITHUB_ENV"
+          mise trust --quiet
+          mise install --yes
+          mise bin-paths >> "$GITHUB_PATH"
+          mise env --dotenv >> "$GITHUB_ENV"
+      - name: Lint workflows
+        run: jactionlint .github/workflows/*.yml
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Build release binary
+        run: cargo build --release --bin xpv
+      - name: Smoke test CLI and MCP
+        run: |
+          "$CARGO_TARGET_DIR/release/xpv" commands --format json >/dev/null
+          "$CARGO_TARGET_DIR/release/xpv" book zero-baseline --format json >/dev/null
+          mcp_out=$(printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | "$CARGO_TARGET_DIR/release/xpv" mcp)
+          grep -q 'look_inspect' <<< "$mcp_out"
+      - name: Ensure clean worktree
+        run: git diff --exit-code HEAD
