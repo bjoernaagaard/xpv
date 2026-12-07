@@ -18,6 +18,13 @@ npm ci
 npm run build
 """
 
+[tasks.lab]
+description = "Score xpv look against the served scikit-power docs and its /lab/ cases (XPV_LAB_BASE overrides the site)"
+run = """
+cargo build --release --quiet --bin xpv
+python3 scripts/lab.py "$@"
+"""
+
 [tasks.smoke]
 description = "Run real E2E CLI, starter, catalog, sidecar, MCP, and npm wrapper smoke checks"
 run = '''

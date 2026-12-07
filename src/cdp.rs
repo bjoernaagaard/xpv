@@ -16,8 +16,33 @@ use serde_json::{Value, json};
 
 use crate::report::{DomMetrics, RenderTheme, unique_temp_path};
 
-const PROBE_JS: &str = include_str!("probe.js");
-const SETTLE_JS: &str = "(async () => { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return true; })()";
+/// Installed before any page script: records every Vega `View` so canvas-rendered charts
+/// can be re-rendered as SVG for inspection.
+const HOOK_JS: &str = include_str!("probe_hook.js");
+const PROBE_JS: &str = concat!(
+    include_str!("probe_facts.js"),
+    "\n",
+    include_str!("probe.js")
+);
+/// Resolves once fonts are loaded and the DOM and resource list have been quiet for 500 ms
+/// (charts drawn by async libraries such as vega-embed or `ECharts`), capped at 10 s.
+const SETTLE_JS: &str = r"(async () => {
+  if (document.fonts && document.fonts.ready) { await document.fonts.ready; }
+  let last = performance.now();
+  const obs = new MutationObserver(() => { last = performance.now(); });
+  obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+  let resources = performance.getEntriesByType('resource').length;
+  const start = performance.now();
+  while (performance.now() - start < 10000) {
+    await new Promise((r) => setTimeout(r, 100));
+    const now = performance.getEntriesByType('resource').length;
+    if (now !== resources) { resources = now; last = performance.now(); }
+    if (performance.now() - last >= 500) break;
+  }
+  obs.disconnect();
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  return true;
+})()";
 
 /// Full output of one headless Chrome inspection run.
 #[derive(Debug)]
@@ -154,6 +179,10 @@ fn configure_and_navigate(
         &json!({
             "features": [{"name": "prefers-color-scheme", "value": theme.as_str()}]
         }),
+    )?;
+    cdp.call(
+        "Page.addScriptToEvaluateOnNewDocument",
+        &json!({ "source": HOOK_JS }),
     )?;
     cdp.call("Page.navigate", &json!({ "url": url }))?;
     cdp.wait_for_event("Page.loadEventFired", Duration::from_secs(15))?;

@@ -253,7 +253,14 @@ fn to_oklab(rgb: SrgbColor) -> (f64, f64, f64) {
     )
 }
 
-fn oklab_distance(a: SrgbColor, b: SrgbColor) -> f64 {
+/// `OKLab` lightness, chroma, and hue angle in degrees (`0..360`).
+pub(crate) fn oklch(rgb: SrgbColor) -> (f64, f64, f64) {
+    let (l, a, b) = to_oklab(rgb);
+    (l, a.hypot(b), b.atan2(a).to_degrees().rem_euclid(360.0))
+}
+
+/// Euclidean `OKLab` distance between two colors.
+pub(crate) fn oklab_distance(a: SrgbColor, b: SrgbColor) -> f64 {
     let (l1, a1, b1) = to_oklab(a);
     let (l2, a2, b2) = to_oklab(b);
     let dl = l1 - l2;
@@ -295,4 +302,26 @@ pub(crate) fn contrast_ratio(fg: SrgbColor, bg: SrgbColor) -> f64 {
     let l2 = relative_luminance(bg);
     let (bright, dark) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
     (bright + 0.05) / (dark + 0.05)
+}
+
+/// Whether unordered colours form one sequential scale: hue moves steadily one way as
+/// lightness rises (viridis, single-hue ramps), unlike categorical or rainbow sets.
+pub(crate) fn looks_sequential(colors: &[SrgbColor]) -> bool {
+    let mut lch: Vec<(f64, f64, f64)> = colors
+        .iter()
+        .map(|&c| oklch(c))
+        .filter(|c| c.1 > 0.04)
+        .collect();
+    if lch.len() < 5 {
+        return false;
+    }
+    lch.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut travel = 0.0;
+    let mut net = 0.0;
+    for w in lch.windows(2) {
+        let d = (w[1].2 - w[0].2 + 540.0).rem_euclid(360.0) - 180.0;
+        travel += d.abs();
+        net += d;
+    }
+    travel <= f64::abs(net) * 1.3 + 25.0
 }

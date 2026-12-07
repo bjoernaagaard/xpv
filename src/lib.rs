@@ -8,6 +8,7 @@ mod cdp;
 mod cli;
 mod color;
 mod compare;
+mod figure;
 mod harness;
 mod init;
 mod look;
