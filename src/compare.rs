@@ -9,15 +9,15 @@ use serde::Serialize;
 
 /// Pixel diff summary between two PNG screenshots.
 #[derive(Debug, Clone, Serialize)]
-pub struct CompareReport {
-    pub before_path: String,
-    pub after_path: String,
-    pub before_dimensions: [u32; 2],
-    pub after_dimensions: [u32; 2],
-    pub total_pixels: usize,
-    pub changed_pixels: usize,
-    pub changed_pixel_ratio: f64,
-    pub mean_abs_diff: f64,
+pub(crate) struct CompareReport {
+    pub(crate) before_path: String,
+    pub(crate) after_path: String,
+    pub(crate) before_dimensions: [u32; 2],
+    pub(crate) after_dimensions: [u32; 2],
+    pub(crate) total_pixels: usize,
+    pub(crate) changed_pixels: usize,
+    pub(crate) changed_pixel_ratio: f64,
+    pub(crate) mean_abs_diff: f64,
 }
 
 struct DecodedImage {
@@ -75,7 +75,7 @@ fn decode_png(path: &Path) -> Result<DecodedImage> {
 ///
 /// Returns an error if either PNG cannot be opened or decoded, uses an unsupported indexed layout,
 /// or exceeds `u32::MAX` pixels.
-pub fn compare_pngs(before: &Path, after: &Path) -> Result<CompareReport> {
+pub(crate) fn compare_pngs(before: &Path, after: &Path) -> Result<CompareReport> {
     let img_a = decode_png(before)?;
     let img_b = decode_png(after)?;
     let pixels_a = img_a.rgba.len() / 4;
@@ -112,7 +112,8 @@ pub fn compare_pngs(before: &Path, after: &Path) -> Result<CompareReport> {
         }
     }
 
-    let pixel_count = u32::try_from(total_pixels).context("xpv compare image exceeds u32 pixels")?;
+    let pixel_count =
+        u32::try_from(total_pixels).context("xpv compare image exceeds u32 pixels")?;
     let changed_count =
         u32::try_from(changed_pixels).context("xpv compare changed pixels exceed u32")?;
     let pixel_denom = f64::from(pixel_count);

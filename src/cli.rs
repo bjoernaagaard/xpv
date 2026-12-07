@@ -1,6 +1,8 @@
-//! Discoverable CLI surface for `xpv`.
+//! Discoverable CLI surface and stdout formatting for `xpv`.
+//!
+//! Strictly sits at the top of the module dependency graph; no domain module imports `cli`.
 
-use std::io::Write as _;
+use std::io::Write;
 use std::path::PathBuf;
 
 use anstyle::{AnsiColor, Style};
@@ -8,23 +10,60 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use crate::catalog::{Catalog, Tier};
+use crate::catalog::{BookCatalog, Rule, Tier};
+use crate::init::{bundled_starters, find_starter, write_starter_file};
+use crate::look::inspect_visual_target;
+use crate::mcp::run_mcp_server;
+use crate::report::{LookReport, LookRequest, OutputFormat, RenderTheme};
+use crate::sidecar::{build_sidecar_json, write_sidecar_file};
 
-/// Output format for every `xpv` command.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
-pub enum OutputFormat {
+enum CliFormat {
     #[default]
     Text,
     Json,
 }
 
-/// Target color theme passed to headless rendering.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Theme {
+impl From<CliFormat> for OutputFormat {
+    fn from(value: CliFormat) -> Self {
+        match value {
+            CliFormat::Text => Self::Text,
+            CliFormat::Json => Self::Json,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+enum CliTheme {
     #[default]
     Light,
     Dark,
+}
+
+impl From<CliTheme> for RenderTheme {
+    fn from(value: CliTheme) -> Self {
+        match value {
+            CliTheme::Light => Self::Light,
+            CliTheme::Dark => Self::Dark,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CliTier {
+    Wrong,
+    Bad,
+    Ugly,
+}
+
+impl From<CliTier> for Tier {
+    fn from(value: CliTier) -> Self {
+        match value {
+            CliTier::Wrong => Self::Wrong,
+            CliTier::Bad => Self::Bad,
+            CliTier::Ugly => Self::Ugly,
+        }
+    }
 }
 
 /// Top-level `xpv` command-line interface.
@@ -35,14 +74,13 @@ pub enum Theme {
     about = "Stateless, visual-first 19-book chart, table, and view inspector for Python, TypeScript, and coding agents",
     long_about = "Inspect rendered charts, tables, dashboards, and source files (.py, .tsx, .ts, .html, http://, .png) against 19 visualization and typography books using headless Chrome DOM/SVG/pixel checks and focused AST rules."
 )]
-pub struct Cli {
+pub(crate) struct Cli {
     #[command(subcommand)]
-    pub command: Command,
+    command: Command,
 }
 
-/// Subcommands supported by `xpv`.
 #[derive(Debug, Subcommand)]
-pub enum Command {
+enum Command {
     /// Inspect a chart, table, HTML page, URL, Python/TS file, or PNG screenshot.
     Look(LookArgs),
     /// Browse or look up rules and citations from the embedded 19-book catalog.
@@ -57,87 +95,82 @@ pub enum Command {
     Mcp,
 }
 
-/// Arguments for `xpv look`.
 #[derive(Debug, clap::Args)]
-pub struct LookArgs {
+struct LookArgs {
     /// File path (.html, .py, .tsx, .ts, .jsx, .png) or http(s):// URL to inspect.
-    pub target: String,
+    target: String,
     /// Viewport size as `WIDTHxHEIGHT` (default: 1280x720).
     #[arg(long, default_value = "1280x720")]
-    pub viewport: String,
+    viewport: String,
     /// Color theme hint for rendered pages.
-    #[arg(long, value_enum, default_value_t = Theme::Light)]
-    pub theme: Theme,
+    #[arg(long, value_enum, default_value_t = CliTheme::Light)]
+    theme: CliTheme,
     /// Path where the captured PNG screenshot should be written.
     #[arg(long)]
-    pub screenshot: Option<PathBuf>,
+    screenshot: Option<PathBuf>,
     /// Optional prior PNG screenshot to compare pixel changes against.
     #[arg(long)]
-    pub compare: Option<PathBuf>,
+    compare: Option<PathBuf>,
     /// Optional append-only JSONL session log tracking before/after runs.
     #[arg(long)]
-    pub session: Option<PathBuf>,
+    session: Option<PathBuf>,
     /// Include 19-book judgment review checklist questions in output.
     #[arg(long)]
-    pub checklist: bool,
+    checklist: bool,
     /// Skip headless browser rendering and run static AST checks only.
     #[arg(long)]
-    pub static_only: bool,
+    static_only: bool,
     /// Output format (`text` or `json`).
-    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-    pub format: OutputFormat,
+    #[arg(long, value_enum, default_value_t = CliFormat::Text)]
+    format: CliFormat,
 }
 
-/// Arguments for `xpv book`.
 #[derive(Debug, clap::Args)]
-pub struct BookArgs {
+struct BookArgs {
     /// Optional rule id, finding id, or book key to inspect in detail.
-    pub id: Option<String>,
+    id: Option<String>,
     /// Case-insensitive substring filter across rule ids, principles, and text.
     #[arg(long)]
-    pub search: Option<String>,
+    search: Option<String>,
     /// Filter rules by Wilke severity tier.
     #[arg(long, value_enum)]
-    pub tier: Option<Tier>,
+    tier: Option<CliTier>,
     /// Filter rules by workflow (`charts`, `tables`, or `views`).
     #[arg(long)]
-    pub workflow: Option<String>,
+    workflow: Option<String>,
     /// Output format (`text` or `json`).
-    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-    pub format: OutputFormat,
+    #[arg(long, value_enum, default_value_t = CliFormat::Text)]
+    format: CliFormat,
 }
 
-/// Arguments for `xpv init`.
 #[derive(Debug, clap::Args)]
-pub struct InitArgs {
+struct InitArgs {
     /// Target language (`py` or `ts`).
     #[arg(long)]
-    pub lang: Option<String>,
+    lang: Option<String>,
     /// Target library (e.g. `recharts`, `observable-plot`, `echarts`, `tanstack-table`, `ag-grid`, `plotly`, `altair`, `great-tables`).
     #[arg(long)]
-    pub lib: Option<String>,
+    lib: Option<String>,
     /// Output file path (prints to stdout when omitted).
     #[arg(long)]
-    pub out: Option<PathBuf>,
+    out: Option<PathBuf>,
     /// List all supported starter libraries.
     #[arg(long)]
-    pub list: bool,
+    list: bool,
 }
 
-/// Arguments for `xpv commands`.
 #[derive(Debug, clap::Args)]
-pub struct CommandsArgs {
+struct CommandsArgs {
     /// Output format (`text` or `json`).
-    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-    pub format: OutputFormat,
+    #[arg(long, value_enum, default_value_t = CliFormat::Text)]
+    format: CliFormat,
 }
 
-/// Arguments for `xpv sidecar`.
 #[derive(Debug, clap::Args)]
-pub struct SidecarArgs {
+struct SidecarArgs {
     /// Output path for the `schema_version` 2 sidecar JSON file (prints to stdout if omitted).
     #[arg(long)]
-    pub out: Option<PathBuf>,
+    out: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
@@ -148,63 +181,136 @@ struct CommandSpec {
     example: &'static str,
 }
 
-/// Runs `xpv commands`.
-pub fn run_commands(args: &CommandsArgs) -> Result<()> {
-    let specs = vec![
-        CommandSpec {
-            name: "look",
-            summary: "Inspect rendered chart/table/view via headless Chrome CDP and Python/TS AST rules",
-            flags: &[
-                "--viewport",
-                "--theme",
-                "--screenshot",
-                "--compare",
-                "--session",
-                "--checklist",
-                "--static-only",
-                "--format",
-            ],
-            example: "xpv look chart.py --viewport 1280x720 --format json",
-        },
-        CommandSpec {
-            name: "book",
-            summary: "Inspect the embedded 19-book visualization and typography rule catalog",
-            flags: &["--search", "--tier", "--workflow", "--format"],
-            example: "xpv book zero-baseline --format json",
-        },
-        CommandSpec {
-            name: "init",
-            summary: "Generate a clean, passing starter for Python or TypeScript visualization libraries",
-            flags: &["--lang", "--lib", "--out", "--list"],
-            example: "xpv init --lang ts --lib recharts --out Chart.tsx",
-        },
-        CommandSpec {
-            name: "commands",
-            summary: "Emit machine-readable CLI capability manifest for coding agents",
-            flags: &["--format"],
-            example: "xpv commands --format json",
-        },
-        CommandSpec {
-            name: "sidecar",
-            summary: "Export schema_version 2 sidecar index JSON for xpd find --index",
-            flags: &["--out"],
-            example: "xpv sidecar --out ~/.local/share/xpd/indexes.d/xpv.json",
-        },
-        CommandSpec {
-            name: "mcp",
-            summary: "Run stdio JSON-RPC 2.0 MCP server exposing look_inspect, look_compare, and book_rule",
-            flags: &[],
-            example: "xpv mcp",
-        },
-    ];
+const COMMAND_SPECS: &[CommandSpec] = &[
+    CommandSpec {
+        name: "look",
+        summary: "Inspect rendered chart/table/view via headless Chrome CDP and Python/TS AST rules",
+        flags: &[
+            "--viewport",
+            "--theme",
+            "--screenshot",
+            "--compare",
+            "--session",
+            "--checklist",
+            "--static-only",
+            "--format",
+        ],
+        example: "xpv look chart.py --viewport 1280x720 --format json",
+    },
+    CommandSpec {
+        name: "book",
+        summary: "Inspect the embedded 19-book visualization and typography rule catalog",
+        flags: &["--search", "--tier", "--workflow", "--format"],
+        example: "xpv book zero-baseline --format json",
+    },
+    CommandSpec {
+        name: "init",
+        summary: "Generate a clean, passing starter for Python or TypeScript visualization libraries",
+        flags: &["--lang", "--lib", "--out", "--list"],
+        example: "xpv init --lang ts --lib recharts --out Chart.tsx",
+    },
+    CommandSpec {
+        name: "commands",
+        summary: "Emit machine-readable CLI capability manifest for coding agents",
+        flags: &["--format"],
+        example: "xpv commands --format json",
+    },
+    CommandSpec {
+        name: "sidecar",
+        summary: "Export schema_version 2 sidecar index JSON for xpd find --index",
+        flags: &["--out"],
+        example: "xpv sidecar --out ~/.local/share/xpd/indexes.d/xpv.json",
+    },
+    CommandSpec {
+        name: "mcp",
+        summary: "Run stdio JSON-RPC 2.0 MCP server exposing look_inspect, look_compare, and book_rule",
+        flags: &[],
+        example: "xpv mcp",
+    },
+];
+
+/// Parses CLI arguments and dispatches the selected `xpv` subcommand.
+pub(crate) fn run() -> Result<()> {
+    let cli = Cli::parse();
+    match &cli.command {
+        Command::Look(args) => handle_look(args),
+        Command::Book(args) => handle_book(args),
+        Command::Init(args) => handle_init(args),
+        Command::Commands(args) => handle_commands(args),
+        Command::Sidecar(args) => handle_sidecar(args),
+        Command::Mcp => run_mcp_server(),
+    }
+}
+
+fn handle_look(args: &LookArgs) -> Result<()> {
+    let request = LookRequest {
+        target: args.target.clone(),
+        viewport: args.viewport.clone(),
+        theme: args.theme.into(),
+        screenshot: args.screenshot.clone(),
+        compare: args.compare.clone(),
+        session: args.session.clone(),
+        checklist: args.checklist,
+        static_only: args.static_only,
+    };
+    let report = inspect_visual_target(&request)?;
+    emit_look_report(&report, args.format.into())
+}
+
+fn emit_look_report(report: &LookReport, format: OutputFormat) -> Result<()> {
     let mut out = anstream::stdout().lock();
-    match args.format {
+    match format {
+        OutputFormat::Json => {
+            writeln!(out, "{}", serde_json::to_string_pretty(report)?)?;
+        }
+        OutputFormat::Text => {
+            let header = Style::new().bold().fg_color(Some(AnsiColor::Cyan.into()));
+            let reset = Style::new();
+            writeln!(
+                out,
+                "{header}xpv look{reset} {} ({}, {}) — {} wrong, {} bad, {} ugly",
+                report.target,
+                report.viewport,
+                report.theme.as_str(),
+                report.summary.wrong,
+                report.summary.bad,
+                report.summary.ugly
+            )?;
+            if let Some(shot) = &report.screenshot_path {
+                writeln!(out, "  screenshot: {shot}")?;
+            }
+            for defect in &report.defects {
+                let color = match defect.tier {
+                    Tier::Wrong => AnsiColor::Red,
+                    Tier::Bad => AnsiColor::Yellow,
+                    Tier::Ugly => AnsiColor::Blue,
+                };
+                let badge = Style::new().bold().fg_color(Some(color.into()));
+                writeln!(
+                    out,
+                    "  {badge}[{:5}]{reset} {} ({}) — {} [{}]",
+                    defect.tier.as_str(),
+                    defect.rule_id,
+                    defect.location,
+                    defect.measured,
+                    defect.citation
+                )?;
+                writeln!(out, "          fix: {}", defect.fix)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn handle_commands(args: &CommandsArgs) -> Result<()> {
+    let mut out = anstream::stdout().lock();
+    match OutputFormat::from(args.format) {
         OutputFormat::Json => {
             let payload = serde_json::json!({
                 "schema_version": 1,
                 "name": "xpv",
                 "version": env!("CARGO_PKG_VERSION"),
-                "commands": specs,
+                "commands": COMMAND_SPECS,
             });
             writeln!(out, "{}", serde_json::to_string_pretty(&payload)?)?;
         }
@@ -216,7 +322,7 @@ pub fn run_commands(args: &CommandsArgs) -> Result<()> {
                 "{bold}xpv {}{reset} — visual-first 19-book presentation inspector",
                 env!("CARGO_PKG_VERSION")
             )?;
-            for spec in specs {
+            for spec in COMMAND_SPECS {
                 writeln!(out, "  {:10} {}", spec.name, spec.summary)?;
             }
         }
@@ -224,57 +330,79 @@ pub fn run_commands(args: &CommandsArgs) -> Result<()> {
     Ok(())
 }
 
-/// Runs `xpv book`.
-pub fn run_book(args: &BookArgs) -> Result<()> {
-    let catalog = Catalog::load()?;
-    let mut out = anstream::stdout().lock();
+fn handle_book(args: &BookArgs) -> Result<()> {
+    let catalog = BookCatalog::load_embedded()?;
+    let format: OutputFormat = args.format.into();
     if let Some(id) = &args.id {
-        if let Some(rule) = catalog.find_rule(id) {
-            match args.format {
-                OutputFormat::Json => {
-                    writeln!(out, "{}", serde_json::to_string_pretty(rule)?)?;
-                }
-                OutputFormat::Text => {
-                    let bold = Style::new().bold();
-                    let reset = Style::new();
-                    writeln!(
-                        out,
-                        "{bold}{}{reset} [{}] — {}",
-                        rule.id,
-                        rule.tier.as_str(),
-                        rule.principle
-                    )?;
-                    writeln!(out, "{}", rule.text)?;
-                    for src in &rule.sources {
-                        writeln!(
-                            out,
-                            "  - {} ({}): \"{}\"",
-                            catalog.format_source(src),
-                            src.chapter,
-                            src.quote
-                        )?;
-                    }
-                }
-            }
-            return Ok(());
-        }
-        if let Some(book) = catalog.books.get(id) {
-            match args.format {
-                OutputFormat::Json => {
-                    writeln!(out, "{}", serde_json::to_string_pretty(book)?)?;
-                }
-                OutputFormat::Text => {
-                    writeln!(out, "{} — {}", book.short, book.title)?;
-                }
-            }
-            return Ok(());
-        }
-        bail!("unknown rule, finding, or book id '{id}'. Run `xpv book` to list all rules.");
+        return emit_book_lookup(catalog, id, format);
     }
+    emit_book_list(
+        catalog,
+        args.workflow.as_deref(),
+        args.tier.map(Into::into),
+        args.search.as_deref(),
+        format,
+    )
+}
 
-    let filtered =
-        catalog.filter_rules(args.workflow.as_deref(), args.tier, args.search.as_deref());
-    match args.format {
+fn emit_book_lookup(catalog: &BookCatalog, id: &str, format: OutputFormat) -> Result<()> {
+    let mut out = anstream::stdout().lock();
+    if let Some(rule) = catalog.find_rule(id) {
+        return emit_single_rule(&mut out, catalog, rule, format);
+    }
+    if let Some(book) = catalog.books.get(id) {
+        match format {
+            OutputFormat::Json => writeln!(out, "{}", serde_json::to_string_pretty(book)?)?,
+            OutputFormat::Text => writeln!(out, "{} — {}", book.short, book.title)?,
+        }
+        return Ok(());
+    }
+    bail!("xpv unknown rule, finding, or book id '{id}'. Run `xpv book` to list all rules.")
+}
+
+fn emit_single_rule(
+    out: &mut impl Write,
+    catalog: &BookCatalog,
+    rule: &Rule,
+    format: OutputFormat,
+) -> Result<()> {
+    match format {
+        OutputFormat::Json => writeln!(out, "{}", serde_json::to_string_pretty(rule)?)?,
+        OutputFormat::Text => {
+            let bold = Style::new().bold();
+            let reset = Style::new();
+            writeln!(
+                out,
+                "{bold}{}{reset} [{}] — {}",
+                rule.id,
+                rule.tier.as_str(),
+                rule.principle
+            )?;
+            writeln!(out, "{}", rule.text)?;
+            for src in &rule.sources {
+                writeln!(
+                    out,
+                    "  - {} ({}): \"{}\"",
+                    catalog.format_source(src),
+                    src.chapter,
+                    src.quote
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn emit_book_list(
+    catalog: &BookCatalog,
+    workflow: Option<&str>,
+    tier: Option<Tier>,
+    search: Option<&str>,
+    format: OutputFormat,
+) -> Result<()> {
+    let mut out = anstream::stdout().lock();
+    let filtered = catalog.filter_rules(workflow, tier, search);
+    match format {
         OutputFormat::Json => {
             let payload = serde_json::json!({
                 "schema_version": 1,
@@ -303,6 +431,44 @@ pub fn run_book(args: &BookArgs) -> Result<()> {
                 )?;
             }
         }
+    }
+    Ok(())
+}
+
+fn handle_init(args: &InitArgs) -> Result<()> {
+    let mut out = anstream::stdout().lock();
+    if args.list {
+        for starter in bundled_starters() {
+            writeln!(
+                out,
+                "  {:3} {:16} {}",
+                starter.lang, starter.lib, starter.summary
+            )?;
+        }
+        return Ok(());
+    }
+    let starter = find_starter(args.lang.as_deref(), args.lib.as_deref())?;
+    if let Some(path) = &args.out {
+        write_starter_file(starter, path)?;
+        writeln!(
+            out,
+            "wrote {}/{} starter to {}",
+            starter.lang,
+            starter.lib,
+            path.display()
+        )?;
+    } else {
+        write!(out, "{}", starter.body)?;
+    }
+    Ok(())
+}
+
+fn handle_sidecar(args: &SidecarArgs) -> Result<()> {
+    if let Some(path) = &args.out {
+        write_sidecar_file(path)?;
+    } else {
+        let mut out = anstream::stdout().lock();
+        writeln!(out, "{}", build_sidecar_json()?)?;
     }
     Ok(())
 }

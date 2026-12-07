@@ -8,77 +8,22 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use base64::Engine as _;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cli::Theme;
+use crate::report::{DomMetrics, RenderTheme, unique_temp_path};
 
 const PROBE_JS: &str = include_str!("probe.js");
-
-/// Text element measured directly from the rendered DOM/SVG tree.
-#[derive(Debug, Clone, Deserialize, serde::Serialize)]
-pub struct MeasuredText {
-    pub selector: String,
-    pub text: String,
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-    pub font_size_px: f64,
-    pub color: String,
-    pub background: String,
-    pub rotation_deg: f64,
-    pub is_svg: bool,
-}
-
-/// Distinct mark color extracted from rendered SVG geometry.
-#[derive(Debug, Clone, Deserialize, serde::Serialize)]
-pub struct MeasuredColor {
-    pub color: String,
-    pub selector: String,
-    pub area: f64,
-}
-
-/// Rendered HTML table metrics computed from live CSS styles.
-#[derive(Debug, Clone, Deserialize, serde::Serialize)]
-pub struct MeasuredTable {
-    pub selector: String,
-    pub rows: usize,
-    pub total_cells: usize,
-    pub vertical_border_cells: usize,
-    pub zebra_striping: bool,
-    pub left_aligned_numbers: usize,
-    pub total_numbers: usize,
-    pub min_padding_px: f64,
-    pub headers: Vec<String>,
-}
-
-/// Aggregate DOM, SVG, and table measurements returned by `probe.js`.
-#[derive(Debug, Clone, Deserialize, serde::Serialize)]
-pub struct DomMetrics {
-    pub viewport_width: u32,
-    pub viewport_height: u32,
-    pub scroll_width: u32,
-    pub scroll_height: u32,
-    pub svg_count: usize,
-    pub canvas_count: usize,
-    pub table_count: usize,
-    pub mark_count: usize,
-    pub content_area_ratio: f64,
-    pub text_items: Vec<MeasuredText>,
-    pub palette_colors: Vec<MeasuredColor>,
-    pub tables: Vec<MeasuredTable>,
-}
+const SETTLE_JS: &str = "(async () => { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return true; })()";
 
 /// Full output of one headless Chrome inspection run.
 #[derive(Debug)]
-pub struct RenderResult {
-    pub metrics: DomMetrics,
-    pub png_bytes: Vec<u8>,
+pub(crate) struct RenderResult {
+    pub(crate) metrics: DomMetrics,
+    pub(crate) png_bytes: Vec<u8>,
 }
 
 struct ChromeGuard {
@@ -95,7 +40,7 @@ impl Drop for ChromeGuard {
 }
 
 /// Locates an installed Chrome/Chromium executable on the host.
-pub fn find_chrome() -> Result<PathBuf> {
+pub(crate) fn find_chrome() -> Result<PathBuf> {
     if let Ok(explicit) = std::env::var("XPV_CHROME") {
         let path = PathBuf::from(&explicit);
         if path.exists() {
@@ -120,24 +65,40 @@ pub fn find_chrome() -> Result<PathBuf> {
         }
     }
     bail!(
-        "no headless Chrome/Chromium binary found on PATH (checked: {}). Set XPV_CHROME to override.",
+        "xpv cdp found no headless Chrome/Chromium binary on PATH (checked: {}). Set XPV_CHROME to override.",
         candidates.join(", ")
     )
 }
 
 /// Renders `url` in headless Chrome at `(width, height)` under `theme`, runs `probe.js`,
 /// and captures a PNG screenshot.
-pub fn render_and_probe(url: &str, width: u32, height: u32, theme: Theme) -> Result<RenderResult> {
+pub(crate) fn render_and_probe(
+    url: &str,
+    width: u32,
+    height: u32,
+    theme: RenderTheme,
+) -> Result<RenderResult> {
+    let mut guard = launch_chrome(width, height)?;
+    let port = wait_for_devtools_port(
+        &mut guard.child,
+        &guard.profile_dir,
+        Duration::from_secs(10),
+    )?;
+    let ws_path = discover_page_ws_path(&mut guard.child, port, Duration::from_secs(5))?;
+    let mut cdp = CdpSocket::connect(port, &ws_path)?;
+
+    configure_and_navigate(&mut cdp, url, width, height, theme)?;
+    let metrics = evaluate_dom_probe(&mut cdp)?;
+    let png_bytes = capture_png_screenshot(&mut cdp)?;
+    Ok(RenderResult { metrics, png_bytes })
+}
+
+fn launch_chrome(width: u32, height: u32) -> Result<ChromeGuard> {
     let chrome = find_chrome()?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let profile_dir =
-        std::env::temp_dir().join(format!("xpv-chrome-{}-{stamp}", std::process::id()));
+    let profile_dir = unique_temp_path("xpv-chrome", "");
     fs::create_dir_all(&profile_dir).with_context(|| {
         format!(
-            "failed to create temp chrome profile {}",
+            "xpv cdp failed to create temp chrome profile {}",
             profile_dir.display()
         )
     })?;
@@ -161,17 +122,23 @@ pub fn render_and_probe(url: &str, width: u32, height: u32, theme: Theme) -> Res
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("failed to launch headless Chrome at {}", chrome.display()))?;
+        .with_context(|| {
+            format!(
+                "xpv cdp failed to launch headless Chrome at {}",
+                chrome.display()
+            )
+        })?;
 
-    let _guard = ChromeGuard {
-        child,
-        profile_dir: profile_dir.clone(),
-    };
+    Ok(ChromeGuard { child, profile_dir })
+}
 
-    let port = wait_for_devtools_port(&profile_dir, Duration::from_secs(10))?;
-    let ws_path = discover_page_ws_path(port, Duration::from_secs(5))?;
-    let mut cdp = CdpSocket::connect(port, &ws_path)?;
-
+fn configure_and_navigate(
+    cdp: &mut CdpSocket,
+    url: &str,
+    width: u32,
+    height: u32,
+    theme: RenderTheme,
+) -> Result<()> {
     cdp.call("Page.enable", &json!({}))?;
     cdp.call(
         "Emulation.setDeviceMetricsOverride",
@@ -182,19 +149,26 @@ pub fn render_and_probe(url: &str, width: u32, height: u32, theme: Theme) -> Res
             "mobile": false,
         }),
     )?;
-    let scheme = match theme {
-        Theme::Light => "light",
-        Theme::Dark => "dark",
-    };
     cdp.call(
         "Emulation.setEmulatedMedia",
         &json!({
-            "features": [{"name": "prefers-color-scheme", "value": scheme}]
+            "features": [{"name": "prefers-color-scheme", "value": theme.as_str()}]
         }),
     )?;
     cdp.call("Page.navigate", &json!({ "url": url }))?;
-    wait_for_ready(&mut cdp, Duration::from_secs(15))?;
+    cdp.wait_for_event("Page.loadEventFired", Duration::from_secs(15))?;
+    cdp.call(
+        "Runtime.evaluate",
+        &json!({
+            "expression": SETTLE_JS,
+            "returnByValue": true,
+            "awaitPromise": true,
+        }),
+    )?;
+    Ok(())
+}
 
+fn evaluate_dom_probe(cdp: &mut CdpSocket) -> Result<DomMetrics> {
     let eval = cdp.call(
         "Runtime.evaluate",
         &json!({
@@ -207,10 +181,11 @@ pub fn render_and_probe(url: &str, width: u32, height: u32, theme: Theme) -> Res
         .get("result")
         .and_then(|r| r.get("value"))
         .cloned()
-        .ok_or_else(|| anyhow!("probe.js returned no value: {eval}"))?;
-    let metrics: DomMetrics = serde_json::from_value(raw_value)
-        .context("failed to deserialize DOM metrics from probe.js")?;
+        .ok_or_else(|| anyhow!("xpv cdp probe.js returned no value: {eval}"))?;
+    serde_json::from_value(raw_value).context("xpv cdp failed to deserialize DOM metrics")
+}
 
+fn capture_png_screenshot(cdp: &mut CdpSocket) -> Result<Vec<u8>> {
     let shot = cdp.call(
         "Page.captureScreenshot",
         &json!({
@@ -221,18 +196,24 @@ pub fn render_and_probe(url: &str, width: u32, height: u32, theme: Theme) -> Res
     let b64 = shot
         .get("data")
         .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("Page.captureScreenshot missing base64 data"))?;
-    let png_bytes = base64::engine::general_purpose::STANDARD
+        .ok_or_else(|| anyhow!("xpv cdp Page.captureScreenshot missing base64 data"))?;
+    base64::engine::general_purpose::STANDARD
         .decode(b64)
-        .context("failed to decode PNG screenshot from Chrome")?;
-
-    Ok(RenderResult { metrics, png_bytes })
+        .context("xpv cdp failed to decode PNG screenshot from Chrome")
 }
 
-fn wait_for_devtools_port(profile_dir: &Path, timeout: Duration) -> Result<u16> {
+fn ensure_chrome_alive(child: &mut Child) -> Result<()> {
+    if let Some(status) = child.try_wait()? {
+        bail!("xpv cdp headless Chrome exited early with status {status}");
+    }
+    Ok(())
+}
+
+fn wait_for_devtools_port(child: &mut Child, profile_dir: &Path, timeout: Duration) -> Result<u16> {
     let active_port = profile_dir.join("DevToolsActivePort");
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
+        ensure_chrome_alive(child)?;
         if let Ok(content) = fs::read_to_string(&active_port)
             && let Some(first) = content.lines().next()
             && let Ok(port) = first.trim().parse::<u16>()
@@ -242,14 +223,15 @@ fn wait_for_devtools_port(profile_dir: &Path, timeout: Duration) -> Result<u16> 
         std::thread::sleep(Duration::from_millis(50));
     }
     bail!(
-        "timed out waiting for Chrome DevToolsActivePort in {}",
+        "xpv cdp timed out waiting for Chrome DevToolsActivePort in {}",
         profile_dir.display()
     )
 }
 
-fn discover_page_ws_path(port: u16, timeout: Duration) -> Result<String> {
+fn discover_page_ws_path(child: &mut Child, port: u16, timeout: Duration) -> Result<String> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
+        ensure_chrome_alive(child)?;
         if let Ok(body) = http_get(port, "/json/list")
             && let Ok(targets) = serde_json::from_str::<Vec<Value>>(&body)
         {
@@ -264,7 +246,7 @@ fn discover_page_ws_path(port: u16, timeout: Duration) -> Result<String> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    bail!("timed out discovering Chrome page target on 127.0.0.1:{port}")
+    bail!("xpv cdp timed out discovering Chrome page target on 127.0.0.1:{port}")
 }
 
 fn http_get(port: u16, path: &str) -> Result<String> {
@@ -293,40 +275,19 @@ fn http_get(port: u16, path: &str) -> Result<String> {
     if let Some(len) = content_len {
         let mut buf = vec![0u8; len];
         reader.read_exact(&mut buf)?;
-        return String::from_utf8(buf).context("non-UTF-8 HTTP body from Chrome");
+        return String::from_utf8(buf).context("xpv cdp received non-UTF-8 HTTP body");
     }
     let mut body = String::new();
-    let _ = reader.read_to_string(&mut body);
+    reader
+        .read_to_string(&mut body)
+        .context("xpv cdp failed reading HTTP response body")?;
     Ok(body)
-}
-
-fn wait_for_ready(cdp: &mut CdpSocket, timeout: Duration) -> Result<()> {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        let res = cdp.call(
-            "Runtime.evaluate",
-            &json!({
-                "expression": "document.readyState === 'complete' && window.location.href !== 'about:blank'",
-                "returnByValue": true,
-            }),
-        )?;
-        if res
-            .get("result")
-            .and_then(|r| r.get("value"))
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            std::thread::sleep(Duration::from_millis(120));
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(60));
-    }
-    Ok(())
 }
 
 struct CdpSocket {
     stream: TcpStream,
     next_id: u64,
+    pending_events: Vec<Value>,
 }
 
 impl CdpSocket {
@@ -346,17 +307,21 @@ impl CdpSocket {
             stream.read_exact(&mut byte)?;
             header_buf.push(byte[0]);
             if header_buf.len() > 16_384 {
-                bail!("Chrome DevTools WebSocket handshake header exceeded 16 KiB");
+                bail!("xpv cdp WebSocket handshake header exceeded 16 KiB");
             }
         }
         let status = String::from_utf8_lossy(&header_buf);
         if !status.lines().next().unwrap_or_default().contains("101") {
             bail!(
-                "Chrome DevTools WebSocket upgrade rejected: {}",
+                "xpv cdp WebSocket upgrade rejected: {}",
                 status.lines().next().unwrap_or_default().trim()
             );
         }
-        Ok(Self { stream, next_id: 1 })
+        Ok(Self {
+            stream,
+            next_id: 1,
+            pending_events: Vec::new(),
+        })
     }
 
     fn call(&mut self, method: &str, params: &Value) -> Result<Value> {
@@ -372,12 +337,47 @@ impl CdpSocket {
         loop {
             let text = self.read_text_frame()?;
             let msg: Value = serde_json::from_str(&text)
-                .with_context(|| format!("invalid JSON from CDP: {text}"))?;
+                .with_context(|| format!("xpv cdp received invalid JSON: {text}"))?;
             if msg.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(err) = msg.get("error") {
-                    bail!("CDP {method} failed: {err}");
+                    bail!("xpv cdp {method} failed: {err}");
                 }
                 return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+            }
+            if msg.get("method").is_some() {
+                self.pending_events.push(msg);
+            }
+        }
+    }
+
+    fn wait_for_event(&mut self, expected_method: &str, timeout: Duration) -> Result<()> {
+        if let Some(pos) = self
+            .pending_events
+            .iter()
+            .position(|ev| ev.get("method").and_then(Value::as_str) == Some(expected_method))
+        {
+            self.pending_events.remove(pos);
+            return Ok(());
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                bail!("xpv cdp timed out waiting for event '{expected_method}'");
+            }
+            self.stream.set_read_timeout(Some(remaining))?;
+            let text = self
+                .read_text_frame()
+                .with_context(|| format!("xpv cdp timed out waiting for '{expected_method}'"))?;
+            let msg: Value = serde_json::from_str(&text)
+                .with_context(|| format!("xpv cdp received invalid JSON: {text}"))?;
+            if msg.get("method").and_then(Value::as_str) == Some(expected_method) {
+                self.stream
+                    .set_read_timeout(Some(Duration::from_secs(20)))?;
+                return Ok(());
+            }
+            if msg.get("method").is_some() {
+                self.pending_events.push(msg);
             }
         }
     }
@@ -387,14 +387,17 @@ impl CdpSocket {
         let mut header = Vec::with_capacity(14);
         header.push(0x81);
         let len = payload.len();
-        if len < 126 {
-            header.push(0x80 | (len as u8));
-        } else if u16::try_from(len).is_ok() {
+        if let Ok(short) = u8::try_from(len)
+            && short < 126
+        {
+            header.push(0x80 | short);
+        } else if let Ok(med) = u16::try_from(len) {
             header.push(0x80 | 0x7e);
-            header.extend_from_slice(&(len as u16).to_be_bytes());
+            header.extend_from_slice(&med.to_be_bytes());
         } else {
+            let wide = u64::try_from(len).context("xpv cdp WebSocket frame length exceeds u64")?;
             header.push(0x80 | 0x7f);
-            header.extend_from_slice(&(len as u64).to_be_bytes());
+            header.extend_from_slice(&wide.to_be_bytes());
         }
         header.extend_from_slice(&mask);
         let masked: Vec<u8> = payload
@@ -411,59 +414,66 @@ impl CdpSocket {
     fn read_text_frame(&mut self) -> Result<String> {
         let mut assembled = Vec::new();
         loop {
-            let mut head = [0u8; 2];
-            self.stream.read_exact(&mut head)?;
-            let fin = (head[0] & 0x80) != 0;
-            let opcode = head[0] & 0x0f;
-            let masked = (head[1] & 0x80) != 0;
-            let mut len = u64::from(head[1] & 0x7f);
-            if len == 126 {
-                let mut ext = [0u8; 2];
-                self.stream.read_exact(&mut ext)?;
-                len = u64::from(u16::from_be_bytes(ext));
-            } else if len == 127 {
-                let mut ext = [0u8; 8];
-                self.stream.read_exact(&mut ext)?;
-                len = u64::from_be_bytes(ext);
-            }
-            let mask_key = if masked {
-                let mut k = [0u8; 4];
-                self.stream.read_exact(&mut k)?;
-                Some(k)
-            } else {
-                None
-            };
-            let mut data = vec![0u8; usize::try_from(len).context("WebSocket frame too large")?];
-            self.stream.read_exact(&mut data)?;
-            if let Some(k) = mask_key {
-                for (i, b) in data.iter_mut().enumerate() {
-                    *b ^= k[i & 3];
-                }
-            }
+            let (fin, opcode, data) = self.read_raw_frame()?;
             match opcode {
-                0x8 => bail!("Chrome DevTools WebSocket closed unexpectedly"),
-                0x9 => {
-                    self.send_pong(&data)?;
-                }
+                0x8 => bail!("xpv cdp WebSocket closed unexpectedly"),
+                0x9 => self.send_pong(&data)?,
                 0xA => {}
                 _ => {
                     assembled.extend_from_slice(&data);
                     if fin {
                         return String::from_utf8(assembled)
-                            .context("non-UTF-8 WebSocket frame from Chrome");
+                            .context("xpv cdp received non-UTF-8 WebSocket frame");
                     }
                 }
             }
         }
     }
 
+    fn read_raw_frame(&mut self) -> Result<(bool, u8, Vec<u8>)> {
+        let mut head = [0u8; 2];
+        self.stream.read_exact(&mut head)?;
+        let fin = (head[0] & 0x80) != 0;
+        let opcode = head[0] & 0x0f;
+        let masked = (head[1] & 0x80) != 0;
+        let mut len = u64::from(head[1] & 0x7f);
+        if len == 126 {
+            let mut ext = [0u8; 2];
+            self.stream.read_exact(&mut ext)?;
+            len = u64::from(u16::from_be_bytes(ext));
+        } else if len == 127 {
+            let mut ext = [0u8; 8];
+            self.stream.read_exact(&mut ext)?;
+            len = u64::from_be_bytes(ext);
+        }
+        let mask_key = if masked {
+            let mut k = [0u8; 4];
+            self.stream.read_exact(&mut k)?;
+            Some(k)
+        } else {
+            None
+        };
+        let mut data =
+            vec![0u8; usize::try_from(len).context("xpv cdp WebSocket frame too large")?];
+        self.stream.read_exact(&mut data)?;
+        if let Some(k) = mask_key {
+            for (i, b) in data.iter_mut().enumerate() {
+                *b ^= k[i & 3];
+            }
+        }
+        Ok((fin, opcode, data))
+    }
+
     fn send_pong(&mut self, payload: &[u8]) -> Result<()> {
         let mask: [u8; 4] = [0x11, 0x22, 0x33, 0x44];
-        let mut frame = Vec::with_capacity(6 + payload.len());
+        let capped = &payload[..payload.len().min(125)];
+        let len_byte =
+            u8::try_from(capped.len()).context("xpv cdp pong payload length exceeds 125")?;
+        let mut frame = Vec::with_capacity(6 + capped.len());
         frame.push(0x8a);
-        frame.push(0x80 | (payload.len().min(125) as u8));
+        frame.push(0x80 | len_byte);
         frame.extend_from_slice(&mask);
-        for (i, b) in payload.iter().take(125).enumerate() {
+        for (i, b) in capped.iter().enumerate() {
             frame.push(b ^ mask[i & 3]);
         }
         self.stream.write_all(&frame)?;

@@ -1,17 +1,17 @@
 //! Stateless, idiomatic 19-book-compliant chart and table starters for Python and TypeScript.
 
 use std::fs;
-use std::io::Write as _;
+use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::cli::InitArgs;
+use crate::report::ensure_parent_dir;
 
-struct Starter {
-    lang: &'static str,
-    lib: &'static str,
-    summary: &'static str,
-    body: &'static str,
+pub(crate) struct Starter {
+    pub(crate) lang: &'static str,
+    pub(crate) lib: &'static str,
+    pub(crate) summary: &'static str,
+    pub(crate) body: &'static str,
 }
 
 const STARTERS: &[Starter] = &[
@@ -292,22 +292,20 @@ table = (
     },
 ];
 
-/// Runs `xpv init`.
-pub fn run_init(args: &InitArgs) -> Result<()> {
-    let mut out = anstream::stdout().lock();
-    if args.list {
-        for s in STARTERS {
-            writeln!(out, "  {:3} {:16} {}", s.lang, s.lib, s.summary)?;
-        }
-        return Ok(());
-    }
-    let Some(lang) = args.lang.as_deref() else {
-        bail!("missing --lang (py or ts). Pass --list to view all starters.");
+/// Returns all bundled 19-book starter definitions.
+pub(crate) const fn bundled_starters() -> &'static [Starter] {
+    STARTERS
+}
+
+/// Resolves one starter by language (`py` or `ts`) and library slug.
+pub(crate) fn find_starter(lang: Option<&str>, lib: Option<&str>) -> Result<&'static Starter> {
+    let Some(lang) = lang else {
+        bail!("xpv init missing --lang (py or ts). Pass --list to view all starters.");
     };
-    let Some(lib) = args.lib.as_deref() else {
-        bail!("missing --lib. Pass --list to view all starters.");
+    let Some(lib) = lib else {
+        bail!("xpv init missing --lib. Pass --list to view all starters.");
     };
-    let starter = STARTERS
+    STARTERS
         .iter()
         .find(|s| s.lang.eq_ignore_ascii_case(lang) && s.lib.eq_ignore_ascii_case(lib))
         .ok_or_else(|| {
@@ -316,28 +314,15 @@ pub fn run_init(args: &InitArgs) -> Result<()> {
                 .map(|s| format!("{}/{}", s.lang, s.lib))
                 .collect();
             anyhow::anyhow!(
-                "unsupported starter '{lang}/{lib}'. Available: {}",
+                "xpv init unsupported starter '{lang}/{lib}'. Available: {}",
                 names.join(", ")
             )
-        })?;
+        })
+}
 
-    if let Some(path) = &args.out {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, starter.body)
-            .with_context(|| format!("failed to write starter {}", path.display()))?;
-        writeln!(
-            out,
-            "wrote {}/{} starter to {}",
-            starter.lang,
-            starter.lib,
-            path.display()
-        )?;
-    } else {
-        write!(out, "{}", starter.body)?;
-    }
-    Ok(())
+/// Writes `starter` to `path`, creating parent directories when needed.
+pub(crate) fn write_starter_file(starter: &Starter, path: &Path) -> Result<()> {
+    ensure_parent_dir(path)?;
+    fs::write(path, starter.body)
+        .with_context(|| format!("xpv init failed to write starter {}", path.display()))
 }

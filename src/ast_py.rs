@@ -1,41 +1,151 @@
 //! Focused Python AST data-integrity checks (Plotly, Matplotlib, Seaborn, Altair, Great Tables).
 
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use ast_grep_core::AstGrep;
 use ast_grep_language::SupportLang;
 use regex::Regex;
 
-use crate::catalog::{Catalog, Tier};
-use crate::look::Defect;
+use crate::catalog::{BookCatalog, Tier};
+use crate::report::{VisualDefect, dedup_defects};
 
-fn num_list_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:range_y|range_x|range|domain|ylim|set_ylim)\s*[=(]\s*[\[(]\s*(-?\d+(?:\.\d+)?)\s*,")
-            .expect("valid regex")
-    })
+#[expect(clippy::expect_used, reason = "compile-time constant regex")]
+static NUM_LIST_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:range_y|range_x|range|domain|ylim|set_ylim)\s*[=(]\s*[\[(]\s*(-?\d+(?:\.\d+)?)\s*,",
+    )
+    .expect("valid regex")
+});
+
+#[expect(clippy::expect_used, reason = "compile-time constant regex")]
+static RAINBOW_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)['"](?:jet|rainbow|hsv|turbo|gist_rainbow|nipy_spectral|portland)['"]"#)
+        .expect("valid regex")
+});
+
+struct PyScanContext<'a> {
+    file: String,
+    catalog: &'a BookCatalog,
+    has_bar: bool,
+    has_chart_call: bool,
+    has_source_note: bool,
+    defects: Vec<VisualDefect>,
 }
 
-fn rainbow_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"(?i)['"](?:jet|rainbow|hsv|turbo|gist_rainbow|nipy_spectral|portland)['"]"#)
-            .expect("valid regex")
-    })
+impl<'a> PyScanContext<'a> {
+    fn new(path: &Path, catalog: &'a BookCatalog) -> Self {
+        Self {
+            file: path.display().to_string(),
+            catalog,
+            has_bar: false,
+            has_chart_call: false,
+            has_source_note: false,
+            defects: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, rule_id: &str, tier: Tier, line: usize, measured: String, fix: &str) {
+        self.defects.push(VisualDefect::from_catalog(
+            self.catalog,
+            rule_id,
+            tier,
+            "ast-py",
+            format!("{}:{line}", self.file),
+            measured,
+            fix,
+        ));
+    }
+
+    fn check_call(&mut self, line: usize, call: &str) {
+        self.check_bar_axis_rules(line, call);
+        self.check_dual_axis_and_3d(line, call);
+        self.check_pie_and_dynamite(line, call);
+    }
+
+    fn check_bar_axis_rules(&mut self, line: usize, call: &str) {
+        if !self.has_bar {
+            return;
+        }
+        if let Some(caps) = NUM_LIST_RE.captures(call)
+            && let Ok(lo) = caps[1].parse::<f64>()
+            && lo > 0.0
+        {
+            self.push(
+                "non-zero-baseline",
+                Tier::Wrong,
+                line,
+                format!("bar chart axis starts at {lo} instead of 0"),
+                "Start bar-chart quantitative axes at 0, or switch to a dot/line plot when comparing small differences.",
+            );
+        }
+        if is_log_scale_call(call) {
+            self.push(
+                "log-scale-bars",
+                Tier::Wrong,
+                line,
+                "bar chart drawn on a logarithmic axis".to_string(),
+                "Use points (dot plot or scatter) on logarithmic scales because bar length requires a zero baseline.",
+            );
+        }
+    }
+
+    fn check_dual_axis_and_3d(&mut self, line: usize, call: &str) {
+        if is_dual_axis_call(call) {
+            self.push(
+                "dual-axis",
+                Tier::Wrong,
+                line,
+                "dual independent y-axes detected".to_string(),
+                "Replace dual axes with stacked small-multiple panels or indexed percentage change.",
+            );
+        }
+        if is_3d_call(call) {
+            self.push(
+                "extra-dimensions",
+                Tier::Wrong,
+                line,
+                "3D projection used for quantitative display".to_string(),
+                "Use a 2D view (small multiples, contour, or heatmap) to avoid perspective distortion.",
+            );
+        }
+    }
+
+    fn check_pie_and_dynamite(&mut self, line: usize, call: &str) {
+        if call.contains("px.pie(")
+            || call.contains("go.Pie(")
+            || call.contains(".pie(")
+            || call.contains("mark_arc(")
+        {
+            self.push(
+                "pie-chart",
+                Tier::Bad,
+                line,
+                "pie/arc chart encodes values as angle/area".to_string(),
+                "Replace with a sorted horizontal bar or dot chart on a common baseline.",
+            );
+        }
+        if is_bar_call(call) && (call.contains("error_y=") || call.contains("yerr=")) {
+            self.push(
+                "dynamite-plot",
+                Tier::Bad,
+                line,
+                "bar chart with error bars hides distribution shape".to_string(),
+                "Show raw points with a point-interval or violin/strip summary instead of a dynamite plot.",
+            );
+        }
+    }
 }
 
 /// Analyzes Python visualization source using tree-sitter (`ast-grep`) for data-integrity defects.
-pub fn analyze_python(path: &Path, source: &str, catalog: &Catalog) -> Vec<Defect> {
+pub(crate) fn analyze_python_source(
+    path: &Path,
+    source: &str,
+    catalog: &BookCatalog,
+) -> Vec<VisualDefect> {
     let grep = AstGrep::new(source, SupportLang::Python);
     let root = grep.root();
-    let file = path.display().to_string();
-    let mut defects = Vec::new();
-
-    let mut has_bar = false;
-    let mut has_chart_call = false;
-    let mut has_source_note = false;
+    let mut ctx = PyScanContext::new(path, catalog);
     let mut call_nodes = Vec::new();
 
     for node in root.dfs() {
@@ -44,154 +154,74 @@ pub fn analyze_python(path: &Path, source: &str, catalog: &Catalog) -> Vec<Defec
         let line = node.start_pos().line() + 1;
 
         if kind == "call" {
-            call_nodes.push((line, text.to_string()));
             if is_bar_call(&text) {
-                has_bar = true;
-                has_chart_call = true;
+                ctx.has_bar = true;
+                ctx.has_chart_call = true;
             } else if is_chart_call(&text) {
-                has_chart_call = true;
+                ctx.has_chart_call = true;
             }
             if is_source_note_call(&text) {
-                has_source_note = true;
+                ctx.has_source_note = true;
             }
+            call_nodes.push((line, text.to_string()));
         } else if kind == "string" {
             let lower = text.to_ascii_lowercase();
             if lower.contains("source:") || lower.contains("data:") || lower.contains("note:") {
-                has_source_note = true;
+                ctx.has_source_note = true;
             }
-            if rainbow_re().is_match(&text) {
-                defects.push(Defect {
-                    rule_id: "rainbow-colorscale".to_string(),
-                    tier: Tier::Bad,
-                    source: "ast-py".to_string(),
-                    location: format!("{file}:{line}"),
-                    measured: format!("non-monotonic rainbow scale {}", text.trim()),
-                    fix: "Switch to a perceptually uniform colorscale such as viridis, cividis, or plasma.".to_string(),
-                    citation: catalog.short_citation("rainbow-colorscale"),
-                });
+            if RAINBOW_RE.is_match(&text) {
+                ctx.push(
+                    "rainbow-colorscale",
+                    Tier::Bad,
+                    line,
+                    format!("non-monotonic rainbow scale {}", text.trim()),
+                    "Switch to a perceptually uniform colorscale such as viridis, cividis, or plasma.",
+                );
             }
         }
     }
 
-    check_python_calls(&file, has_bar, &call_nodes, catalog, &mut defects);
-
-    if has_chart_call && !has_source_note {
-        defects.push(Defect {
-            rule_id: "missing-source".to_string(),
-            tier: Tier::Ugly,
-            source: "ast-py".to_string(),
-            location: format!("{file}:1"),
-            measured: "no data source or caption annotation found".to_string(),
-            fix: "Add a short source note naming the dataset and time window.".to_string(),
-            citation: catalog.short_citation("missing-source"),
-        });
+    for (line, call) in &call_nodes {
+        ctx.check_call(*line, call);
     }
 
-    dedup_defects(defects)
+    if ctx.has_chart_call && !ctx.has_source_note {
+        ctx.push(
+            "missing-source",
+            Tier::Ugly,
+            1,
+            "no data source or caption annotation found".to_string(),
+            "Add a short source note naming the dataset and time window.",
+        );
+    }
+
+    dedup_defects(ctx.defects)
 }
 
-fn check_python_calls(
-    file: &str,
-    has_bar: bool,
-    call_nodes: &[(usize, String)],
-    catalog: &Catalog,
-    defects: &mut Vec<Defect>,
-) {
-    for (line, call) in call_nodes {
-        if has_bar
-            && let Some(caps) = num_list_re().captures(call)
-            && let Ok(lo) = caps[1].parse::<f64>()
-            && lo > 0.0
-        {
-            defects.push(Defect {
-                rule_id: "non-zero-baseline".to_string(),
-                tier: Tier::Wrong,
-                source: "ast-py".to_string(),
-                location: format!("{file}:{line}"),
-                measured: format!("bar chart axis starts at {lo} instead of 0"),
-                fix: "Start bar-chart quantitative axes at 0, or switch to a dot/line plot when comparing small differences.".to_string(),
-                citation: catalog.short_citation("non-zero-baseline"),
-            });
-        }
-        if call.contains("secondary_y=True")
-            || call.contains("secondary_y = True")
-            || call.contains(".twinx(")
-            || call.contains(".twiny(")
-            || call.contains("yaxis2=")
-            || (call.contains("resolve_scale(") && call.contains("independent"))
-        {
-            defects.push(Defect {
-                rule_id: "dual-axis".to_string(),
-                tier: Tier::Wrong,
-                source: "ast-py".to_string(),
-                location: format!("{file}:{line}"),
-                measured: "dual independent y-axes detected".to_string(),
-                fix: "Replace dual axes with stacked small-multiple panels or indexed percentage change.".to_string(),
-                citation: catalog.short_citation("dual-axis"),
-            });
-        }
-        if has_bar
-            && (call.contains("log_y=True")
-                || call.contains("log_x=True")
-                || call.contains("yscale(\"log\"")
-                || call.contains("yscale('log'")
-                || call.contains("type=\"log\"")
-                || call.contains("type='log'"))
-        {
-            defects.push(Defect {
-                rule_id: "log-scale-bars".to_string(),
-                tier: Tier::Wrong,
-                source: "ast-py".to_string(),
-                location: format!("{file}:{line}"),
-                measured: "bar chart drawn on a logarithmic axis".to_string(),
-                fix: "Use points (dot plot or scatter) on logarithmic scales because bar length requires a zero baseline.".to_string(),
-                citation: catalog.short_citation("log-scale-bars"),
-            });
-        }
-        if call.contains("projection=\"3d\"")
-            || call.contains("projection='3d'")
-            || call.contains("Scatter3d(")
-            || call.contains("Surface(")
-            || call.contains("Mesh3d(")
-        {
-            defects.push(Defect {
-                rule_id: "extra-dimensions".to_string(),
-                tier: Tier::Wrong,
-                source: "ast-py".to_string(),
-                location: format!("{file}:{line}"),
-                measured: "3D projection used for quantitative display".to_string(),
-                fix: "Use a 2D view (small multiples, contour, or heatmap) to avoid perspective distortion.".to_string(),
-                citation: catalog.short_citation("extra-dimensions"),
-            });
-        }
-        if call.contains("px.pie(")
-            || call.contains("go.Pie(")
-            || call.contains(".pie(")
-            || call.contains("mark_arc(")
-        {
-            defects.push(Defect {
-                rule_id: "pie-chart".to_string(),
-                tier: Tier::Bad,
-                source: "ast-py".to_string(),
-                location: format!("{file}:{line}"),
-                measured: "pie/arc chart encodes values as angle/area".to_string(),
-                fix: "Replace with a sorted horizontal bar or dot chart on a common baseline."
-                    .to_string(),
-                citation: catalog.short_citation("pie-chart"),
-            });
-        }
-        if is_bar_call(call) && (call.contains("error_y=") || call.contains("yerr=")) {
-            defects.push(Defect {
-                rule_id: "dynamite-plot".to_string(),
-                tier: Tier::Bad,
-                source: "ast-py".to_string(),
-                location: format!("{file}:{line}"),
-                measured: "bar chart with error bars hides distribution shape".to_string(),
-                fix: "Show raw points with a point-interval or violin/strip summary instead of a dynamite plot.".to_string(),
-                citation: catalog.short_citation("dynamite-plot"),
-            });
-        }
-    }
+fn is_dual_axis_call(call: &str) -> bool {
+    call.contains("secondary_y=True")
+        || call.contains("secondary_y = True")
+        || call.contains(".twinx(")
+        || call.contains(".twiny(")
+        || call.contains("yaxis2=")
+        || (call.contains("resolve_scale(") && call.contains("independent"))
+}
+
+fn is_log_scale_call(call: &str) -> bool {
+    call.contains("log_y=True")
+        || call.contains("log_x=True")
+        || call.contains("yscale(\"log\"")
+        || call.contains("yscale('log'")
+        || call.contains("type=\"log\"")
+        || call.contains("type='log'")
+}
+
+fn is_3d_call(call: &str) -> bool {
+    call.contains("projection=\"3d\"")
+        || call.contains("projection='3d'")
+        || call.contains("Scatter3d(")
+        || call.contains("Surface(")
+        || call.contains("Mesh3d(")
 }
 
 fn is_bar_call(call: &str) -> bool {
@@ -218,12 +248,4 @@ fn is_source_note_call(call: &str) -> bool {
         || call.contains("figtext(")
         || call.contains("subtitle=")
         || call.contains("caption=")
-}
-
-fn dedup_defects(defects: Vec<Defect>) -> Vec<Defect> {
-    let mut seen = std::collections::BTreeSet::new();
-    defects
-        .into_iter()
-        .filter(|d| seen.insert((d.rule_id.clone(), d.location.clone())))
-        .collect()
 }

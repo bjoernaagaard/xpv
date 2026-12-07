@@ -4,14 +4,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 
+use crate::report::{is_http_url, unique_temp_path};
+
 /// Resolved render target, cleaning up any temporary generated HTML on drop.
 #[derive(Debug)]
-pub struct PreparedTarget {
-    pub url: String,
+pub(crate) struct PreparedTarget {
+    pub(crate) url: String,
     temp_file: Option<PathBuf>,
 }
 
@@ -69,8 +70,8 @@ sys.stdout.write(f"<!doctype html><html><body style='margin:16px;font-family:mon
 "#;
 
 /// Prepares a file path or HTTP URL for headless Chrome rendering.
-pub fn prepare_target(target: &str) -> Result<PreparedTarget> {
-    if target.starts_with("http://") || target.starts_with("https://") {
+pub(crate) fn prepare_target(target: &str) -> Result<PreparedTarget> {
+    if is_http_url(target) {
         return Ok(PreparedTarget {
             url: target.to_string(),
             temp_file: None,
@@ -170,12 +171,7 @@ fn wrap_if_fragment(content: &str) -> String {
 }
 
 fn write_temp_html(prefix: &str, html: &str) -> Result<PreparedTarget> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let path =
-        std::env::temp_dir().join(format!("xpv-{prefix}-{}-{stamp}.html", std::process::id()));
+    let path = unique_temp_path(&format!("xpv-{prefix}"), ".html");
     fs::write(&path, html)
         .with_context(|| format!("failed to write temporary HTML {}", path.display()))?;
     Ok(PreparedTarget {

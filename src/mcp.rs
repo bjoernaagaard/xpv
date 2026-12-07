@@ -2,17 +2,18 @@
 
 use std::io::{self, BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::str::FromStr as _;
 
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use crate::catalog::Catalog;
-use crate::cli::{LookArgs, OutputFormat, Theme};
+use crate::catalog::BookCatalog;
 use crate::compare::compare_pngs;
-use crate::look::inspect;
+use crate::look::inspect_visual_target;
+use crate::report::{LookRequest, RenderTheme};
 
 /// Runs the line-delimited JSON-RPC 2.0 MCP server on stdin/stdout.
-pub fn run_mcp() -> Result<()> {
+pub(crate) fn run_mcp_server() -> Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -70,7 +71,7 @@ fn handle_request(method: &str, params: &Value) -> Result<Value> {
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
         "tools/call" => handle_tool_call(params),
-        other => anyhow::bail!("unsupported MCP method '{other}'"),
+        other => anyhow::bail!("xpv mcp unsupported method '{other}'"),
     }
 }
 
@@ -132,82 +133,87 @@ fn handle_tool_call(params: &Value) -> Result<Value> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
-        .ok_or_else(|| anyhow::anyhow!("tools/call missing tool name"))?;
+        .ok_or_else(|| anyhow::anyhow!("xpv mcp tools/call missing tool name"))?;
     let args = params
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
 
     let text = match name {
-        "look_inspect" => {
-            let target = args
-                .get("target")
-                .and_then(Value::as_str)
-                .ok_or_else(|| anyhow::anyhow!("look_inspect requires `target`"))?;
-            let viewport = args
-                .get("viewport")
-                .and_then(Value::as_str)
-                .unwrap_or("1280x720")
-                .to_string();
-            let theme = match args.get("theme").and_then(Value::as_str) {
-                Some("dark") => Theme::Dark,
-                _ => Theme::Light,
-            };
-            let look_args = LookArgs {
-                target: target.to_string(),
-                viewport,
-                theme,
-                screenshot: args
-                    .get("screenshot")
-                    .and_then(Value::as_str)
-                    .map(PathBuf::from),
-                compare: args
-                    .get("compare")
-                    .and_then(Value::as_str)
-                    .map(PathBuf::from),
-                session: None,
-                checklist: args
-                    .get("checklist")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                static_only: args
-                    .get("static_only")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                format: OutputFormat::Json,
-            };
-            let report = inspect(&look_args)?;
-            serde_json::to_string_pretty(&report)?
-        }
-        "look_compare" => {
-            let before = args
-                .get("before")
-                .and_then(Value::as_str)
-                .ok_or_else(|| anyhow::anyhow!("look_compare requires `before`"))?;
-            let after = args
-                .get("after")
-                .and_then(Value::as_str)
-                .ok_or_else(|| anyhow::anyhow!("look_compare requires `after`"))?;
-            let report = compare_pngs(Path::new(before), Path::new(after))?;
-            serde_json::to_string_pretty(&report)?
-        }
-        "book_rule" => {
-            let catalog = Catalog::load()?;
-            if let Some(id) = args.get("id").and_then(Value::as_str) {
-                let rule = catalog
-                    .find_rule(id)
-                    .ok_or_else(|| anyhow::anyhow!("unknown rule id '{id}'"))?;
-                serde_json::to_string_pretty(rule)?
-            } else {
-                let query = args.get("query").and_then(Value::as_str);
-                let rules = catalog.filter_rules(None, None, query);
-                serde_json::to_string_pretty(&rules)?
-            }
-        }
-        other => anyhow::bail!("unknown MCP tool '{other}'"),
+        "look_inspect" => call_look_inspect(&args)?,
+        "look_compare" => call_look_compare(&args)?,
+        "book_rule" => call_book_rule(&args)?,
+        other => anyhow::bail!("xpv mcp unknown tool '{other}'"),
     };
 
     Ok(json!({
         "content": [{ "type": "text", "text": text }]
     }))
+}
+
+fn call_look_inspect(args: &Value) -> Result<String> {
+    let target = args
+        .get("target")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("xpv mcp look_inspect requires `target`"))?;
+    let viewport = args
+        .get("viewport")
+        .and_then(Value::as_str)
+        .unwrap_or("1280x720")
+        .to_string();
+    let theme = match args.get("theme").and_then(Value::as_str) {
+        Some(raw) => RenderTheme::from_str(raw)?,
+        None => RenderTheme::Light,
+    };
+    let request = LookRequest {
+        target: target.to_string(),
+        viewport,
+        theme,
+        screenshot: args
+            .get("screenshot")
+            .and_then(Value::as_str)
+            .map(PathBuf::from),
+        compare: args
+            .get("compare")
+            .and_then(Value::as_str)
+            .map(PathBuf::from),
+        session: None,
+        checklist: args
+            .get("checklist")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        static_only: args
+            .get("static_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+    let report = inspect_visual_target(&request)?;
+    Ok(serde_json::to_string_pretty(&report)?)
+}
+
+fn call_look_compare(args: &Value) -> Result<String> {
+    let before = args
+        .get("before")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("xpv mcp look_compare requires `before`"))?;
+    let after = args
+        .get("after")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("xpv mcp look_compare requires `after`"))?;
+    let report = compare_pngs(Path::new(before), Path::new(after))?;
+    Ok(serde_json::to_string_pretty(&report)?)
+}
+
+fn call_book_rule(args: &Value) -> Result<String> {
+    let catalog = BookCatalog::load_embedded()?;
+    if let Some(id) = args.get("id").and_then(Value::as_str) {
+        let rule = catalog
+            .find_rule(id)
+            .ok_or_else(|| anyhow::anyhow!("xpv unknown rule, finding, or book id '{id}'"))?;
+        Ok(serde_json::to_string_pretty(rule)?)
+    } else {
+        let query = args.get("query").and_then(Value::as_str);
+        let rules = catalog.filter_rules(None, None, query);
+        Ok(serde_json::to_string_pretty(&rules)?)
+    }
 }

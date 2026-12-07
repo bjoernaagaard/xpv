@@ -1,15 +1,28 @@
 //! Library root for `xpv`: 19-book presentation catalog, WCAG/CVD/OKLab color science,
 //! headless Chrome CDP inspection, Python/TypeScript static checks, starters, and MCP server.
 
-pub mod ast_py;
-pub mod ast_ts;
-pub mod catalog;
-pub mod cdp;
-pub mod cli;
-pub mod color;
-pub mod compare;
-pub mod harness;
-pub mod init;
-pub mod look;
-pub mod mcp;
-pub mod sidecar;
+mod ast_py;
+mod ast_ts;
+mod catalog;
+mod cdp;
+mod cli;
+mod color;
+mod compare;
+mod harness;
+mod init;
+mod look;
+mod mcp;
+mod report;
+mod sidecar;
+
+use anyhow::Result;
+
+/// Parses command-line arguments and runs the requested `xpv` subcommand.
+///
+/// # Errors
+///
+/// Returns an error if input files are missing, Chrome CDP probing fails, PNG decoding fails,
+/// or serialization/IO fails.
+pub fn run_cli() -> Result<()> {
+    cli::run()
+}
