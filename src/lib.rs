@@ -2,5 +2,7 @@
 //! headless Chrome CDP inspection, Python/TypeScript static checks, starters, and MCP server.
 
 pub mod catalog;
+pub mod cdp;
 pub mod cli;
 pub mod color;
+pub mod look;
