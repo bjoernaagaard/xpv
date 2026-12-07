@@ -11,3 +11,5 @@ pub mod compare;
 pub mod harness;
 pub mod init;
 pub mod look;
+pub mod mcp;
+pub mod sidecar;
