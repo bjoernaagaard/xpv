@@ -10,6 +10,8 @@ use anstyle::{AnsiColor, Style};
 use anyhow::{Context as _, Result, bail};
 use serde::Serialize;
 
+use crate::ast_py::analyze_python;
+use crate::ast_ts::analyze_ts;
 use crate::catalog::{Catalog, Tier};
 use crate::cdp::{DomMetrics, MeasuredText, render_and_probe};
 use crate::cli::{LookArgs, OutputFormat, Theme};
@@ -377,8 +379,16 @@ pub fn run_look(args: &LookArgs) -> Result<()> {
     let (width, height) = parse_viewport(&args.viewport)?;
     let is_url = args.target.starts_with("http://") || args.target.starts_with("https://");
 
-    let (dom_metrics, screenshot_path, mut defects) = if args.static_only {
-        (None, None, Vec::new())
+    let mut defects = Vec::new();
+    if !is_url {
+        let path = Path::new(&args.target);
+        if path.is_file() {
+            defects.extend(analyze_source_file(path, catalog)?);
+        }
+    }
+
+    let (dom_metrics, screenshot_path) = if args.static_only {
+        (None, None)
     } else {
         let render_url = if is_url {
             args.target.clone()
@@ -399,11 +409,10 @@ pub fn run_look(args: &LookArgs) -> Result<()> {
         }
         fs::write(&shot_path, &rendered.png_bytes)
             .with_context(|| format!("failed to write screenshot {}", shot_path.display()))?;
-        let dom_defects = analyze_dom_metrics(&rendered.metrics, catalog);
+        defects.extend(analyze_dom_metrics(&rendered.metrics, catalog));
         (
             Some(rendered.metrics),
             Some(shot_path.display().to_string()),
-            dom_defects,
         )
     };
 
@@ -421,6 +430,26 @@ pub fn run_look(args: &LookArgs) -> Result<()> {
     };
 
     emit_report(&report, args.format)
+}
+
+fn analyze_source_file(path: &Path, catalog: &Catalog) -> Result<Vec<Defect>> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("py") => {
+            let source = fs::read_to_string(path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            Ok(analyze_python(path, &source, catalog))
+        }
+        Some("ts" | "tsx" | "js" | "jsx") => {
+            let source = fs::read_to_string(path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            Ok(analyze_ts(path, &source, catalog))
+        }
+        _ => Ok(Vec::new()),
+    }
 }
 
 fn default_screenshot_path(target: &str) -> PathBuf {
