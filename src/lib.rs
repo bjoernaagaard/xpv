@@ -9,4 +9,5 @@ pub mod cli;
 pub mod color;
 pub mod compare;
 pub mod harness;
+pub mod init;
 pub mod look;
