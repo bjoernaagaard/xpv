@@ -1,6 +1,8 @@
 [tools]
 rust = { version = "1.99.1", components = "rustfmt,clippy", mr_boxington = true }
 mr-boxington = "1.30.0"
+cargo-deny = "0.20.2"
+lefthook = "2.2.2"
 jactionlint = "2.5.0"
 node = "26.13.1"
 uv = "0.13.12"
@@ -14,4 +16,72 @@ dir = "website"
 run = """
 npm ci
 npm run build
+"""
+
+[tasks.smoke]
+description = "Run real E2E CLI, starter, catalog, sidecar, MCP, and npm wrapper smoke checks"
+run = """
+set -euo pipefail
+BIN="${XPV_BIN:-${CARGO_TARGET_DIR:-target}/debug/xpv}"
+if [ ! -x "$BIN" ]; then
+  cargo build --quiet --bin xpv
+fi
+"$BIN" commands --format json >/dev/null
+"$BIN" book zero-baseline --format json >/dev/null
+for id in wasted-whitespace clipped-text low-contrast; do
+  "$BIN" book "$id" --format json >/dev/null
+done
+sidecar_json="$("$BIN" sidecar)"
+python3 - "$BIN" "$sidecar_json" <<'PY'
+import json, pathlib, subprocess, sys, tempfile
+
+bin_path = sys.argv[1]
+sidecar = json.loads(sys.argv[2])
+assert sidecar["schema_version"] == 2 and sidecar["package"] == "xpv"
+assert len(sidecar["entries"]) > 0
+
+with tempfile.TemporaryDirectory() as tmp:
+    t = pathlib.Path(tmp)
+    # 1. Starter roundtrip: every starter must pass static look with 0 defects
+    for lang, lib, ext in [
+        ("ts", "recharts", "tsx"),
+        ("ts", "observable-plot", "ts"),
+        ("ts", "echarts", "ts"),
+        ("ts", "tanstack-table", "tsx"),
+        ("ts", "ag-grid", "tsx"),
+        ("py", "plotly", "py"),
+        ("py", "altair", "py"),
+        ("py", "great-tables", "py"),
+    ]:
+        out = t / f"{lib}.{ext}"
+        subprocess.run([bin_path, "init", "--lang", lang, "--lib", lib, "--out", str(out)], check=True, stdout=subprocess.DEVNULL)
+        res = subprocess.check_output([bin_path, "look", str(out), "--static-only", "--format", "json"], text=True)
+        rep = json.loads(res)
+        assert rep["summary"]["total"] == 0, f"{lang}/{lib} starter had defects: {rep['defects']}"
+
+    # 2. Negative AST + catalog lookup integrity (every emitted rule_id must exist in `xpv book`)
+    bad_py = t / "bad.py"
+    bad_py.write_text("import plotly.express as px\nfig = px.bar(df, x='a', y='b', range_y=[10, 100])\n")
+    rep_py = json.loads(subprocess.check_output([bin_path, "look", str(bad_py), "--static-only", "--format", "json"], text=True))
+    ids_py = {d["rule_id"] for d in rep_py["defects"]}
+    assert "non-zero-baseline" in ids_py and "missing-source" in ids_py, ids_py
+    for rid in ids_py:
+        subprocess.run([bin_path, "book", rid, "--format", "json"], check=True, stdout=subprocess.DEVNULL)
+
+    # 3. MCP JSON-RPC initialize, tools/list, book_rule, look_inspect, malformed JSON
+    reqs = "\n".join([
+        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "book_rule", "arguments": {"id": "low-contrast"}}}),
+        json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "look_inspect", "arguments": {"target": str(bad_py), "static_only": True}}}),
+        "{not json",
+    ]) + "\n"
+    mcp_out = subprocess.check_output([bin_path, "mcp"], input=reqs, text=True).splitlines()
+    msgs = [json.loads(line) for line in mcp_out if line.strip()]
+    assert len(msgs) == 5, msgs
+    assert any(tool["name"] == "look_inspect" for tool in msgs[1]["result"]["tools"])
+    assert "result" in msgs[2] and "result" in msgs[3]
+    assert msgs[4]["error"]["code"] == -32700
+PY
+XPV_BIN="$BIN" node npm/bin/xpv.mjs --version >/dev/null
 """

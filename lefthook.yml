@@ -1,0 +1,53 @@
+pre-commit:
+  parallel: true
+  jobs:
+    - name: cargo fmt
+      glob: "*.rs"
+      run: cargo fmt
+      stage_fixed: true
+    - name: jactionlint
+      glob: ".github/**/*.yml"
+      run: jactionlint {staged_files}
+    - name: npm wrapper syntax
+      glob: "npm/**/*.mjs"
+      run: node --check npm/bin/xpv.mjs
+    - name: clippy
+      glob: &rust_inputs ["*.rs", "Cargo.toml", "clippy.toml", "catalog/**"]
+      run: cargo clippy --all-targets --all-features -- -D warnings
+
+ci:
+  parallel: true
+  jobs:
+    - name: jactionlint
+      run: jactionlint .github/workflows/*.yml
+    - name: cargo fmt
+      run: cargo fmt --check
+    - name: npm wrapper syntax
+      run: node --check npm/bin/xpv.mjs
+    - name: cargo deny
+      run: cargo deny --offline check
+    - name: rust verify
+      group:
+        piped: true
+        jobs:
+          - name: clippy
+            run: cargo clippy --all-targets --all-features -- -D warnings
+          - name: build
+            run: cargo build --quiet --bin xpv
+          - name: smoke
+            run: mise run smoke
+
+pre-push:
+  parallel: true
+  jobs:
+    - name: cargo deny
+      files: git diff --name-only @{u}..HEAD 2>/dev/null || git diff --name-only HEAD~1..HEAD
+      glob:
+        - Cargo.toml
+        - Cargo.lock
+        - deny.toml
+      run: cargo deny --offline check
+    - name: smoke
+      files: git diff --name-only @{u}..HEAD 2>/dev/null || git diff --name-only HEAD~1..HEAD
+      glob: *rust_inputs
+      run: mise run smoke

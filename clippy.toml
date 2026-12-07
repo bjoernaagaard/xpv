@@ -1,0 +1,4 @@
+max-fn-params-bools = 0
+too-many-lines-threshold = 80
+too-many-arguments-threshold = 5
+cognitive-complexity-threshold = 20
