@@ -1,0 +1,20 @@
+{
+  "name": "@dynd/xpv",
+  "version": "0.1.0",
+  "description": "Stateless, visual-first 19-book chart, table, and view inspector for Python, TypeScript, and coding agents",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "xpv": "./bin/xpv.mjs"
+  },
+  "files": [
+    "bin/"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://git.cafe/dynd/xpv.git"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
