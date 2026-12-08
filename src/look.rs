@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::ast_py::analyze_python_source;
-use crate::ast_ts::analyze_typescript_source;
+use crate::ast_py::lower_python_source;
+use crate::ast_ts::lower_typescript_source;
 use crate::catalog::{BookCatalog, Tier};
 use crate::cdp::render_and_probe;
 use crate::color::{
@@ -18,13 +18,15 @@ use crate::color::{
     parse_css_color,
 };
 use crate::compare::compare_pngs;
+use crate::facts::FactView;
 use crate::figure::analyze_figures;
 use crate::harness::prepare_target;
 use crate::ir::{AreaPx, Contrast, Deg, FigureKind, FindingId, MarkKind, Px, RuleSource};
 use crate::report::{
     ChecklistItem, DefectRule, DomMetrics, LookReport, LookRequest, MeasuredTable, MeasuredText,
-    PageRect, VisualDefect, ensure_parent_dir, is_http_url, sort_defects, summarize_defects,
+    VisualDefect, ensure_parent_dir, is_http_url, sort_defects, summarize_defects,
 };
+use crate::rules::evaluate_ast_facts;
 
 /// Parses a `WIDTHxHEIGHT` viewport string (minimum `100x100`, e.g. `1280x720`).
 pub(crate) fn parse_viewport(raw: &str) -> Result<(u32, u32)> {
@@ -77,17 +79,20 @@ pub(crate) fn analyze_dom_metrics(
 ) -> (Vec<VisualDefect>, Vec<FindingId>) {
     let mut defects = Vec::new();
     let mut applied = AppliedTracker::new(metrics.figures.len());
-    let texts = texts_with_canvas_text(metrics);
-    for item in &texts {
+    let view = FactView::from_dom(metrics);
+    let FactView::Dom(dom) = &view else {
+        return (defects, Vec::new());
+    };
+    for item in &dom.texts {
         check_single_text_item(item, catalog, &mut defects, &mut applied);
     }
-    check_text_collisions(&texts, catalog, &mut defects, &mut applied);
-    check_palette_colors(metrics, catalog, &mut defects, &mut applied);
-    for tbl in &metrics.tables {
+    check_text_collisions(&dom.texts, catalog, &mut defects, &mut applied);
+    check_palette_colors(dom.metrics, catalog, &mut defects, &mut applied);
+    for tbl in &dom.metrics.tables {
         check_single_table(tbl, catalog, &mut defects, &mut applied);
     }
-    check_whitespace(metrics, catalog, &mut defects, &mut applied);
-    let fig_analysis = analyze_figures(metrics, catalog);
+    check_whitespace(dom.metrics, catalog, &mut defects, &mut applied);
+    let fig_analysis = analyze_figures(dom, catalog);
     defects.extend(fig_analysis.defects);
     for (idx, fig_rules) in fig_analysis.applied_by_figure.into_iter().enumerate() {
         for rule in fig_rules {
@@ -102,48 +107,6 @@ pub(crate) fn analyze_dom_metrics(
     }
     sort_defects(&mut defects);
     (defects, applied.page.into_iter().collect())
-}
-
-/// DOM text plus text that canvas libraries report with a page box, so the same text
-/// rules (size, angle, contrast, clipping, collisions) cover canvas charts.
-fn texts_with_canvas_text(metrics: &DomMetrics) -> Vec<MeasuredText> {
-    let mut texts = metrics.text_items.clone();
-    for (index, figure) in metrics.figures.iter().enumerate() {
-        let Some(facts) = &figure.facts else { continue };
-        for vt in &facts.virtual_texts {
-            let (Some(x), Some(y), Some(width), Some(height)) = (vt.x, vt.y, vt.width, vt.height)
-            else {
-                continue;
-            };
-            texts.push(MeasuredText {
-                selector: format!("{} canvas text", figure.selector),
-                text: vt.text.clone(),
-                x,
-                y,
-                width,
-                height,
-                lines: vec![[x, y, width, height]],
-                clip: Some(PageRect {
-                    x: figure.x,
-                    y: figure.y,
-                    width: figure.width,
-                    height: figure.height,
-                }),
-                font_size_px: vt.font_size_px,
-                color: vt.color.clone(),
-                background: facts
-                    .background
-                    .clone()
-                    .unwrap_or_else(|| "rgb(255, 255, 255)".to_string()),
-                rotation_deg: vt.rotation_deg,
-                is_svg: true,
-                is_code: false,
-                figure: Some(index),
-                visible: None,
-            });
-        }
-    }
-    texts
 }
 
 fn check_whitespace(
@@ -700,13 +663,15 @@ fn collect_static_defects(target: &str, catalog: &BookCatalog) -> Result<Vec<Vis
             let source = fs::read_to_string(path).with_context(|| {
                 format!("xpv look failed to read source file {}", path.display())
             })?;
-            Ok(analyze_python_source(path, &source, catalog))
+            let facts = lower_python_source(path, &source);
+            Ok(evaluate_ast_facts(&facts, catalog))
         }
         Some("ts" | "tsx" | "js" | "jsx") => {
             let source = fs::read_to_string(path).with_context(|| {
                 format!("xpv look failed to read source file {}", path.display())
             })?;
-            Ok(analyze_typescript_source(path, &source, catalog))
+            let facts = lower_typescript_source(path, &source);
+            Ok(evaluate_ast_facts(&facts, catalog))
         }
         _ => Ok(Vec::new()),
     }

@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 
 use crate::catalog::{BookCatalog, Tier};
 use crate::color::{contrast_ratio, oklab_distance, oklch, parse_css_color};
+use crate::facts::DomView;
 use crate::ir::{
     AxisDim, AxisSide, Deg, FigureKind, FindingId, MarkKind, Px, RuleSource, ScaleKind, SizeMode,
 };
@@ -18,8 +19,8 @@ use crate::primitives::{
     Outcome, OutcomeSink, RuleMeta, distinct_panels, overlap_ratio, same_panel,
 };
 use crate::report::{
-    AxisFacts, ChartFacts, DefectRule, DomMetrics, MeasuredFigure, MeasuredTable, PageRect,
-    TableColumn, VisualDefect,
+    AxisFacts, ChartFacts, DefectRule, MeasuredFigure, MeasuredTable, PageRect, TableColumn,
+    VisualDefect,
 };
 use crate::rules::{
     META_EXTRA_DIMENSIONS, META_LOG_SCALE_BARS, META_NON_ZERO_BASELINE, META_OVERPLOTTED_SCATTER,
@@ -131,7 +132,8 @@ pub(crate) struct FigureAnalysis {
 }
 
 /// Evaluates every chart and table figure on the page against the catalog findings.
-pub(crate) fn analyze_figures(metrics: &DomMetrics, catalog: &BookCatalog) -> FigureAnalysis {
+pub(crate) fn analyze_figures(dom: &DomView<'_>, catalog: &BookCatalog) -> FigureAnalysis {
+    let metrics = dom.metrics;
     let mut defects = Vec::new();
     let mut applied_by_figure = Vec::with_capacity(metrics.figures.len());
     for (index, figure) in metrics.figures.iter().enumerate() {
@@ -147,8 +149,8 @@ pub(crate) fn analyze_figures(metrics: &DomMetrics, catalog: &BookCatalog) -> Fi
                 check_table(table, &mut out);
             }
         } else if let Some(facts) = &figure.facts {
-            let texts = figure_texts(metrics, figure, facts, index);
-            check_chart(figure, facts, &texts, &mut out);
+            let texts = &dom.figure_texts[index];
+            check_chart(figure, facts, texts, &mut out);
             if facts.continuous_colors.is_empty() && mark(facts, &MarkKind::Cell) > 0 {
                 let sampled: Vec<String> = metrics
                     .palette_colors
@@ -166,25 +168,6 @@ pub(crate) fn analyze_figures(metrics: &DomMetrics, catalog: &BookCatalog) -> Fi
         defects,
         applied_by_figure,
     }
-}
-
-/// Every string drawn in or attached to a figure: DOM text, canvas text, and caption.
-fn figure_texts(
-    metrics: &DomMetrics,
-    figure: &MeasuredFigure,
-    facts: &ChartFacts,
-    index: usize,
-) -> Vec<String> {
-    let mut texts: Vec<String> = metrics
-        .text_items
-        .iter()
-        .filter(|t| t.figure == Some(index))
-        .map(|t| t.text.clone())
-        .collect();
-    texts.extend(facts.texts.iter().cloned());
-    texts.extend(facts.title.iter().cloned());
-    texts.extend(figure.caption.iter().cloned());
-    texts
 }
 
 fn any_text(texts: &[String], re: &Regex) -> bool {

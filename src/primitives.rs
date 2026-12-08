@@ -34,6 +34,27 @@ impl Violation {
             source_override: None,
         }
     }
+
+    /// Overrides the reported location string.
+    #[must_use]
+    pub(crate) fn at(mut self, location: impl Into<String>) -> Self {
+        self.location = Some(location.into());
+        self
+    }
+
+    /// Overrides the rule's default fix guidance for context-specific advice.
+    #[must_use]
+    pub(crate) fn with_fix(mut self, fix: impl Into<String>) -> Self {
+        self.fix_override = Some(fix.into());
+        self
+    }
+
+    /// Overrides the rule's default provenance source.
+    #[must_use]
+    pub(crate) const fn with_source(mut self, source: RuleSource) -> Self {
+        self.source_override = Some(source);
+        self
+    }
 }
 
 /// Atomic three-state rule evaluation result.
@@ -54,6 +75,15 @@ impl Outcome {
     /// Whether the rule's preconditions held (`Pass` or `Fail`).
     pub(crate) const fn is_applicable(&self) -> bool {
         !matches!(self, Self::NotApplicable)
+    }
+
+    /// Converts a list of violations into `Pass` (empty) or `Fail` (non-empty).
+    pub(crate) fn from_violations(violations: Vec<Violation>) -> Self {
+        if violations.is_empty() {
+            Self::Pass
+        } else {
+            Self::Fail(violations)
+        }
     }
 }
 
