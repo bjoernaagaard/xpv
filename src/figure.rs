@@ -636,11 +636,7 @@ fn check_form(facts: &ChartFacts, texts: &[String], out: &mut FigureFindings<'_>
         StopOrder::Unordered
     };
     check_continuous_colors(&facts.continuous_colors, order, out);
-    let smoothed = |l: &crate::report::LineFacts| {
-        (l.curved && l.points >= 3)
-            || (l.points >= 60 && l.median_turn_deg.is_some_and(|t| t < 2.0))
-    };
-    if facts.lines.iter().any(smoothed) {
+    if facts.lines.iter().any(|l| l.curved && l.points >= 3) {
         out.push(
             "smoothed-data",
             Tier::Bad,
@@ -1039,8 +1035,11 @@ fn check_layout(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
             format!("{} points on the plot edge", facts.points.edge_touching),
         );
     }
-    let long_horizontal_bars =
-        facts.bars.len() >= 8 && facts.bars.iter().all(|b| b.width >= b.height);
+    // A band y axis with many categories (horizontal bars, one row each) needs the height.
+    let long_horizontal_bars = facts
+        .axes
+        .iter()
+        .any(|a| a.dim == "y" && a.scale == "band" && a.ticks >= 8);
     if let [panel] = facts.panels.as_slice()
         && panel.height > panel.width * 1.05
         && mark(facts, "arc") == 0
@@ -1144,6 +1143,13 @@ fn check_table_cells(
     numeric_cols: &[&TableColumn],
     out: &mut FigureFindings<'_>,
 ) {
+    let numeric_cells: usize = numeric_cols.iter().map(|c| c.numeric).sum();
+    let body_cells: usize = table.columns.iter().skip(1).map(|c| c.texts.len()).sum();
+    // Lookup tables (API fields, parameter defaults) mix quantities per row; rounding,
+    // blank, and total rules apply to comparison tables of numbers.
+    if numeric_cells < 8 || numeric_cells * 2 < body_cells {
+        return;
+    }
     for col in numeric_cols {
         let decimals: BTreeSet<usize> = col.decimals.iter().copied().collect();
         if decimals.len() > 1 || decimals.iter().any(|&d| d > 3) {

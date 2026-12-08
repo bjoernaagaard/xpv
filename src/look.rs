@@ -100,6 +100,7 @@ fn texts_with_canvas_text(metrics: &DomMetrics) -> Vec<MeasuredText> {
                 is_svg: true,
                 is_code: false,
                 figure: Some(index),
+                visible: None,
             });
         }
     }
@@ -227,7 +228,14 @@ fn check_text_contrast_and_case(
         }
     }
     let letters: Vec<char> = item.text.chars().filter(|c| c.is_alphabetic()).collect();
-    if !item.is_code && letters.len() >= 10 && letters.iter().all(|c| c.is_uppercase()) {
+    // A single word in capitals (`REVENUE_SKIM_BUFFER`, `PERCENTILES`) is a name or an
+    // acronym, not shouted prose.
+    let identifier = !item.text.trim().contains(' ');
+    if !item.is_code
+        && !identifier
+        && letters.len() >= 10
+        && letters.iter().all(|c| c.is_uppercase())
+    {
         defects.push(
             VisualDefect::from_catalog(
                 catalog,
@@ -263,7 +271,8 @@ fn check_text_collisions(
             if b.y >= a_bottom {
                 break;
             }
-            if a.figure != b.figure || !lines_collide(a, b) {
+            // Code listings scroll and wrap on their own terms; xpv inspects charts and tables.
+            if a.figure != b.figure || (a.is_code && b.is_code) || !lines_collide(a, b) {
                 continue;
             }
             if reported_pairs.insert((a.selector.clone(), b.selector.clone())) {
@@ -273,12 +282,24 @@ fn check_text_collisions(
     }
 }
 
+/// Line boxes cut to what is on screen, so text scrolled out of view cannot collide.
 fn line_boxes(item: &MeasuredText) -> Vec<[f64; 4]> {
-    if item.lines.is_empty() {
+    let lines = if item.lines.is_empty() {
         vec![[item.x, item.y, item.width, item.height]]
     } else {
         item.lines.clone()
-    }
+    };
+    let Some(v) = item.visible else { return lines };
+    lines
+        .into_iter()
+        .filter_map(|[x, y, w, h]| {
+            let x1 = x.max(v.x);
+            let y1 = y.max(v.y);
+            let x2 = (x + w).min(v.x + v.width);
+            let y2 = (y + h).min(v.y + v.height);
+            (x2 > x1 && y2 > y1).then_some([x1, y1, x2 - x1, y2 - y1])
+        })
+        .collect()
 }
 
 fn lines_collide(a: &MeasuredText, b: &MeasuredText) -> bool {

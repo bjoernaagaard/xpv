@@ -119,30 +119,6 @@ function xpvTickScale(labels, dim) {
   return log > 0.999 && log - linear > 0.02 ? "log" : "linear";
 }
 
-// Median change of direction between consecutive segments, in screen degrees. Observed
-// data kinks at every point; a cosmetic smoothing pass leaves only gentle turns.
-function xpvMedianTurn(pts, ctm) {
-  if (!pts || pts.length < 3 || !ctm) return null;
-  const page = pts.map(([px, py]) => [ctm.a * px + ctm.c * py, ctm.b * px + ctm.d * py]);
-  let prev = null;
-  const turns = [];
-  for (let k = 1; k < page.length; k++) {
-    const dx = page[k][0] - page[k - 1][0];
-    const dy = page[k][1] - page[k - 1][1];
-    if (Math.hypot(dx, dy) < 0.25) continue;
-    const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
-    if (prev !== null) {
-      let turn = Math.abs(angle - prev);
-      if (turn > 180) turn = 360 - turn;
-      turns.push(turn);
-    }
-    prev = angle;
-  }
-  if (!turns.length) return null;
-  turns.sort((a, b) => a - b);
-  return turns[Math.floor(turns.length / 2)];
-}
-
 function xpvIsCurved(d) {
   return /[CcSsQqTtAa]/.test(d || "");
 }
@@ -169,7 +145,7 @@ function xpvSvgLine(el, facts) {
   }
   const width = (parseFloat(cs.strokeWidth) || 1) * (ctm ? Math.hypot(ctm.a, ctm.b) : 1);
   const vertices = pts ? pts.length : (d.match(/[MLCSQTAmlcsqta]/g) || []).length;
-  facts.lines.push({ color: cs.stroke, width, curved: xpvIsCurved(d), end_y: endY, slopes: slopes.slice(0, 400), points: vertices, median_turn_deg: xpvMedianTurn(pts, ctm) });
+  facts.lines.push({ color: cs.stroke, width, curved: xpvIsCurved(d), end_y: endY, slopes: slopes.slice(0, 400), points: vertices });
   xpvMark(facts, "line");
 }
 

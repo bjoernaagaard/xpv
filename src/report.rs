@@ -39,6 +39,9 @@ pub(crate) struct MeasuredText {
     /// Visible box left after every ancestor that hides overflow.
     #[serde(default)]
     pub(crate) clip: Option<PageRect>,
+    /// Box on screen right now: `clip` further cut by scroll containers.
+    #[serde(default)]
+    pub(crate) visible: Option<PageRect>,
     pub(crate) font_size_px: f64,
     pub(crate) color: String,
     pub(crate) background: String,
@@ -161,8 +164,6 @@ pub(crate) struct LineFacts {
     /// Absolute segment angles in degrees (0 flat, 90 vertical).
     pub(crate) slopes: Vec<f64>,
     pub(crate) points: usize,
-    /// Median direction change between consecutive segments, in degrees.
-    pub(crate) median_turn_deg: Option<f64>,
 }
 
 /// One legend entry.

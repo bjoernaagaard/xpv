@@ -139,6 +139,24 @@
     return box;
   }
 
+  // Box the user can see right now: like clipBoxOf, but scroll containers clip too.
+  const visibleCache = new Map();
+  function visibleBoxOf(el) {
+    if (!el || el.nodeType !== 1 || el === document.body || el === document.documentElement) {
+      return { x: 0, y: 0, width: pageW, height: pageH };
+    }
+    if (visibleCache.has(el)) return visibleCache.get(el);
+    let box = visibleBoxOf(el.parentElement);
+    const cs = getComputedStyle(el);
+    if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
+      const r = rectOf(el);
+      if (cs.overflowX !== "visible") box = intersect(box, { x: r.x, y: box.y, width: r.width, height: box.height });
+      if (cs.overflowY !== "visible") box = intersect(box, { x: box.x, y: r.y, width: box.width, height: r.height });
+    }
+    visibleCache.set(el, intersect(box, clipBoxOf(el)));
+    return visibleCache.get(el);
+  }
+
   function hiddenByStyle(el) {
     if (typeof el.checkVisibility === "function" &&
         !el.checkVisibility({ contentVisibilityAuto: true, opacityProperty: true, visibilityProperty: true })) {
@@ -386,6 +404,7 @@
       height: y2 - y1,
       lines: lineRects.slice(0, 40).map((r) => [r.x, r.y, r.width, r.height]),
       clip,
+      visible: visibleBoxOf(el),
       font_size_px: parseFloat(cs.fontSize) || 12,
       color: cs.color || "rgb(0, 0, 0)",
       background: effectiveBg(el),
