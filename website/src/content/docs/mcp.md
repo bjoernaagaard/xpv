@@ -19,7 +19,7 @@ Run `xpv mcp` to expose three stdio JSON-RPC 2.0 tools:
     "xpv": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["xpv@0.1.0", "mcp"]
+      "args": ["xpv@0.2.0", "mcp"]
     }
   }
 }
