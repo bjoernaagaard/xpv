@@ -400,7 +400,73 @@ function xpvVegaFacts(root) {
     const value = op && op.value;
     if (typeof value === "function" && typeof value.fitSize === "function" && value.type) facts.projection = value.type;
   }
+  const spec = xpvVegaSpec(root);
+  if (spec) {
+    if (!facts.projection) facts.projection = xpvVegaSpecProjection(spec);
+    xpvVegaDetectViolin(spec, view, facts);
+  }
   return facts;
+}
+
+// Inline Vega-Lite spec attached to the embed host when rendered by ESM wrappers.
+function xpvVegaSpec(root) {
+  const host = root.hasAttribute && root.hasAttribute("data-vega-spec")
+    ? root
+    : root.closest && root.closest("[data-vega-spec]");
+  if (!host) return null;
+  try {
+    return JSON.parse(host.getAttribute("data-vega-spec") || "");
+  } catch (_) {
+    return null;
+  }
+}
+
+function xpvVegaSpecProjection(spec) {
+  if (!spec || typeof spec !== "object") return null;
+  if (spec.projection && typeof spec.projection.type === "string") return spec.projection.type;
+  for (const key of ["layer", "hconcat", "vconcat", "concat"]) {
+    if (Array.isArray(spec[key])) {
+      for (const child of spec[key]) {
+        const p = xpvVegaSpecProjection(child);
+        if (p) return p;
+      }
+    }
+  }
+  return spec.spec ? xpvVegaSpecProjection(spec.spec) : null;
+}
+
+// Detects Vega-Lite mirrored density violins (transform_density + centered mark_area)
+// and reads per-group observation counts from the dataset or Vega runtime.
+function xpvVegaDetectViolin(spec, view, facts) {
+  const inner = spec.spec || spec;
+  const transforms = Array.isArray(inner.transform) ? inner.transform : (Array.isArray(spec.transform) ? spec.transform : []);
+  const densityTx = transforms.find((t) => t && t.density);
+  const mark = inner.mark;
+  const markType = typeof mark === "string" ? mark : (mark && mark.type);
+  const enc = inner.encoding || {};
+  const centered = (enc.x && enc.x.stack === "center") || (enc.y && enc.y.stack === "center");
+  if (!densityTx || markType !== "area" || !centered) return;
+  const groupFields = Array.isArray(densityTx.groupby) ? densityTx.groupby : [];
+  let rows = null;
+  const dataSpec = inner.data || spec.data;
+  if (dataSpec && Array.isArray(dataSpec.values)) {
+    rows = dataSpec.values;
+  } else if (dataSpec && dataSpec.name && spec.datasets && Array.isArray(spec.datasets[dataSpec.name])) {
+    rows = spec.datasets[dataSpec.name];
+  } else if (view && typeof view.data === "function") {
+    try { rows = view.data("source_0"); } catch (_) { rows = null; }
+  }
+  if (!Array.isArray(rows) || !rows.length) return;
+  const counts = new Map();
+  for (const row of rows) {
+    const key = groupFields.length ? groupFields.map((f) => String(row[f])).join("|") : "all";
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const sizes = Array.from(counts.values());
+  if (sizes.length) {
+    xpvMark(facts, "violin", sizes.length);
+    facts.group_sizes = sizes;
+  }
 }
 
 // The Vega View drawing into `root`, when the page hook captured it.

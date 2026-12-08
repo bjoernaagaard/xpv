@@ -80,6 +80,9 @@ pub(crate) struct MeasuredFigure {
     /// Backend-read chart facts (axes, marks, legend, colors) when the library exposes them.
     #[serde(default, deserialize_with = "lenient_facts")]
     pub(crate) facts: Option<ChartFacts>,
+    /// Catalog finding IDs evaluated against this figure based on its observed facts.
+    #[serde(default)]
+    pub(crate) applied_rules: Vec<String>,
 }
 
 /// Reads figure facts without failing the whole report: a figure whose facts do not fit
@@ -473,6 +476,8 @@ pub(crate) struct LookReport {
     pub(crate) screenshot_path: Option<String>,
     pub(crate) dom_metrics: Option<DomMetrics>,
     pub(crate) defects: Vec<VisualDefect>,
+    /// Union of catalog finding IDs evaluated across this page and its figures.
+    pub(crate) applied_rules: Vec<String>,
     pub(crate) summary: LookSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) compare: Option<CompareReport>,
