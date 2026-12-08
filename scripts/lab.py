@@ -27,9 +27,9 @@ import time
 import urllib.parse
 import urllib.request
 
-STATE_DIR = pathlib.Path(
-    os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")
-) / "xpv-lab"
+STATE_DIR = (
+    pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) / "xpv-lab"
+)
 
 
 def fetch(url: str) -> bytes:
@@ -132,7 +132,9 @@ def score_lab(cases: list[dict], results: dict[str, dict]) -> dict:
         report = results.get(case["path"], {"error": "not run"})
         if "error" in report:
             label = case.get("finding") or f"(clean {case.get('kind', '?')})"
-            rows.append({**case, "row": label, "outcome": "error", "emitted": [], "error": report["error"]})
+            rows.append(
+                {**case, "row": label, "outcome": "error", "emitted": [], "error": report["error"]}
+            )
             continue
         emitted = sorted({d["rule_id"] for d in report["defects"]})
         expected = case.get("finding")
@@ -148,12 +150,17 @@ def score_lab(cases: list[dict], results: dict[str, dict]) -> dict:
 
 
 def print_docs(summary: dict) -> None:
-    print(f"\n## docs: {summary['pages']} pages, {summary['defects']} defects, "
-          f"{len(summary['errors'])} errors")
+    print(
+        f"\n## docs: {summary['pages']} pages, {summary['defects']} defects, "
+        f"{len(summary['errors'])} errors"
+    )
     print(f"figures by backend: {summary['figures_by_backend']}")
     for rule, n in summary["by_rule"].items():
-        split = {k.split('|')[1]: v for k, v in summary["by_rule_backend"].items()
-                 if k.split('|')[0] == rule}
+        split = {
+            k.split("|")[1]: v
+            for k, v in summary["by_rule_backend"].items()
+            if k.split("|")[0] == rule
+        }
         print(f"  {rule:<30} {n:>6}  {split}")
         for ex in summary["examples"][rule][:2]:
             print(f"      {ex}")
@@ -168,7 +175,9 @@ def print_lab(summary: dict) -> None:
     cell: dict[tuple[str, str], str] = {}
     for r in rows:
         key = (r["row"], r["backend"])
-        mark = {"hit": "B", "miss": "b", "clean": "C", "false-alarm": "c", "error": "E"}[r["outcome"]]
+        mark = {"hit": "B", "miss": "b", "clean": "C", "false-alarm": "c", "error": "E"}[
+            r["outcome"]
+        ]
         cell[key] = cell.get(key, "") + mark
     print("\n## lab: B=bad caught, b=bad missed, C=clean quiet, c=clean flagged, E=error")
     print(f"{'finding':<36}" + "".join(f"{b[:11]:>12}" for b in backends))
@@ -177,8 +186,10 @@ def print_lab(summary: dict) -> None:
     counts = collections.Counter(r["outcome"] for r in rows)
     bad = counts["hit"] + counts["miss"]
     clean = counts["clean"] + counts["false-alarm"]
-    print(f"\nbad caught {counts['hit']}/{bad}, clean quiet {counts['clean']}/{clean}, "
-          f"errors {counts['error']}")
+    print(
+        f"\nbad caught {counts['hit']}/{bad}, clean quiet {counts['clean']}/{clean}, "
+        f"errors {counts['error']}"
+    )
     noisy = [r for r in rows if r.get("noise")]
     for r in noisy[:25]:
         print(f"  noise {r['path']}: {r['noise']}")

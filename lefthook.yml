@@ -8,9 +8,21 @@ pre-commit:
     - name: jactionlint
       glob: ".github/**/*.yml"
       run: jactionlint {staged_files}
-    - name: npm wrapper syntax
-      glob: "npm/**/*.mjs"
-      run: node --check npm/bin/xpv.mjs
+    - name: js syntax
+      glob: ["npm/**/*.mjs", "scripts/**/*.mjs", "src/probe*.js"]
+      run: >-
+        for f in npm/bin/xpv.mjs scripts/lab_report.mjs src/probe.js src/probe_facts.js src/probe_hook.js;
+        do node --check "$f"; done
+    - name: ruff format
+      glob: "scripts/**/*.py"
+      run: uvx ruff@latest format {staged_files}
+      stage_fixed: true
+    - name: ruff check
+      glob: "scripts/**/*.py"
+      run: uvx ruff@latest check {staged_files}
+    - name: ty check
+      glob: "scripts/**/*.py"
+      run: uvx ty@latest check scripts
     - name: clippy
       glob: &rust_inputs ["*.rs", "Cargo.toml", "clippy.toml", "catalog/**"]
       run: cargo clippy --all-targets --all-features -- -D warnings
@@ -22,8 +34,16 @@ ci:
       run: jactionlint .github/workflows/*.yml
     - name: cargo fmt
       run: cargo fmt --check
-    - name: npm wrapper syntax
-      run: node --check npm/bin/xpv.mjs
+    - name: js syntax
+      run: >-
+        for f in npm/bin/xpv.mjs scripts/lab_report.mjs src/probe.js src/probe_facts.js src/probe_hook.js;
+        do node --check "$f"; done
+    - name: ruff format
+      run: uvx ruff@latest format --check scripts
+    - name: ruff check
+      run: uvx ruff@latest check scripts
+    - name: ty check
+      run: uvx ty@latest check scripts
     - name: cargo deny
       run: cargo deny --offline check
     - name: rust verify
