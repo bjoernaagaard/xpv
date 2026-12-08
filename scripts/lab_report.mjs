@@ -287,7 +287,7 @@ function pane(label, c, expected) {
   const ids = c.emitted.length
     ? c.emitted.map((id) => `<code class="${id === expected ? "expected" : noise.has(id) ? "noise" : ""}">${esc(id)}</code>`).join(" ")
     : "none";
-  return `<div class="pane"><h4>${esc(label)} ${badge(c.outcome)} <a class="meta" href="${esc(BASE + c.path)}" target="_blank" rel="noopener">live page</a></h4>
+  return `<div class="pane"><h4>${esc(label)} ${badge(c.outcome)} <a class="meta" href="${esc(c.path)}" target="_blank" rel="noopener">live page</a></h4>
 ${imageTag(c.path, "../")}
 <div class="ids">emitted: ${ids}</div>${defectTable(c.path)}</div>`;
 }
