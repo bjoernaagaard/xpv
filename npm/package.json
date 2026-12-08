@@ -1,6 +1,6 @@
 {
   "name": "@dynd/xpv",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Stateless, visual-first 19-book chart, table, and view inspector for Python, TypeScript, and coding agents",
   "license": "MIT",
   "type": "module",
@@ -11,9 +11,9 @@
     "bin/"
   ],
   "optionalDependencies": {
-    "@dynd/xpv-linux-x64": "0.3.0",
-    "@dynd/xpv-linux-arm64": "0.3.0",
-    "@dynd/xpv-darwin-arm64": "0.3.0"
+    "@dynd/xpv-linux-x64": "0.4.0",
+    "@dynd/xpv-linux-arm64": "0.4.0",
+    "@dynd/xpv-darwin-arm64": "0.4.0"
   },
   "repository": {
     "type": "git",

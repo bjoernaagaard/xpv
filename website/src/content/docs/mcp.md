@@ -30,7 +30,7 @@ Run `xpv mcp` (stdio default, or `--transport http --host 127.0.0.1 --port 8000`
     "xpv": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["xpv@0.3.0", "mcp"]
+      "args": ["xpv@0.4.0", "mcp"]
     }
   }
 }

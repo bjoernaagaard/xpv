@@ -194,8 +194,11 @@ jobs:
           wheel=$(ls dist/*.whl)
           uv run --isolated --no-project --with "$wheel" -- xpv commands --format json >/dev/null
           uv run --isolated --no-project --with "$wheel" -- xpv book zero-baseline --format json >/dev/null
-          mcp_out=$(printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | uv run --isolated --no-project --with "$wheel" -- xpv mcp)
+          meta='{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"release-smoke","version":"1.0"},"io.modelcontextprotocol/clientCapabilities":{}}'
+          mcp_out=$(printf '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":%s}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":%s}}\n' "$meta" "$meta" | uv run --isolated --no-project --with "$wheel" -- xpv mcp)
+          grep -q '2026-07-28' <<< "$mcp_out"
           grep -q 'look_inspect' <<< "$mcp_out"
+          grep -q 'color_check' <<< "$mcp_out"
       - name: Stage npm platform tarball
         if: matrix.npm_platform != ''
         shell: bash
