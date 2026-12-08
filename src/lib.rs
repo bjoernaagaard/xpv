@@ -9,7 +9,6 @@ mod cli;
 mod color;
 mod compare;
 mod facts;
-mod figure;
 mod harness;
 mod init;
 mod ir;

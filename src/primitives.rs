@@ -6,10 +6,18 @@
 
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::catalog::{BookCatalog, Tier};
-use crate::ir::{AxisDim, AxisSide, FindingId, MarkKind, Ratio, RuleSource, ScaleKind};
-use crate::report::{AxisFacts, ChartFacts, DefectRule, PageRect, VisualDefect};
+use crate::color::{SrgbColor, looks_sequential, parse_css_color};
+use crate::facts::DomView;
+use crate::ir::{AreaPx, AxisDim, AxisSide, FindingId, MarkKind, Px, Ratio, RuleSource, ScaleKind};
+use crate::report::{
+    AxisFacts, ChartFacts, DefectRule, MeasuredFigure, MeasuredTable, PageRect, TableColumn,
+    VisualDefect,
+};
 
 /// One concrete rule violation produced when a rule's guard held and its check failed.
 #[derive(Debug, Clone)]
@@ -18,19 +26,17 @@ pub(crate) struct Violation {
     pub(crate) figure: Option<usize>,
     pub(crate) measured: String,
     pub(crate) fix_override: Option<String>,
-    pub(crate) tier_override: Option<Tier>,
     pub(crate) source_override: Option<RuleSource>,
 }
 
 impl Violation {
-    /// Creates a violation using the enclosing rule's default location, tier, source, and fix.
+    /// Creates a violation using the enclosing rule's default location, source, and fix.
     pub(crate) fn measured(measured: impl Into<String>) -> Self {
         Self {
             location: None,
             figure: None,
             measured: measured.into(),
             fix_override: None,
-            tier_override: None,
             source_override: None,
         }
     }
@@ -77,6 +83,14 @@ impl Outcome {
         !matches!(self, Self::NotApplicable)
     }
 
+    /// Converts an optional single violation into `Pass` or `Fail`.
+    pub(crate) fn from_opt(violation: Option<Violation>) -> Self {
+        match violation {
+            Some(v) => Self::Fail(vec![v]),
+            None => Self::Pass,
+        }
+    }
+
     /// Converts a list of violations into `Pass` (empty) or `Fail` (non-empty).
     pub(crate) fn from_violations(violations: Vec<Violation>) -> Self {
         if violations.is_empty() {
@@ -96,6 +110,31 @@ pub(crate) struct RuleMeta {
     pub(crate) fix: &'static str,
 }
 
+/// Tracks which catalog finding IDs were applied per figure and at the page level.
+#[derive(Debug)]
+pub(crate) struct AppliedTracker {
+    pub(crate) by_figure: Vec<BTreeSet<FindingId>>,
+    pub(crate) page: BTreeSet<FindingId>,
+}
+
+impl AppliedTracker {
+    pub(crate) fn new(figure_count: usize) -> Self {
+        Self {
+            by_figure: vec![BTreeSet::new(); figure_count],
+            page: BTreeSet::new(),
+        }
+    }
+
+    pub(crate) fn record(&mut self, figure: Option<usize>, rule_id: FindingId) {
+        self.page.insert(rule_id);
+        if let Some(idx) = figure
+            && let Some(slot) = self.by_figure.get_mut(idx)
+        {
+            slot.insert(rule_id);
+        }
+    }
+}
+
 /// Collector that materializes [`Outcome`] values into `defects` and `applied` atomically.
 #[derive(Debug)]
 pub(crate) struct OutcomeSink<'a> {
@@ -103,7 +142,7 @@ pub(crate) struct OutcomeSink<'a> {
     pub(crate) default_location: &'a str,
     pub(crate) default_figure: Option<usize>,
     pub(crate) defects: &'a mut Vec<VisualDefect>,
-    pub(crate) applied: &'a mut BTreeSet<FindingId>,
+    pub(crate) applied: &'a mut AppliedTracker,
 }
 
 impl OutcomeSink<'_> {
@@ -112,11 +151,10 @@ impl OutcomeSink<'_> {
         if !outcome.is_applicable() {
             return;
         }
-        self.applied.insert(meta.id);
+        self.applied.record(self.default_figure, meta.id);
         if let Outcome::Fail(violations) = outcome {
             for v in violations {
                 let fix = v.fix_override.as_deref().unwrap_or(meta.fix);
-                let tier = v.tier_override.unwrap_or(meta.tier);
                 let source = v.source_override.unwrap_or(meta.source);
                 let location = v
                     .location
@@ -127,7 +165,7 @@ impl OutcomeSink<'_> {
                         self.catalog,
                         DefectRule {
                             rule_id: meta.id,
-                            tier,
+                            tier: meta.tier,
                             source,
                             fix,
                         },
@@ -139,6 +177,100 @@ impl OutcomeSink<'_> {
             }
         }
     }
+}
+
+/// Scoped collector passed to page-wide rules so every emission still uses atomic [`Outcome`].
+#[derive(Debug)]
+pub(crate) struct PageCollector<'a> {
+    pub(crate) meta: RuleMeta,
+    pub(crate) catalog: &'a BookCatalog,
+    pub(crate) defects: &'a mut Vec<VisualDefect>,
+    pub(crate) applied: &'a mut AppliedTracker,
+}
+
+impl PageCollector<'_> {
+    /// Records an atomic [`Outcome`] attributed to `applied_figure` and `defect_figure`.
+    pub(crate) fn record(
+        &mut self,
+        applied_figure: Option<usize>,
+        defect_figure: Option<usize>,
+        default_location: &str,
+        outcome: Outcome,
+    ) {
+        if !outcome.is_applicable() {
+            return;
+        }
+        self.applied.record(applied_figure, self.meta.id);
+        if let Outcome::Fail(violations) = outcome {
+            for v in violations {
+                let fix = v.fix_override.as_deref().unwrap_or(self.meta.fix);
+                let source = v.source_override.unwrap_or(self.meta.source);
+                let location = v.location.unwrap_or_else(|| default_location.to_string());
+                let fig = v.figure.or(defect_figure);
+                self.defects.push(
+                    VisualDefect::from_catalog(
+                        self.catalog,
+                        DefectRule {
+                            rule_id: self.meta.id,
+                            tier: self.meta.tier,
+                            source,
+                            fix,
+                        },
+                        location,
+                        v.measured,
+                    )
+                    .in_figure(fig),
+                );
+            }
+        }
+    }
+}
+
+/// Shared chart evaluation context passed to chart-scoped rules.
+#[derive(Debug)]
+pub(crate) struct ChartContext<'a> {
+    pub(crate) index: usize,
+    pub(crate) figure: &'a MeasuredFigure,
+    pub(crate) facts: &'a ChartFacts,
+    pub(crate) texts: &'a [String],
+    pub(crate) dom: &'a DomView<'a>,
+}
+
+/// Shared table evaluation context passed to figure-table rules.
+#[derive(Debug)]
+pub(crate) struct TableContext<'a> {
+    pub(crate) table: &'a MeasuredTable,
+    pub(crate) numeric_cols: Vec<&'a TableColumn>,
+    pub(crate) numeric_table: bool,
+}
+
+impl<'a> TableContext<'a> {
+    /// Precomputes numeric column summary once per figure table.
+    pub(crate) fn new(table: &'a MeasuredTable) -> Self {
+        let numeric_cols: Vec<_> = table
+            .columns
+            .iter()
+            .skip(1)
+            .filter(|c| c.numeric >= 3)
+            .collect();
+        let numeric_cells: usize = numeric_cols.iter().map(|c| c.numeric).sum();
+        let body_cells: usize = table.columns.iter().skip(1).map(|c| c.texts.len()).sum();
+        let numeric_table = numeric_cells >= 8 && numeric_cells * 2 >= body_cells;
+        Self {
+            table,
+            numeric_cols,
+            numeric_table,
+        }
+    }
+}
+
+/// One parsed chromatic palette entry belonging to a figure's categorical palette.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChromaticEntry<'a> {
+    pub(crate) color: &'a str,
+    pub(crate) selector: &'a str,
+    pub(crate) rgb: SrgbColor,
+    pub(crate) area: AreaPx,
 }
 
 /// Strictly typed boolean predicate over a fact value `T`.
@@ -252,6 +384,14 @@ impl<'a, T> EvalChain<'a, T> {
             Outcome::Pass
         }
     }
+
+    /// Evaluates a checker returning an optional [`Violation`] once all guards held.
+    pub(crate) fn check(self, f: impl FnOnce(&T) -> Option<Violation>) -> Outcome {
+        match self.value {
+            Some(val) => Outcome::from_opt(f(&val)),
+            None => Outcome::NotApplicable,
+        }
+    }
 }
 
 /// Runs a [`Lens`] directly inside an [`EvalChain`] over `&'a S`.
@@ -321,6 +461,16 @@ pub(crate) struct MinOpacityAbove(pub(crate) Ratio);
 impl Pred<&ChartFacts> for MinOpacityAbove {
     fn test(&self, facts: &&ChartFacts) -> bool {
         facts.points.min_opacity > self.0.value()
+    }
+}
+
+/// Predicate: chart has at least one line with `>= min_points` vertices.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HasLongLine(pub(crate) usize);
+
+impl Pred<&ChartFacts> for HasLongLine {
+    fn test(&self, facts: &&ChartFacts) -> bool {
+        facts.lines.iter().any(|l| l.points >= self.0)
     }
 }
 
@@ -397,6 +547,41 @@ impl Lens<ChartFacts> for MinGroupSizeLens {
     }
 }
 
+// --- Shared Geometry, Color, and Lexicon Primitives ---
+
+#[expect(clippy::expect_used, reason = "compile-time constant regex")]
+pub(crate) static YEAR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(19|20)\d{2}$").expect("year regex"));
+
+#[expect(clippy::expect_used, reason = "compile-time constant regex")]
+pub(crate) static MONTH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?( \d{2,4})?$|^(mon|tue|wed|thu|fri|sat|sun)[a-z]*$|^q[1-4]( \d{4})?$|^\d{4}-\d{2}(-\d{2})?$|^\d{4} ?q[1-4]$")
+        .expect("month regex")
+});
+
+#[expect(clippy::expect_used, reason = "compile-time constant regex")]
+pub(crate) static SOURCE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bsource[sd]?\b|\bdata (from|by)\b|\bdata:|\bcourtesy\b|\bbased on\b")
+        .expect("source regex")
+});
+
+#[expect(clippy::expect_used, reason = "compile-time constant regex")]
+pub(crate) static CURRENCY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(eur|usd|gbp|nok|sek|dkk|chf|euros?|dollars?|pounds?)\b|[€$£]")
+        .expect("currency regex")
+});
+
+/// Whether any text string in `texts` matches `re`.
+pub(crate) fn any_text(texts: &[String], re: &Regex) -> bool {
+    texts.iter().any(|t| re.is_match(t))
+}
+
+/// Whether a category label has a natural numeric or calendar ordering.
+pub(crate) fn is_ordinal_label(label: &str) -> bool {
+    let t = label.trim();
+    t.parse::<f64>().is_ok() || YEAR_RE.is_match(t) || MONTH_RE.is_match(t)
+}
+
 /// Fraction of rectangle `a` covered by its intersection with rectangle `b`.
 pub(crate) fn overlap_ratio(a: &PageRect, b: &PageRect) -> Ratio {
     let w = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
@@ -427,4 +612,83 @@ pub(crate) fn same_panel(facts: &ChartFacts, a: usize, b: usize) -> bool {
         (Some(p), Some(q)) => overlap_ratio(p, q) > Ratio(0.9),
         _ => false,
     }
+}
+
+/// Year span shown on a time-like axis, from year tick labels or a year-valued domain.
+pub(crate) fn year_span(facts: &ChartFacts) -> Option<(usize, f64)> {
+    for axis in &facts.axes {
+        let years: Vec<f64> = axis
+            .labels
+            .iter()
+            .filter(|l| YEAR_RE.is_match(l.trim()))
+            .filter_map(|l| l.trim().parse().ok())
+            .collect();
+        if years.len() >= 2 && years.len() * 2 >= axis.labels.len() {
+            let lo = years.iter().copied().fold(f64::MAX, f64::min);
+            let hi = years.iter().copied().fold(f64::MIN, f64::max);
+            return Some((years.len(), hi - lo));
+        }
+        if let Some([lo, hi]) = axis.domain
+            && (1900.0..=2100.0).contains(&lo)
+            && (1900.0..=2100.0).contains(&hi)
+            && axis
+                .title
+                .as_deref()
+                .is_some_and(|t| t.to_lowercase().contains("year"))
+        {
+            return Some((axis.labels.len(), (hi - lo).abs()));
+        }
+    }
+    None
+}
+
+/// Whether an sRGB color is effectively achromatic (gray/black/white).
+pub(crate) fn is_neutral(rgb: SrgbColor) -> bool {
+    let max_c = rgb.r.max(rgb.g).max(rgb.b);
+    let min_c = rgb.r.min(rgb.g).min(rgb.b);
+    (max_c - min_c) < 0.08
+}
+
+/// Extracts categorical chromatic palette entries for one figure (skipping heatmaps/ramps).
+pub(crate) fn extract_categorical_palette<'a>(
+    dom: &'a DomView<'a>,
+    figure: Option<usize>,
+) -> Option<Vec<ChromaticEntry<'a>>> {
+    let has_cells = figure
+        .and_then(|i| dom.metrics.figures.get(i))
+        .and_then(|f| f.facts.as_ref())
+        .is_some_and(|f| f.mark_count(&MarkKind::Cell) > 0 || !f.continuous_colors.is_empty());
+    if has_cells {
+        return None;
+    }
+    let chromatic: Vec<ChromaticEntry<'a>> = dom
+        .metrics
+        .palette_colors
+        .iter()
+        .filter(|c| c.figure == figure)
+        .filter_map(|c| {
+            let rgb = parse_css_color(&c.color)?;
+            (!is_neutral(rgb)).then_some(ChromaticEntry {
+                color: c.color.as_str(),
+                selector: c.selector.as_str(),
+                rgb,
+                area: c.area,
+            })
+        })
+        .collect();
+    let rgbs: Vec<SrgbColor> = chromatic.iter().map(|c| c.rgb).collect();
+    if chromatic.len() > 16 || (chromatic.len() > 8 && looks_sequential(&rgbs)) {
+        return None;
+    }
+    Some(chromatic)
+}
+
+/// Convenience helper for `Px` threshold comparisons in rules.
+pub(crate) fn max_line_width(facts: &ChartFacts, min_points: usize) -> Px {
+    Px(facts
+        .lines
+        .iter()
+        .filter(|l| l.points >= min_points)
+        .map(|l| l.width.value())
+        .fold(0.0, f64::max))
 }
