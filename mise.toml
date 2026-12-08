@@ -77,19 +77,159 @@ with tempfile.TemporaryDirectory() as tmp:
     for rid in ids_py:
         subprocess.run([bin_path, "book", rid, "--format", "json"], check=True, stdout=subprocess.DEVNULL)
 
-    reqs = "\n".join([
-        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
-        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
-        json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "book_rule", "arguments": {"id": "low-contrast"}}}),
-        json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "look_inspect", "arguments": {"target": str(bad_py), "static_only": True}}}),
-        "{not json",
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "xpv-smoke", "version": "1.0"},
+        "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {"io.modelcontextprotocol/tasks": {}},
+        },
+    }
+    def call_2026(proc, req_id, method, params=None):
+        p = dict(params or {})
+        p["_meta"] = meta
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": p}) + "\n")
+        proc.stdin.flush()
+        while True:
+            line = proc.stdout.readline()
+            assert line, f"unexpected EOF waiting for id={req_id} ({method})"
+            msg = json.loads(line)
+            if msg.get("id") == req_id:
+                return msg
+
+    # Write a minimal valid 2x2 PNG to test inline PNG image content blocks without requiring Chrome
+    import struct, zlib
+    def write_png(path, rgb):
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        raw = b"".join(b"\x00" + bytes(rgb) * 2 for _ in range(2))
+        png_bytes = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+        path.write_bytes(png_bytes)
+    png_before = t / "before.png"
+    png_after = t / "after.png"
+    write_png(png_before, (0, 114, 178))
+    write_png(png_after, (213, 94, 0))
+
+    mcp_proc = subprocess.Popen(
+        [bin_path, "mcp", "--root", str(t)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        disc = call_2026(mcp_proc, 1, "server/discover")
+        assert "2026-07-28" in disc["result"]["supportedVersions"], disc
+        exts = disc["result"]["capabilities"]["extensions"]
+        assert "io.modelcontextprotocol/skills" in exts and "io.modelcontextprotocol/tasks" in exts, exts
+
+        tools_res = call_2026(mcp_proc, 2, "tools/list")["result"]["tools"]
+        tool_names = {tool["name"] for tool in tools_res}
+        assert tool_names == {"look_inspect", "look_compare", "book_rule", "starter_init", "color_check"}, tool_names
+        assert all("outputSchema" in tool for tool in tools_res)
+
+        book_res = call_2026(mcp_proc, 3, "tools/call", {"name": "book_rule", "arguments": {"id": "low-contrast"}})
+        assert book_res["result"]["structuredContent"]["rule"]["id"]
+
+        book_filter = call_2026(mcp_proc, 4, "tools/call", {"name": "book_rule", "arguments": {"tier": "wrong", "workflow": "charts"}})
+        assert len(book_filter["result"]["structuredContent"]["rules"]) > 0
+
+        look_res = call_2026(mcp_proc, 5, "tools/call", {"name": "look_inspect", "arguments": {"target": "bad.py", "static_only": True}})
+        look_ids = {d["rule_id"] for d in look_res["result"]["structuredContent"]["defects"]}
+        assert "non-zero-baseline" in look_ids and "missing-source" in look_ids, look_ids
+
+        escape_res = call_2026(mcp_proc, 6, "tools/call", {"name": "look_inspect", "arguments": {"target": "../escape.py", "static_only": True}})
+        assert escape_res["result"]["isError"] is True, escape_res
+
+        cmp_res = call_2026(mcp_proc, 7, "tools/call", {"name": "look_compare", "arguments": {"before": "before.png", "after": "after.png", "include_images": True}})
+        assert cmp_res["result"]["structuredContent"]["changed_pixel_ratio"] == 1.0
+        img_blocks = [c for c in cmp_res["result"]["content"] if c.get("type") == "image"]
+        assert len(img_blocks) == 2 and img_blocks[0]["mimeType"] == "image/png", img_blocks
+
+        init_res = call_2026(mcp_proc, 8, "tools/call", {"name": "starter_init", "arguments": {"lang": "ts", "lib": "recharts", "out": "starter.tsx"}})
+        assert (t / "starter.tsx").is_file() and init_res["result"]["structuredContent"]["lib"] == "recharts"
+
+        color_res = call_2026(mcp_proc, 9, "tools/call", {"name": "color_check", "arguments": {"colors": ["#d62728", "#2ca02c"], "background": "#ffffff"}})
+        assert color_res["result"]["structuredContent"]["collision_count"] >= 1, color_res
+
+        bg_look = call_2026(mcp_proc, 10, "tools/call", {"name": "look_inspect", "arguments": {"target": "bad.py", "static_only": True, "background": True}})
+        assert bg_look["result"]["resultType"] == "task", bg_look
+        task_id = bg_look["result"].get("taskId") or bg_look["result"]["task"]["taskId"]
+        import time
+        for poll in range(50):
+            tresp = call_2026(mcp_proc, 100 + poll, "tasks/get", {"taskId": task_id})["result"]
+            tstate = tresp.get("task", tresp)
+            if tstate["status"] in ("completed", "failed", "cancelled"):
+                assert tstate["status"] == "completed", tstate
+                break
+            time.sleep(0.05)
+
+        skills = call_2026(mcp_proc, 11, "skills/list")["result"]["skills"]
+        assert any(s["uri"] == "skill://xpv/SKILL.md" for s in skills), skills
+        skill_one = call_2026(mcp_proc, 12, "skills/get", {"uri": "skill://xpv/SKILL.md"})["result"]["skill"]
+        assert skill_one["frontmatter"]["name"] == "xpv"
+
+        res_list = call_2026(mcp_proc, 13, "resources/list")["result"]["resources"]
+        assert any(r["uri"] == "xpv://books" for r in res_list)
+        starter_doc = call_2026(mcp_proc, 14, "resources/read", {"uri": "xpv://starters/py/plotly"})["result"]["contents"][0]["text"]
+        assert "plotly.express" in starter_doc
+
+        prompts = call_2026(mcp_proc, 15, "prompts/list")["result"]["prompts"]
+        assert len(prompts) >= 4
+        pget = call_2026(mcp_proc, 16, "prompts/get", {"name": "scaffold_chart", "arguments": {"lang": "py", "lib": "plotly"}})["result"]
+        assert "plotly" in pget["messages"][0]["content"]["text"]
+
+        comp = call_2026(mcp_proc, 17, "completion/complete", {"ref": {"type": "ref/prompt", "name": "scaffold_chart"}, "argument": {"name": "lib", "value": "re"}, "context": {"arguments": {"lang": "ts"}}})["result"]
+        assert "recharts" in comp["completion"]["values"], comp
+    finally:
+        mcp_proc.stdin.close()
+        mcp_proc.wait(timeout=5)
+
+    # Legacy 2025-11-25 initialize compatibility check
+    legacy_reqs = "\n".join([
+        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "legacy", "version": "1.0"}}}),
+        json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
     ]) + "\n"
-    mcp_out = subprocess.check_output([bin_path, "mcp"], input=reqs, text=True).splitlines()
-    msgs = [json.loads(line) for line in mcp_out if line.strip()]
-    assert len(msgs) == 5, msgs
-    assert any(tool["name"] == "look_inspect" for tool in msgs[1]["result"]["tools"])
-    assert "result" in msgs[2] and "result" in msgs[3]
-    assert msgs[4]["error"]["code"] == -32700
+    legacy_lines = [json.loads(l) for l in subprocess.check_output([bin_path, "mcp", "--root", str(t)], input=legacy_reqs, text=True).splitlines() if l.strip()]
+    assert legacy_lines[0]["result"]["protocolVersion"] == "2025-11-25", legacy_lines
+    assert len(legacy_lines[1]["result"]["tools"]) == 5
+
+    # Opt-in Streamable HTTP + Bearer auth check
+    import os, socket, urllib.error, urllib.request
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    http_env = dict(os.environ, XPV_MCP_AUTH_TOKEN="smoke-secret")
+    http_proc = subprocess.Popen([bin_path, "mcp", "--root", str(t), "--transport", "http", "--host", "127.0.0.1", "--port", str(port)], env=http_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        url = f"http://127.0.0.1:{port}/mcp"
+        payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}}).encode()
+        ready = False
+        for _ in range(40):
+            try:
+                urllib.request.urlopen(urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}))
+                break
+            except urllib.error.HTTPError as e:
+                assert e.code == 401
+                ready = True
+                break
+            except Exception:
+                time.sleep(0.05)
+        assert ready, "HTTP server did not reject unauthenticated request with 401"
+        req = urllib.request.Request(url, data=payload, headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "Authorization": "Bearer smoke-secret",
+            "MCP-Protocol-Version": "2026-07-28",
+            "Mcp-Method": "server/discover",
+        })
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.status == 200
+            body = resp.read().decode()
+            assert "2026-07-28" in body, body
+    finally:
+        http_proc.terminate()
+        http_proc.wait(timeout=5)
 PY
 XPV_BIN="$BIN" node npm/bin/xpv.mjs --version >/dev/null
 '''

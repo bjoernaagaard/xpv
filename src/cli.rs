@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::catalog::{BookCatalog, Rule, Tier};
 use crate::init::{bundled_starters, find_starter, write_starter_file};
 use crate::look::inspect_visual_target;
-use crate::mcp::run_mcp_server;
+use crate::mcp::{McpOptions, McpTransport, run_mcp_server};
 use crate::report::{LookReport, LookRequest, OutputFormat, RenderTheme};
 use crate::sidecar::{build_sidecar_json, write_sidecar_file};
 
@@ -91,8 +91,24 @@ enum Command {
     Commands(CommandsArgs),
     /// Export a `schema_version` 2 sidecar index JSON for `xpd find --index`.
     Sidecar(SidecarArgs),
-    /// Run the stdio JSON-RPC 2.0 MCP server (`look_inspect`, `look_compare`, `book_rule`).
-    Mcp,
+    /// Run the MCP 2026-07-28 server over stdio or opt-in Streamable HTTP.
+    Mcp(McpArgs),
+}
+
+#[derive(Debug, clap::Args)]
+struct McpArgs {
+    /// Project root directory bounding all local file reads and writes.
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// Wire transport (`stdio` or `http` Streamable HTTP).
+    #[arg(long, value_enum, default_value_t = McpTransport::Stdio)]
+    transport: McpTransport,
+    /// Bind address for `--transport http` (non-loopback requires `XPV_MCP_AUTH_TOKEN`).
+    #[arg(long, default_value = "127.0.0.1")]
+    host: String,
+    /// Listen port for `--transport http`.
+    #[arg(long, default_value_t = 8000)]
+    port: u16,
 }
 
 #[derive(Debug, clap::Args)]
@@ -223,9 +239,9 @@ const COMMAND_SPECS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "mcp",
-        summary: "Run stdio JSON-RPC 2.0 MCP server exposing look_inspect, look_compare, and book_rule",
-        flags: &[],
-        example: "xpv mcp",
+        summary: "Run MCP 2026-07-28 server (5 tools with inline PNG, resources, SEP-2640 skills, prompts, completions, SEP-2663 tasks, stdio/HTTP)",
+        flags: &["--root", "--transport", "--host", "--port"],
+        example: "xpv mcp --root .",
     },
 ];
 
@@ -238,8 +254,18 @@ pub(crate) fn run() -> Result<()> {
         Command::Init(args) => handle_init(args),
         Command::Commands(args) => handle_commands(args),
         Command::Sidecar(args) => handle_sidecar(args),
-        Command::Mcp => run_mcp_server(),
+        Command::Mcp(args) => handle_mcp(args),
     }
+}
+
+fn handle_mcp(args: &McpArgs) -> Result<()> {
+    let (policy, options) = McpOptions::resolve(
+        args.root.clone(),
+        args.transport,
+        args.host.clone(),
+        args.port,
+    )?;
+    run_mcp_server(policy, options)
 }
 
 fn handle_look(args: &LookArgs) -> Result<()> {

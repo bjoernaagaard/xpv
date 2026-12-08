@@ -9,7 +9,7 @@ Stateless, visual-first 19-book chart, table, and view inspector for Python, Typ
 - `xpv init --lang py|ts --lib <lib>`: Generate clean, zero-wrong-defect starters for `recharts`, `observable-plot`, `echarts`, `tanstack-table`, `ag-grid`, `plotly`, `altair`, and `great-tables`.
 - `xpv commands --format json`: Machine-readable CLI manifest for coding agents.
 - `xpv sidecar --out <path>`: Export a `schema_version: 2` sidecar index JSON auto-discovered by `xpd find` under `$XDG_DATA_HOME/xpd/indexes.d/`.
-- `xpv mcp`: Stdio JSON-RPC 2.0 MCP server exposing `look_inspect`, `look_compare`, and `book_rule`.
+- `xpv mcp [--root DIR] [--transport stdio|http] [--host 127.0.0.1] [--port 8000]`: Official Rust `rmcp` MCP `2026-07-28` server (5 structured tools with inline PNG images: `look_inspect`, `look_compare`, `book_rule`, `starter_init`, `color_check`; `xpv://` resources & templates; SEP-2640 `skill://xpv/SKILL.md`; 4 prompts; completions; SEP-2663 tasks; MRTR roots; opt-in Streamable HTTP with `XPV_MCP_AUTH_TOKEN`).
 
 ## Distribution
 

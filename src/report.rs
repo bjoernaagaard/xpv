@@ -10,6 +10,7 @@ use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{BookCatalog, Tier};
@@ -20,7 +21,7 @@ use crate::ir::{
 };
 
 /// Axis-aligned box in page coordinates (CSS pixels from the document origin).
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct PageRect {
     pub(crate) x: f64,
     pub(crate) y: f64,
@@ -29,7 +30,7 @@ pub(crate) struct PageRect {
 }
 
 /// Text element measured directly from the rendered DOM/SVG tree, in page coordinates.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct MeasuredText {
     pub(crate) selector: String,
     pub(crate) text: String,
@@ -60,7 +61,7 @@ pub(crate) struct MeasuredText {
 }
 
 /// One chart, table, or image found on the page, with the library that drew it.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct MeasuredFigure {
     /// `svg`, `canvas`, `table`, `img`, or `html`.
     pub(crate) kind: FigureKind,
@@ -105,7 +106,7 @@ where
 }
 
 /// One axis of a chart panel as read from its drawing library.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub(crate) struct AxisFacts {
     /// `x` or `y`.
@@ -128,7 +129,7 @@ pub(crate) struct AxisFacts {
 }
 
 /// One drawn bar (or histogram bin) in page coordinates.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub(crate) struct BarFacts {
     pub(crate) x: f64,
@@ -145,7 +146,7 @@ pub(crate) struct BarFacts {
 }
 
 /// Point marks of a chart.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub(crate) struct PointFacts {
     pub(crate) count: usize,
@@ -160,7 +161,7 @@ pub(crate) struct PointFacts {
 }
 
 /// One drawn line series.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub(crate) struct LineFacts {
     pub(crate) color: Option<String>,
@@ -174,7 +175,7 @@ pub(crate) struct LineFacts {
 }
 
 /// One legend entry.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub(crate) struct LegendEntry {
     pub(crate) text: String,
@@ -182,7 +183,7 @@ pub(crate) struct LegendEntry {
 }
 
 /// A categorical legend and its box.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub(crate) struct LegendFacts {
     pub(crate) entries: Vec<LegendEntry>,
@@ -193,7 +194,7 @@ pub(crate) struct LegendFacts {
 }
 
 /// Text a canvas library draws without DOM nodes, read from its options.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub(crate) struct VirtualText {
     pub(crate) text: String,
@@ -213,7 +214,7 @@ pub(crate) struct VirtualText {
     clippy::struct_excessive_bools,
     reason = "mirrors the probe's JSON; each flag is an independent observation"
 )]
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub(crate) struct ChartFacts {
     pub(crate) title: Option<String>,
@@ -257,7 +258,7 @@ impl ChartFacts {
 }
 
 /// One body column of a table.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub(crate) struct TableColumn {
     pub(crate) header: String,
@@ -270,7 +271,7 @@ pub(crate) struct TableColumn {
 }
 
 /// A row labelled as a total and whether its style differs from data rows.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default)]
 pub(crate) struct TotalRow {
     pub(crate) label: String,
@@ -278,7 +279,7 @@ pub(crate) struct TotalRow {
 }
 
 /// Distinct mark color extracted from rendered SVG geometry.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct MeasuredColor {
     pub(crate) color: String,
     pub(crate) selector: String,
@@ -288,7 +289,7 @@ pub(crate) struct MeasuredColor {
 }
 
 /// Rendered HTML table metrics computed from live CSS styles.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct MeasuredTable {
     pub(crate) selector: String,
     #[serde(default)]
@@ -335,7 +336,7 @@ pub(crate) struct MeasuredTable {
 }
 
 /// Aggregate DOM, SVG, and table measurements returned by `probe.js`.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct DomMetrics {
     pub(crate) viewport_width: u32,
     pub(crate) viewport_height: u32,
@@ -362,7 +363,7 @@ pub(crate) enum OutputFormat {
 }
 
 /// Color theme emulated during headless Chrome rendering.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum RenderTheme {
     #[default]
@@ -406,7 +407,7 @@ pub(crate) struct LookRequest {
 }
 
 /// One ranked visual or data-integrity defect emitted by `xpv look`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub(crate) struct VisualDefect {
     pub(crate) rule_id: FindingId,
     pub(crate) tier: Tier,
@@ -458,7 +459,7 @@ impl VisualDefect {
 }
 
 /// Defect totals grouped by Wilke severity tier (`wrong`, `bad`, `ugly`).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub(crate) struct LookSummary {
     pub(crate) wrong: usize,
     pub(crate) bad: usize,
@@ -467,7 +468,7 @@ pub(crate) struct LookSummary {
 }
 
 /// One 19-book judgment checklist question included when `--checklist` is enabled.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub(crate) struct ChecklistItem {
     pub(crate) id: String,
     pub(crate) tier: Tier,
@@ -478,7 +479,7 @@ pub(crate) struct ChecklistItem {
 }
 
 /// Top-level JSON report emitted by `xpv look` and MCP `look_inspect`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub(crate) struct LookReport {
     pub(crate) schema_version: u32,
     pub(crate) target: String,

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use anyhow::{Result, anyhow};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ir::FindingId;
@@ -14,7 +15,18 @@ static CATALOG: OnceLock<Result<BookCatalog, String>> = OnceLock::new();
 
 /// Wilke's three-tier defect severity (Fundamentals of Data Visualization, Ch. 1).
 #[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize,
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Deserialize,
+    Serialize,
+    JsonSchema,
 )]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Tier {
@@ -35,11 +47,12 @@ impl Tier {
 }
 
 /// Reference book metadata from `catalog/present.yml`.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct BookMeta {
     pub(crate) short: String,
     pub(crate) title: String,
     #[serde(default, skip_serializing)]
+    #[schemars(skip)]
     #[expect(
         dead_code,
         reason = "deserialized from embedded catalog/present.yml book entries"
@@ -50,7 +63,7 @@ pub(crate) struct BookMeta {
 }
 
 /// Citation pointing to a specific book, page, chapter, and verbatim quote.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct SourceRef {
     pub(crate) book: String,
     pub(crate) page: u32,
@@ -59,21 +72,21 @@ pub(crate) struct SourceRef {
 }
 
 /// Thematic defect grouping.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct GroupMeta {
     pub(crate) id: String,
     pub(crate) heading: String,
 }
 
 /// Runtime measurement fact category.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct FactMeta {
     pub(crate) id: String,
     pub(crate) text: String,
 }
 
 /// One 19-book presentation principle/rule.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct Rule {
     pub(crate) id: String,
     #[serde(default)]
@@ -103,7 +116,7 @@ pub(crate) struct Rule {
 }
 
 /// One mechanical finding kind mapped to primary/secondary rules.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct FindingMeta {
     pub(crate) id: String,
     #[serde(default)]
@@ -117,7 +130,7 @@ pub(crate) struct FindingMeta {
 }
 
 /// Documented book disagreement and chosen default.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct Conflict {
     pub(crate) question: String,
     #[serde(default)]
@@ -126,7 +139,7 @@ pub(crate) struct Conflict {
 }
 
 /// Full deserialized 19-book presentation catalog.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct BookCatalog {
     pub(crate) books: BTreeMap<String, BookMeta>,
     #[serde(default)]

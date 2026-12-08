@@ -72,7 +72,7 @@ fn render_finding_id_enum(ids: &[String]) -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         buf,
-        "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]"
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]"
     )?;
     writeln!(buf, "#[serde(rename_all = \"kebab-case\")]")?;
     writeln!(buf, "pub(crate) enum FindingId {{")?;

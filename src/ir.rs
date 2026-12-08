@@ -6,12 +6,15 @@
 
 use std::fmt;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 include!(concat!(env!("OUT_DIR"), "/finding_ids.rs"));
 
 /// Provenance layer that emitted a [`crate::report::VisualDefect`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum RuleSource {
     Dom,
@@ -39,7 +42,7 @@ impl fmt::Display for RuleSource {
 }
 
 /// Top-level rendering container kind of a measured figure.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum FigureKind {
     Svg,
@@ -53,7 +56,7 @@ pub(crate) enum FigureKind {
 }
 
 /// Coordinate dimension of a Cartesian axis.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum AxisDim {
     X,
@@ -80,7 +83,7 @@ impl fmt::Display for AxisDim {
 }
 
 /// Placement side of an axis relative to its panel.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum AxisSide {
     Left,
@@ -93,7 +96,7 @@ pub(crate) enum AxisSide {
 }
 
 /// Mathematical scale type of an axis.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ScaleKind {
     Linear,
@@ -106,7 +109,7 @@ pub(crate) enum ScaleKind {
 }
 
 /// Size-channel encoding mode for bubble/point marks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum SizeMode {
     Diameter,
@@ -179,8 +182,20 @@ impl<'de> Deserialize<'de> for MarkKind {
     }
 }
 
+impl JsonSchema for MarkKind {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("MarkKind")
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        String::json_schema(generator)
+    }
+}
+
 /// CSS pixels (linear dimension: font size, stroke width, padding, overflow).
-#[derive(Debug, Clone, Copy, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(transparent)]
 pub(crate) struct Px(pub(crate) f64);
 
@@ -191,7 +206,9 @@ impl Px {
 }
 
 /// Angular measurement in degrees (text rotation, segment slope).
-#[derive(Debug, Clone, Copy, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(transparent)]
 pub(crate) struct Deg(pub(crate) f64);
 
@@ -202,7 +219,9 @@ impl Deg {
 }
 
 /// Dimensionless ratio (overlap share, opacity, domain tolerance, viewport fill).
-#[derive(Debug, Clone, Copy, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(transparent)]
 pub(crate) struct Ratio(pub(crate) f64);
 
@@ -213,7 +232,9 @@ impl Ratio {
 }
 
 /// WCAG relative-luminance contrast ratio (1.0 to 21.0).
-#[derive(Debug, Clone, Copy, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(transparent)]
 pub(crate) struct Contrast(pub(crate) f64);
 
@@ -224,7 +245,9 @@ impl Contrast {
 }
 
 /// Rendered area in square CSS pixels.
-#[derive(Debug, Clone, Copy, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(transparent)]
 pub(crate) struct AreaPx(pub(crate) f64);
 

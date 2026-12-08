@@ -20,6 +20,11 @@ Render what the reader sees, inspect the captured PNG and metrics, and fix defec
 | Static AST checks without Chrome | `xpv look <target> --static-only --format json` |
 | Look up a 19-book rule | `xpv book <id> --format json` |
 | Generate a clean library starter | `xpv init --lang py\|ts --lib <lib>` |
+| Start MCP 2026-07-28 server | `xpv mcp --root .` (or `--transport http`) |
+
+## MCP Surfaces
+
+`xpv mcp` exposes 5 structured tools (`look_inspect` with inline PNG image blocks & SEP-2663 `background: true` tasks, `look_compare`, `book_rule`, `starter_init`, `color_check`), `xpv://` resources (`books`, `rules/{id}`, `conflicts`, `starters/{lang}/{lib}`), SEP-2640 `skill://xpv/SKILL.md`, 4 guided prompts, and completions.
 
 ## Workflow
 

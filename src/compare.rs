@@ -5,10 +5,11 @@ use std::io::BufReader;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
+use schemars::JsonSchema;
 use serde::Serialize;
 
 /// Pixel diff summary between two PNG screenshots.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub(crate) struct CompareReport {
     pub(crate) before_path: String,
     pub(crate) after_path: String,
