@@ -43,10 +43,23 @@ pub(crate) fn heavy_grid(ctx: &ChartContext<'_>) -> Outcome {
     if !x_grid && !y_grid {
         return Outcome::NotApplicable;
     }
+    let plot_bg = ctx
+        .facts
+        .background
+        .as_deref()
+        .and_then(parse_css_color)
+        .or_else(|| {
+            ctx.dom
+                .texts
+                .iter()
+                .find(|t| t.figure == Some(ctx.index))
+                .and_then(|t| parse_css_color(&t.background))
+        })
+        .or_else(|| parse_css_color("#ffffff"));
     let dark_grid = ctx.facts.axes.iter().filter(|a| a.grid).find_map(|a| {
         let c = parse_css_color(a.grid_color.as_deref()?)?;
-        let white = parse_css_color("#ffffff")?;
-        (Contrast(contrast_ratio(c, white)) > Contrast(2.5))
+        let bg = plot_bg?;
+        (Contrast(contrast_ratio(c, bg)) > Contrast(2.5))
             .then(|| a.grid_color.clone().unwrap_or_default())
     });
     if (x_grid && y_grid) || dark_grid.is_some() {

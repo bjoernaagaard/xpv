@@ -60,15 +60,42 @@
     return !c || c === "transparent" || c === "rgba(0, 0, 0, 0)" || /rgba\([^)]*,\s*0\)$/.test(c);
   }
 
+  function parseRgba(c) {
+    if (!c || c === "transparent") return null;
+    const m = c.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/);
+    if (!m) return null;
+    return [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]), m[4] === undefined ? 1 : parseFloat(m[4])];
+  }
+
   function effectiveBg(el) {
+    const layers = [];
+    let base = null;
     let cur = el;
     while (cur && cur.nodeType === 1) {
       const bg = getComputedStyle(cur).backgroundColor;
-      if (!isTransparent(bg)) return bg;
+      if (!isTransparent(bg)) {
+        const rgba = parseRgba(bg);
+        if (!rgba) return bg;
+        if (rgba[3] >= 0.999) {
+          base = rgba;
+          break;
+        }
+        layers.push(rgba);
+      }
       cur = cur.parentElement;
     }
-    const rootBg = getComputedStyle(document.documentElement).backgroundColor;
-    return isTransparent(rootBg) ? "rgb(255, 255, 255)" : rootBg;
+    if (!base) {
+      const rootBg = getComputedStyle(document.documentElement).backgroundColor;
+      base = (!isTransparent(rootBg) && parseRgba(rootBg)) || [255, 255, 255, 1];
+    }
+    let [r, g, b] = base;
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const [lr, lg, lb, a] = layers[i];
+      r = lr * a + r * (1 - a);
+      g = lg * a + g * (1 - a);
+      b = lb * a + b * (1 - a);
+    }
+    return `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`;
   }
 
   function parseRotationDeg(el) {

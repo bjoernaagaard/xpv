@@ -13,7 +13,7 @@ use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind};
 #[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static NUM_LIST_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:range_y|range_x|range|domain|ylim|set_ylim)\s*[=(]\s*[\[(]\s*(-?\d+(?:\.\d+)?)\s*,",
+        r"(?i)\b(?:range_y|range_x|range|domain|ylim|set_ylim)\s*[=(]\s*[\[(]\s*(-?\d+(?:\.\d+)?)\s*,",
     )
     .expect("valid regex")
 });
@@ -178,7 +178,11 @@ fn is_dual_axis_call(call: &str) -> bool {
         || call.contains(".twinx(")
         || call.contains(".twiny(")
         || call.contains("yaxis2=")
-        || (call.contains("resolve_scale(") && call.contains("independent"))
+        || (call.contains("resolve_scale(")
+            && (call.contains("y=\"independent\"")
+                || call.contains("y='independent'")
+                || call.contains("y = \"independent\"")
+                || call.contains("y = 'independent'")))
 }
 
 fn is_log_scale_call(call: &str) -> bool {
