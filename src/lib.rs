@@ -11,6 +11,7 @@ mod compare;
 mod figure;
 mod harness;
 mod init;
+mod ir;
 mod look;
 mod mcp;
 mod report;

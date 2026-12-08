@@ -11,6 +11,9 @@ use std::sync::LazyLock;
 
 use crate::catalog::{BookCatalog, Tier};
 use crate::color::{contrast_ratio, oklab_distance, oklch, parse_css_color};
+use crate::ir::{
+    AxisDim, AxisSide, Deg, FigureKind, FindingId, MarkKind, Px, RuleSource, ScaleKind, SizeMode,
+};
 use crate::report::{
     AxisFacts, ChartFacts, DefectRule, DomMetrics, MeasuredFigure, MeasuredTable, PageRect,
     TableColumn, VisualDefect,
@@ -75,15 +78,15 @@ struct FigureFindings<'a> {
     figure: usize,
     location: String,
     defects: Vec<VisualDefect>,
-    applied: BTreeSet<String>,
+    applied: BTreeSet<FindingId>,
 }
 
 impl FigureFindings<'_> {
-    fn apply(&mut self, rule_id: &str) {
-        self.applied.insert(rule_id.to_string());
+    fn apply(&mut self, rule_id: FindingId) {
+        self.applied.insert(rule_id);
     }
 
-    fn push(&mut self, rule_id: &str, tier: Tier, fix: &str, measured: String) {
+    fn push(&mut self, rule_id: FindingId, tier: Tier, fix: &str, measured: String) {
         self.apply(rule_id);
         self.defects.push(
             VisualDefect::from_catalog(
@@ -91,7 +94,7 @@ impl FigureFindings<'_> {
                 DefectRule {
                     rule_id,
                     tier,
-                    source: "figure",
+                    source: RuleSource::Figure,
                     fix,
                 },
                 self.location.clone(),
@@ -105,7 +108,7 @@ impl FigureFindings<'_> {
 /// Output of evaluating all figures on a page: defects plus per-figure applied rule IDs.
 pub(crate) struct FigureAnalysis {
     pub(crate) defects: Vec<VisualDefect>,
-    pub(crate) applied_by_figure: Vec<BTreeSet<String>>,
+    pub(crate) applied_by_figure: Vec<BTreeSet<FindingId>>,
 }
 
 /// Evaluates every chart and table figure on the page against the catalog findings.
@@ -120,14 +123,14 @@ pub(crate) fn analyze_figures(metrics: &DomMetrics, catalog: &BookCatalog) -> Fi
             defects: Vec::new(),
             applied: BTreeSet::new(),
         };
-        if figure.kind == "table" {
+        if figure.kind == FigureKind::Table {
             for table in metrics.tables.iter().filter(|t| t.figure == Some(index)) {
                 check_table(table, &mut out);
             }
         } else if let Some(facts) = &figure.facts {
             let texts = figure_texts(metrics, figure, facts, index);
             check_chart(figure, facts, &texts, &mut out);
-            if facts.continuous_colors.is_empty() && mark(facts, "cell") > 0 {
+            if facts.continuous_colors.is_empty() && mark(facts, &MarkKind::Cell) > 0 {
                 let sampled: Vec<String> = metrics
                     .palette_colors
                     .iter()
@@ -183,43 +186,48 @@ fn check_chart(
     check_layout(facts, out);
 }
 
-fn mark(facts: &ChartFacts, kind: &str) -> usize {
-    facts.marks.get(kind).copied().unwrap_or(0)
+fn mark(facts: &ChartFacts, kind: &MarkKind) -> usize {
+    facts.mark_count(kind)
 }
 
 /// Value axis of a bar chart: the non-band axis of the panel holding the bars.
 fn value_axis(facts: &ChartFacts) -> Option<&AxisFacts> {
-    let has_band = |dim: &str| facts.axes.iter().any(|a| a.dim == dim && a.scale == "band");
-    let dim = if has_band("y") && !has_band("x") {
-        "x"
+    let has_band = |dim: AxisDim| {
+        facts
+            .axes
+            .iter()
+            .any(|a| a.dim == dim && a.scale == ScaleKind::Band)
+    };
+    let dim = if has_band(AxisDim::Y) && !has_band(AxisDim::X) {
+        AxisDim::X
     } else {
-        "y"
+        AxisDim::Y
     };
     facts
         .axes
         .iter()
-        .find(|a| a.dim == dim && a.scale != "band" && a.side != "right")
+        .find(|a| a.dim == dim && a.scale != ScaleKind::Band && a.side != AxisSide::Right)
 }
 
 fn check_bar_axis(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
-    let bars = mark(facts, "bar") + mark(facts, "area");
+    let bars = mark(facts, &MarkKind::Bar) + mark(facts, &MarkKind::Area);
     if bars > 0
         && let Some(axis) = value_axis(facts)
     {
-        out.apply("log-scale-bars");
-        if axis.scale == "log" {
+        out.apply(FindingId::LogScaleBars);
+        if axis.scale == ScaleKind::Log {
             out.push(
-                "log-scale-bars",
+                FindingId::LogScaleBars,
                 Tier::Bad,
                 "Draw bars on a linear axis from zero, or switch to dots on the log scale.",
                 format!("{bars} bars on a log {} axis", axis.dim),
             );
         } else if let Some([lo, hi]) = axis.domain {
-            out.apply("non-zero-baseline");
+            out.apply(FindingId::NonZeroBaseline);
             let span = (hi - lo).abs().max(f64::EPSILON);
             if lo.min(hi) > span * 0.01 || lo.max(hi) < -span * 0.01 {
                 out.push(
-                    "non-zero-baseline",
+                    FindingId::NonZeroBaseline,
                     Tier::Wrong,
                     "Start the bar axis at zero, or show the values as dots.",
                     format!("{bars} bars on a {} axis from {lo} to {hi}", axis.dim),
@@ -234,21 +242,21 @@ fn check_integrity(facts: &ChartFacts, texts: &[String], out: &mut FigureFinding
     let lefts: Vec<&AxisFacts> = facts
         .axes
         .iter()
-        .filter(|a| a.dim == "y" && a.side == "left")
+        .filter(|a| a.dim == AxisDim::Y && a.side == AxisSide::Left)
         .collect();
     if !lefts.is_empty() {
-        out.apply("dual-axis");
+        out.apply(FindingId::DualAxis);
     }
     if let Some(right) = facts
         .axes
         .iter()
-        .find(|a| a.dim == "y" && a.side == "right")
+        .find(|a| a.dim == AxisDim::Y && a.side == AxisSide::Right)
         && lefts
             .iter()
             .any(|l| same_panel(facts, l.panel, right.panel))
     {
         out.push(
-            "dual-axis",
+            FindingId::DualAxis,
             Tier::Wrong,
             "Split the two measures into aligned panels with their own axes.",
             format!(
@@ -259,23 +267,23 @@ fn check_integrity(facts: &ChartFacts, texts: &[String], out: &mut FigureFinding
         );
     }
     if !facts.marks.is_empty() || facts.three_d {
-        out.apply("extra-dimensions");
+        out.apply(FindingId::ExtraDimensions);
     }
     if facts.three_d {
         out.push(
-            "extra-dimensions",
+            FindingId::ExtraDimensions,
             Tier::Bad,
             "Draw the data in two dimensions; drop perspective and depth.",
             "chart uses a 3D scene".to_string(),
         );
     }
-    let diameter_scaled = facts.points.size_mode.as_deref() == Some("diameter")
+    let diameter_scaled = facts.points.size_mode == Some(SizeMode::Diameter)
         || facts.points.size_exponent.is_some_and(|e| e > 0.75);
     if facts.points.sizes_vary {
-        out.apply("distorted-size");
+        out.apply(FindingId::DistortedSize);
         if diameter_scaled {
             out.push(
-                "distorted-size",
+                FindingId::DistortedSize,
                 Tier::Wrong,
                 "Scale marker area, not diameter, with the value (sizemode area or sqrt scale).",
                 "marker diameter grows with the value".to_string(),
@@ -283,12 +291,12 @@ fn check_integrity(facts: &ChartFacts, texts: &[String], out: &mut FigureFinding
         }
     }
     if let Some(proj) = &facts.projection
-        && mark(facts, "geo") > 0
+        && mark(facts, &MarkKind::Geo) > 0
     {
-        out.apply("non-equal-area-choropleth");
+        out.apply(FindingId::NonEqualAreaChoropleth);
         if PROJECTION_RE.is_match(proj) {
             out.push(
-                "non-equal-area-choropleth",
+                FindingId::NonEqualAreaChoropleth,
                 Tier::Wrong,
                 "Use an equal-area projection (Equal Earth, Albers) for shaded regions.",
                 format!("choropleth on a {proj} projection"),
@@ -366,17 +374,17 @@ fn check_money_and_context(facts: &ChartFacts, texts: &[String], out: &mut Figur
         .filter(|t| CURRENCY_RE.is_match(t))
         .collect();
     if let Some((_, years)) = span {
-        out.apply("missing-context");
+        out.apply(FindingId::MissingContext);
         if years >= 5.0 && !money_titles.is_empty() {
-            out.apply("undeflated-money");
+            out.apply(FindingId::UndeflatedMoney);
             if !any_text(texts, &DEFLATED_RE) {
-                out.push("undeflated-money", Tier::Wrong, "Deflate money to constant prices and say so in the axis title (for example \"2025 euros\").", format!("money ({}) over {years:.0} years in nominal units", money_titles[0]));
+                out.push(FindingId::UndeflatedMoney, Tier::Wrong, "Deflate money to constant prices and say so in the axis title (for example \"2025 euros\").", format!("money ({}) over {years:.0} years in nominal units", money_titles[0]));
             }
         }
         let data_marks = facts.bars.len() + facts.points.count;
         if years <= 3.0 && (1..=3).contains(&data_marks) {
             out.push(
-                "missing-context",
+                FindingId::MissingContext,
                 Tier::Wrong,
                 "Show the years before and after, so the change has a baseline.",
                 format!("{data_marks} values over {years:.0} years"),
@@ -387,14 +395,14 @@ fn check_money_and_context(facts: &ChartFacts, texts: &[String], out: &mut Figur
 
 fn check_uncertainty(facts: &ChartFacts, texts: &[String], out: &mut FigureFindings<'_>) {
     if facts.error_bars > 0 {
-        out.apply("unlabeled-error-bars");
-        out.apply("dynamite-plot");
+        out.apply(FindingId::UnlabeledErrorBars);
+        out.apply(FindingId::DynamitePlot);
         if !any_text(texts, &INTERVAL_RE) {
-            out.push("unlabeled-error-bars", Tier::Bad, "State what the bars show (95% confidence interval, standard error, standard deviation).", format!("{} error bars without a stated meaning", facts.error_bars));
+            out.push(FindingId::UnlabeledErrorBars, Tier::Bad, "State what the bars show (95% confidence interval, standard error, standard deviation).", format!("{} error bars without a stated meaning", facts.error_bars));
         }
         if !facts.bars.is_empty() {
             out.push(
-                "dynamite-plot",
+                FindingId::DynamitePlot,
                 Tier::Bad,
                 "Show the estimate as a dot with its interval, or show the observations.",
                 format!(
@@ -406,12 +414,12 @@ fn check_uncertainty(facts: &ChartFacts, texts: &[String], out: &mut FigureFindi
         }
     }
     if let Some(min) = facts.group_sizes.iter().min()
-        && mark(facts, "violin") > 0
+        && mark(facts, &MarkKind::Violin) > 0
     {
-        out.apply("sparse-violin");
+        out.apply(FindingId::SparseViolin);
         if *min < 15 {
             out.push(
-                "sparse-violin",
+                FindingId::SparseViolin,
                 Tier::Bad,
                 "Show the points (strip or beeswarm) when a group has fewer than 15 observations.",
                 format!("violin over {min} observations"),
@@ -419,10 +427,10 @@ fn check_uncertainty(facts: &ChartFacts, texts: &[String], out: &mut FigureFindi
         }
     }
     if facts.points.count >= 1000 {
-        out.apply("overplotted-scatter");
+        out.apply(FindingId::OverplottedScatter);
         if facts.points.min_opacity > 0.75 {
             out.push(
-                "overplotted-scatter",
+                FindingId::OverplottedScatter,
                 Tier::Bad,
                 "Use transparency, smaller points, binning, or a 2D density for dense scatter plots.",
                 format!("{} opaque points", facts.points.count),
@@ -435,7 +443,7 @@ fn check_uncertainty(facts: &ChartFacts, texts: &[String], out: &mut FigureFindi
 
 /// A density over a quantity that cannot be negative, drawn below zero.
 fn check_density_bounds(facts: &ChartFacts, texts: &[String], out: &mut FigureFindings<'_>) {
-    let density = mark(facts, "area") + facts.lines.len() > 0
+    let density = mark(facts, &MarkKind::Area) + facts.lines.len() > 0
         && texts
             .iter()
             .chain(facts.axes.iter().filter_map(|a| a.title.as_ref()))
@@ -446,15 +454,15 @@ fn check_density_bounds(facts: &ChartFacts, texts: &[String], out: &mut FigureFi
     if let Some(axis) = facts
         .axes
         .iter()
-        .find(|a| a.dim == "x" && a.domain.is_some() && a.title.is_some())
+        .find(|a| a.dim == AxisDim::X && a.domain.is_some() && a.title.is_some())
         && let (Some([lo, _]), Some(title)) = (axis.domain, axis.title.as_deref())
         && NONNEGATIVE_RE.is_match(title)
         && !CURRENCY_RE.is_match(title)
     {
-        out.apply("kde-boundary-leak");
+        out.apply(FindingId::KdeBoundaryLeak);
         if lo < 0.0 {
             out.push(
-                "kde-boundary-leak",
+                FindingId::KdeBoundaryLeak,
                 Tier::Wrong,
                 "Bound the density at the physical limit (reflect or truncate at zero).",
                 format!("density of \"{title}\" drawn down to {lo}"),
@@ -469,7 +477,7 @@ fn check_histograms(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
     let fills: BTreeSet<&str> = drawn.iter().filter_map(|b| b.fill.as_deref()).collect();
     if facts.overlaid_bar_groups >= 2 {
         out.push(
-            "stacked-or-overlapping-histogram",
+            FindingId::StackedOrOverlappingHistogram,
             Tier::Bad,
             "Compare distributions with density lines, small multiples, or mirrored histograms.",
             format!(
@@ -498,7 +506,7 @@ fn check_histograms(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
             .count();
     }
     if contiguous * 3 >= drawn.len() {
-        out.apply("stacked-or-overlapping-histogram");
+        out.apply(FindingId::StackedOrOverlappingHistogram);
     }
     if fills.len() < 2 {
         return;
@@ -511,7 +519,7 @@ fn check_histograms(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
     });
     if shared && contiguous * 3 >= drawn.len() {
         out.push(
-            "stacked-or-overlapping-histogram",
+            FindingId::StackedOrOverlappingHistogram,
             Tier::Bad,
             "Compare distributions with density lines, small multiples, or mirrored histograms.",
             format!("{} histogram groups share bins", fills.len()),
@@ -520,12 +528,12 @@ fn check_histograms(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
 }
 
 fn check_ink(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
-    out.apply("default-template");
+    out.apply(FindingId::DefaultTemplate);
     if let Some(bg) = facts.background.as_deref().and_then(parse_css_color) {
         let (l, c, _) = oklch(bg);
         if l < 0.97 && l > 0.3 && c < 0.1 {
             out.push(
-                "default-template",
+                FindingId::DefaultTemplate,
                 Tier::Ugly,
                 "Use a white plot background and drop the software's default styling.",
                 format!(
@@ -536,62 +544,63 @@ fn check_ink(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
         }
     }
     if !facts.panels.is_empty() || facts.frame {
-        out.apply("boxed-frame");
+        out.apply(FindingId::BoxedFrame);
     }
     if facts.frame {
         out.push(
-            "boxed-frame",
+            FindingId::BoxedFrame,
             Tier::Ugly,
             "Remove the box around the plot; keep only the axis lines that carry scales.",
             "plot drawn inside a full frame".to_string(),
         );
     }
     check_grid(facts, out);
-    if !facts.bars.is_empty() || mark(facts, "area") > 0 || facts.pattern {
-        out.apply("pattern-fill");
+    if !facts.bars.is_empty() || mark(facts, &MarkKind::Area) > 0 || facts.pattern {
+        out.apply(FindingId::PatternFill);
     }
     if facts.pattern {
         out.push(
-            "pattern-fill",
+            FindingId::PatternFill,
             Tier::Ugly,
             "Use flat fills told apart by colour or direct labels, not hatching.",
             "hatched or patterned fills".to_string(),
         );
     }
     if !facts.marks.is_empty() || facts.gauge {
-        out.apply("decorative-gauge");
+        out.apply(FindingId::DecorativeGauge);
     }
     if facts.gauge {
         out.push(
-            "decorative-gauge",
+            FindingId::DecorativeGauge,
             Tier::Ugly,
             "Show the number with a reference value or a bullet bar instead of a gauge.",
             "gauge indicator".to_string(),
         );
     }
-    if mark(facts, "box") > 0 || (mark(facts, "rule") > 0 && mark(facts, "point") > 0) {
-        out.apply("heavy-box-plot");
+    let boxes = mark(facts, &MarkKind::Box);
+    if boxes > 0 || (mark(facts, &MarkKind::Rule) > 0 && mark(facts, &MarkKind::Point) > 0) {
+        out.apply(FindingId::HeavyBoxPlot);
     }
-    if mark(facts, "box") > 0 {
+    if boxes > 0 {
         out.push(
-            "heavy-box-plot",
+            FindingId::HeavyBoxPlot,
             Tier::Ugly,
             "Draw a quartile plot: whisker lines with a gap or dot for the middle half.",
-            format!("{} filled boxes", mark(facts, "box")),
+            format!("{boxes} filled boxes"),
         );
     }
     if facts.lines.iter().any(|l| l.points >= 3) {
-        out.apply("thick-line");
+        out.apply(FindingId::ThickLine);
     }
     let widest = facts
         .lines
         .iter()
         .filter(|l| l.points >= 3)
-        .map(|l| l.width)
+        .map(|l| l.width.value())
         .fold(0.0, f64::max);
     if widest > 4.0 {
         out.push(
-            "thick-line",
+            FindingId::ThickLine,
             Tier::Ugly,
             "Thin the data lines to 1.5-2.5px.",
             format!("{widest:.1}px data line"),
@@ -617,10 +626,10 @@ fn check_compound_colors(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
     if panels.len() < 2 {
         return;
     }
-    out.apply("inconsistent-compound-colors");
+    out.apply(FindingId::InconsistentCompoundColors);
     if let Some((label, fills)) = colours.iter().find(|(_, f)| f.len() > 1) {
         out.push(
-            "inconsistent-compound-colors",
+            FindingId::InconsistentCompoundColors,
             Tier::Bad,
             "Keep each category's colour identical across all panels.",
             format!("\"{label}\" drawn in {} colours across panels", fills.len()),
@@ -629,10 +638,10 @@ fn check_compound_colors(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
 }
 
 fn check_grid(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
-    let x_grid = facts.axes.iter().any(|a| a.dim == "x" && a.grid);
-    let y_grid = facts.axes.iter().any(|a| a.dim == "y" && a.grid);
+    let x_grid = facts.axes.iter().any(|a| a.dim == AxisDim::X && a.grid);
+    let y_grid = facts.axes.iter().any(|a| a.dim == AxisDim::Y && a.grid);
     if x_grid || y_grid {
-        out.apply("heavy-grid");
+        out.apply(FindingId::HeavyGrid);
     }
     let dark_grid = facts.axes.iter().filter(|a| a.grid).find_map(|a| {
         let c = parse_css_color(a.grid_color.as_deref()?)?;
@@ -645,7 +654,7 @@ fn check_grid(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
             |c| format!("dark grid lines ({c})"),
         );
         out.push(
-            "heavy-grid",
+            FindingId::HeavyGrid,
             Tier::Ugly,
             "Keep only faint grid lines in the direction the reader compares.",
             what,
@@ -667,13 +676,13 @@ fn check_redundant_color(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
         return;
     }
     if by_panel.values().any(|fills| fills.len() >= 3) {
-        out.apply("redundant-color");
+        out.apply(FindingId::RedundantColor);
     }
     for fills in by_panel.values() {
         let distinct: BTreeSet<&str> = fills.iter().copied().collect();
         if fills.len() >= 3 && distinct.len() == fills.len() {
             out.push(
-                "redundant-color",
+                FindingId::RedundantColor,
                 Tier::Ugly,
                 "Use one colour for all bars; the axis already names each category.",
                 format!("{} bars in {} colours", fills.len(), distinct.len()),
@@ -684,29 +693,30 @@ fn check_redundant_color(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
 }
 
 fn check_form(facts: &ChartFacts, texts: &[String], out: &mut FigureFindings<'_>) {
-    if mark(facts, "arc") >= 2 || !facts.bars.is_empty() {
-        out.apply("pie-chart");
+    if mark(facts, &MarkKind::Arc) >= 2 || !facts.bars.is_empty() {
+        out.apply(FindingId::PieChart);
     }
-    if mark(facts, "arc") >= 2 {
+    if mark(facts, &MarkKind::Arc) >= 2 {
         out.push(
-            "pie-chart",
+            FindingId::PieChart,
             Tier::Bad,
             "Show the shares as sorted bars or a table.",
-            format!("pie with {} wedges", mark(facts, "arc")),
+            format!("pie with {} wedges", mark(facts, &MarkKind::Arc)),
         );
     }
     let data_marks = facts.bars.len() + facts.points.count;
-    let summaries = mark(facts, "rule") + mark(facts, "box") + mark(facts, "violin");
+    let summaries =
+        mark(facts, &MarkKind::Rule) + mark(facts, &MarkKind::Box) + mark(facts, &MarkKind::Violin);
     if data_marks > 0
         && facts.lines.is_empty()
-        && mark(facts, "cell") == 0
+        && mark(facts, &MarkKind::Cell) == 0
         && facts.error_bars == 0
         && summaries == 0
     {
-        out.apply("small-data-chart");
+        out.apply(FindingId::SmallDataChart);
         if (1..=4).contains(&data_marks) {
             out.push(
-                "small-data-chart",
+                FindingId::SmallDataChart,
                 Tier::Ugly,
                 "Write four or fewer numbers as text or a small table.",
                 format!("{data_marks} values drawn"),
@@ -714,11 +724,11 @@ fn check_form(facts: &ChartFacts, texts: &[String], out: &mut FigureFindings<'_>
         }
     }
     if facts.animated || distinct_panels(facts).len() >= 2 {
-        out.apply("animation-instead-of-multiples");
+        out.apply(FindingId::AnimationInsteadOfMultiples);
     }
     if facts.animated {
         out.push(
-            "animation-instead-of-multiples",
+            FindingId::AnimationInsteadOfMultiples,
             Tier::Bad,
             "Show the frames side by side as small multiples on shared scales.",
             "animated frames or timeline".to_string(),
@@ -732,11 +742,11 @@ fn check_form(facts: &ChartFacts, texts: &[String], out: &mut FigureFindings<'_>
     };
     check_continuous_colors(&facts.continuous_colors, order, out);
     if facts.lines.iter().any(|l| l.points >= 3) {
-        out.apply("smoothed-data");
+        out.apply(FindingId::SmoothedData);
     }
     if facts.lines.iter().any(|l| l.curved && l.points >= 3) {
         out.push(
-            "smoothed-data",
+            FindingId::SmoothedData,
             Tier::Bad,
             "Connect observations with straight segments and show the points.",
             "spline-smoothed line".to_string(),
@@ -749,13 +759,16 @@ fn check_form(facts: &ChartFacts, texts: &[String], out: &mut FigureFindings<'_>
 
 fn check_excess_ticks(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
     if !facts.axes.is_empty() {
-        out.apply("excess-ticks");
+        out.apply(FindingId::ExcessTicks);
     }
     for axis in &facts.axes {
-        let length = facts
-            .panels
-            .get(axis.panel)
-            .map_or(0.0, |p| if axis.dim == "x" { p.width } else { p.height });
+        let length = facts.panels.get(axis.panel).map_or(0.0, |p| {
+            if axis.dim == AxisDim::X {
+                p.width
+            } else {
+                p.height
+            }
+        });
         let per_100 = if length > 0.0 {
             axis_ticks(axis) * 100.0 / length
         } else {
@@ -763,7 +776,7 @@ fn check_excess_ticks(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
         };
         if axis_ticks(axis) > 30.0 || per_100 > 6.0 {
             out.push(
-                "excess-ticks",
+                FindingId::ExcessTicks,
                 Tier::Ugly,
                 "Label fewer ticks (5-10 per axis) at round values.",
                 format!(
@@ -785,7 +798,7 @@ fn check_free_facets(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
     for axis in facts
         .axes
         .iter()
-        .filter(|a| a.dim == "y" && a.side == "left" && a.overlaying.is_none())
+        .filter(|a| a.dim == AxisDim::Y && a.side == AxisSide::Left && a.overlaying.is_none())
     {
         if let Some(d) = axis.domain {
             domains.entry(axis.panel).or_insert(d);
@@ -794,7 +807,7 @@ fn check_free_facets(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
     if facts.panels.len() < 2 || domains.len() < 2 {
         return;
     }
-    out.apply("free-facet-scales");
+    out.apply(FindingId::FreeFacetScales);
     let list: Vec<[f64; 2]> = domains.into_values().collect();
     let first = list[0];
     let span = (first[1] - first[0]).abs().max(f64::EPSILON);
@@ -803,7 +816,7 @@ fn check_free_facets(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
         .any(|d| ((d[0] - first[0]).abs() + (d[1] - first[1]).abs()) / span > 0.1)
     {
         out.push(
-            "free-facet-scales",
+            FindingId::FreeFacetScales,
             Tier::Bad,
             "Share the value scale across panels so equal heights mean equal values.",
             format!("{} panels with different y ranges", list.len()),
@@ -828,12 +841,12 @@ fn check_continuous_colors(stops: &[String], order: StopOrder, out: &mut FigureF
     if colors.len() < 5 {
         return;
     }
-    out.apply("rainbow-colorscale");
+    out.apply(FindingId::RainbowColorscale);
     if is_ordered_lightness_scale(&colors, order) {
         return;
     }
     out.push(
-        "rainbow-colorscale",
+        FindingId::RainbowColorscale,
         Tier::Bad,
         "Use a perceptually ordered scale such as viridis or a single-hue ramp.",
         format!(
@@ -887,7 +900,7 @@ fn check_alphabetical(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
     {
         return;
     }
-    out.apply("alphabetical-order");
+    out.apply(FindingId::AlphabeticalOrder);
     let horizontal = bars.iter().all(|b| b.width > b.height) && bars.iter().any(|b| b.width > 0.0);
     if bars.iter().all(|b| b.width > 0.0) {
         if horizontal {
@@ -912,7 +925,7 @@ fn check_alphabetical(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
         values.windows(2).all(|w| w[0] >= w[1]) || values.windows(2).all(|w| w[0] <= w[1]);
     if alphabetical && !monotonic {
         out.push(
-            "alphabetical-order",
+            FindingId::AlphabeticalOrder,
             Tier::Bad,
             "Sort the bars by value unless the categories have a natural order.",
             format!("{} bars in alphabetical order", bars.len()),
@@ -921,7 +934,7 @@ fn check_alphabetical(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
 }
 
 fn check_zero_missing(facts: &ChartFacts, texts: &[String], out: &mut FigureFindings<'_>) {
-    if !facts.axes.iter().any(|a| a.scale == "band") {
+    if !facts.axes.iter().any(|a| a.scale == ScaleKind::Band) {
         return;
     }
     if facts.bars.iter().any(|b| {
@@ -940,11 +953,11 @@ fn check_zero_missing(facts: &ChartFacts, texts: &[String], out: &mut FigureFind
         })
         .count();
     if zero > 0 {
-        out.apply("zero-missing-ambiguity");
+        out.apply(FindingId::ZeroMissingAmbiguity);
     }
     if zero > 0 && !any_text(texts, &MISSING_RE) {
         out.push(
-            "zero-missing-ambiguity",
+            FindingId::ZeroMissingAmbiguity,
             Tier::Wrong,
             "Mark missing values explicitly (n/a) so they differ from a zero bar.",
             format!("{zero} empty bars without a missing-value note"),
@@ -960,7 +973,7 @@ fn check_words(
 ) {
     check_legends(facts, out);
     if facts.axes.iter().any(|a| a.title.is_some()) {
-        out.apply("column-name-label");
+        out.apply(FindingId::ColumnNameLabel);
     }
     let raw: Vec<&str> = facts
         .axes
@@ -970,49 +983,49 @@ fn check_words(
         .collect();
     if let Some(name) = raw.first() {
         out.push(
-            "column-name-label",
+            FindingId::ColumnNameLabel,
             Tier::Ugly,
             "Spell out axis titles in words with units.",
             format!("axis titled with column name \"{name}\""),
         );
     }
-    let cartesian =
-        facts.axes.iter().any(|a| a.dim == "x") && facts.axes.iter().any(|a| a.dim == "y");
-    let titled = |dim: &str| {
+    let cartesian = facts.axes.iter().any(|a| a.dim == AxisDim::X)
+        && facts.axes.iter().any(|a| a.dim == AxisDim::Y);
+    let titled = |dim: AxisDim| {
         facts
             .axes
             .iter()
             .any(|a| a.dim == dim && a.title.as_deref().is_some_and(|t| !t.trim().is_empty()))
     };
-    if cartesian && mark(facts, "cell") == 0 {
-        out.apply("missing-labels");
-        if !titled("x") || !titled("y") {
-            let missing = if titled("x") { "y" } else { "x" };
+    if cartesian && mark(facts, &MarkKind::Cell) == 0 {
+        out.apply(FindingId::MissingLabels);
+        if !titled(AxisDim::X) || !titled(AxisDim::Y) {
+            let missing = if titled(AxisDim::X) { "y" } else { "x" };
             out.push(
-                "missing-labels",
+                FindingId::MissingLabels,
                 Tier::Bad,
                 "Title every axis with the quantity and its unit.",
                 format!("{missing} axis has no title"),
             );
         }
     }
-    out.apply("missing-title");
+    out.apply(FindingId::MissingTitle);
     let caption_title = figure
         .caption
         .as_deref()
         .is_some_and(|c| !SOURCE_RE.is_match(c) || c.len() > 120);
     if facts.title.as_deref().is_none_or(|t| t.trim().is_empty()) && !caption_title {
         out.push(
-            "missing-title",
+            FindingId::MissingTitle,
             Tier::Bad,
             "Add a title that states what the chart shows.",
             "chart has no title".to_string(),
         );
     }
-    out.apply("missing-source");
+    out.apply(FindingId::MissingSource);
     if !any_text(texts, &SOURCE_RE) {
         out.push(
-            "missing-source",
+            FindingId::MissingSource,
             Tier::Bad,
             "Add a source note under the chart.",
             "no source note".to_string(),
@@ -1024,13 +1037,13 @@ fn check_words(
 fn check_legends(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
     let multi_panel = distinct_panels(facts).len() >= 2;
     if !multi_panel && facts.lines.len() >= 2 {
-        out.apply("legend-instead-of-labels");
+        out.apply(FindingId::LegendInsteadOfLabels);
         if let Some(legend) = &facts.legend
             && legend.entries.len() >= 2
             && !facts.direct_labels
         {
             out.push(
-                "legend-instead-of-labels",
+                FindingId::LegendInsteadOfLabels,
                 Tier::Bad,
                 "Label each line at its end instead of using a legend.",
                 format!(
@@ -1043,7 +1056,7 @@ fn check_legends(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
     }
     check_legend_order(facts, out);
     if let Some(legend) = &facts.legend {
-        out.apply("legend-inside-plot");
+        out.apply(FindingId::LegendInsidePlot);
         let rect = PageRect {
             x: legend.x,
             y: legend.y,
@@ -1052,7 +1065,7 @@ fn check_legends(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
         };
         if facts.panels.iter().any(|p| overlap_ratio(&rect, p) > 0.3) {
             out.push(
-                "legend-inside-plot",
+                FindingId::LegendInsidePlot,
                 Tier::Bad,
                 "Move the legend outside the data region or label the data directly.",
                 "legend box overlaps the plot area".to_string(),
@@ -1107,10 +1120,10 @@ fn check_legend_order(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
             .collect()
     };
     if line_order.len() >= 3 {
-        out.apply("legend-order-mismatch");
+        out.apply(FindingId::LegendOrderMismatch);
         if line_order.windows(2).any(|w| w[0] > w[1]) {
             out.push(
-                "legend-order-mismatch",
+                FindingId::LegendOrderMismatch,
                 Tier::Bad,
                 "Order legend entries like the lines' end values, top to bottom.",
                 format!("legend order {line_order:?} differs from line order"),
@@ -1124,29 +1137,39 @@ fn check_virtual_texts(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
     let white = parse_css_color("#ffffff");
     let mut seen = BTreeSet::new();
     for vt in facts.virtual_texts.iter().filter(|v| v.x.is_none()) {
-        out.apply("tiny-axis-labels");
-        out.apply("rotated-ticks");
-        if vt.font_size_px < 9.0 && seen.insert("tiny") {
+        out.apply(FindingId::TinyAxisLabels);
+        out.apply(FindingId::RotatedTicks);
+        if vt.font_size_px < Px(9.0) && seen.insert("tiny") {
             out.push(
-                "tiny-axis-labels",
+                FindingId::TinyAxisLabels,
                 Tier::Bad,
                 "Raise label font size to at least 11px for legibility.",
-                format!("{:.1}px {} text \"{}\"", vt.font_size_px, vt.role, vt.text),
+                format!(
+                    "{:.1}px {} text \"{}\"",
+                    vt.font_size_px.value(),
+                    vt.role,
+                    vt.text
+                ),
             );
         }
-        if vt.rotation_deg > 15.0 && seen.insert("rotated") {
+        if vt.rotation_deg > Deg(15.0) && seen.insert("rotated") {
             out.push(
-                "rotated-ticks",
+                FindingId::RotatedTicks,
                 Tier::Bad,
                 "Switch to horizontal bars or abbreviate labels so text reads horizontally.",
-                format!("{:.0}deg {} text \"{}\"", vt.rotation_deg, vt.role, vt.text),
+                format!(
+                    "{:.0}deg {} text \"{}\"",
+                    vt.rotation_deg.value(),
+                    vt.role,
+                    vt.text
+                ),
             );
         }
         if let (Some(fg), Some(bg)) = (parse_css_color(&vt.color), white) {
-            out.apply("low-contrast");
+            out.apply(FindingId::LowContrast);
             if contrast_ratio(fg, bg) < 4.5 && seen.insert("contrast") {
                 out.push(
-                    "low-contrast",
+                    FindingId::LowContrast,
                     Tier::Bad,
                     "Darken text to reach at least 4.5:1 contrast.",
                     format!(
@@ -1160,11 +1183,11 @@ fn check_virtual_texts(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
         }
         let letters: Vec<char> = vt.text.chars().filter(|c| c.is_alphabetic()).collect();
         if letters.len() >= 10 {
-            out.apply("all-caps-text");
+            out.apply(FindingId::AllCapsText);
         }
         if letters.len() >= 10 && letters.iter().all(|c| c.is_uppercase()) && seen.insert("caps") {
             out.push(
-                "all-caps-text",
+                FindingId::AllCapsText,
                 Tier::Ugly,
                 "Use sentence case instead of all-caps for faster reading.",
                 format!("ALL CAPS {} \"{}\"", vt.role, vt.text),
@@ -1175,10 +1198,10 @@ fn check_virtual_texts(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
 
 fn check_layout(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
     if facts.points.count > 0 {
-        out.apply("data-on-axis-line");
+        out.apply(FindingId::DataOnAxisLine);
         if facts.points.edge_touching >= 2 {
             out.push(
-                "data-on-axis-line",
+                FindingId::DataOnAxisLine,
                 Tier::Bad,
                 "Pad the axis ranges so points do not sit on the axis lines.",
                 format!("{} points on the plot edge", facts.points.edge_touching),
@@ -1189,16 +1212,16 @@ fn check_layout(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
     let long_horizontal_bars = facts
         .axes
         .iter()
-        .any(|a| a.dim == "y" && a.scale == "band" && a.ticks >= 8);
+        .any(|a| a.dim == AxisDim::Y && a.scale == ScaleKind::Band && a.ticks >= 8);
     let unique_panels = distinct_panels(facts);
     if let [panel] = unique_panels.as_slice()
-        && mark(facts, "arc") == 0
+        && mark(facts, &MarkKind::Arc) == 0
         && !long_horizontal_bars
     {
-        out.apply("vertical-aspect-ratio");
+        out.apply(FindingId::VerticalAspectRatio);
         if panel.height > panel.width * 1.05 {
             out.push(
-                "vertical-aspect-ratio",
+                FindingId::VerticalAspectRatio,
                 Tier::Bad,
                 "Make the plot wider than tall (about 1.5:1) unless the data need height.",
                 format!("plot area {:.0}x{:.0}px", panel.width, panel.height),
@@ -1217,7 +1240,7 @@ fn check_layout(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
         .flat_map(|l| l.slopes.iter().copied())
         .collect();
     if slopes.len() >= 10 {
-        out.apply("poor-banking");
+        out.apply(FindingId::PoorBanking);
         slopes.sort_by(f64::total_cmp);
         let median = slopes[slopes.len() / 2];
         let squashed = facts
@@ -1226,7 +1249,7 @@ fn check_layout(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
             .is_some_and(|p| p.width > p.height * 5.0);
         if median < 4.0 || median > 80.0 || squashed {
             out.push(
-                "poor-banking",
+                FindingId::PoorBanking,
                 Tier::Bad,
                 "Choose an aspect ratio that banks line segments towards 45 degrees.",
                 format!("median line slope {median:.1} degrees"),
@@ -1245,20 +1268,20 @@ fn check_table(table: &MeasuredTable, out: &mut FigureFindings<'_>) {
     let numeric_cells: usize = numeric_cols.iter().map(|c| c.numeric).sum();
     let body_cells: usize = table.columns.iter().skip(1).map(|c| c.texts.len()).sum();
     let numeric_table = numeric_cells >= 8 && numeric_cells * 2 >= body_cells;
-    out.apply("table-missing-title");
+    out.apply(FindingId::TableMissingTitle);
     if table.caption.is_none() && table.heading_before.is_none() {
         out.push(
-            "table-missing-title",
+            FindingId::TableMissingTitle,
             Tier::Bad,
             "Give the table a title (caption) stating what, where, and when.",
             "table has no caption or heading".to_string(),
         );
     }
     if numeric_table {
-        out.apply("table-missing-source");
+        out.apply(FindingId::TableMissingSource);
         if !table.notes.iter().any(|n| SOURCE_RE.is_match(n)) {
             out.push(
-                "table-missing-source",
+                FindingId::TableMissingSource,
                 Tier::Bad,
                 "Add a source note under the table.",
                 "numeric table without a source note".to_string(),
@@ -1271,7 +1294,7 @@ fn check_table(table: &MeasuredTable, out: &mut FigureFindings<'_>) {
     {
         let names: Vec<String> = stub.texts.iter().map(|t| t.to_lowercase()).collect();
         if names.len() >= 5 && names.iter().all(|n| !is_ordinal_label(n)) {
-            out.apply("table-alphabetical-order");
+            out.apply(FindingId::TableAlphabeticalOrder);
             let alphabetical = names.windows(2).all(|w| w[0] < w[1]);
             let sorted_by_value = numeric_cols.iter().any(|c| {
                 c.values.windows(2).all(|w| w[0] >= w[1])
@@ -1279,7 +1302,7 @@ fn check_table(table: &MeasuredTable, out: &mut FigureFindings<'_>) {
             });
             if alphabetical && !sorted_by_value {
                 out.push(
-                    "table-alphabetical-order",
+                    FindingId::TableAlphabeticalOrder,
                     Tier::Bad,
                     "Order rows by a meaningful value or grouping, not alphabetically.",
                     format!("{} rows in alphabetical order", names.len()),
@@ -1288,10 +1311,10 @@ fn check_table(table: &MeasuredTable, out: &mut FigureFindings<'_>) {
         }
     }
     if numeric_table && table.data_rows >= 20 {
-        out.apply("table-ungrouped-rows");
+        out.apply(FindingId::TableUngroupedRows);
         if table.group_rows == 0 {
             out.push(
-                "table-ungrouped-rows",
+                FindingId::TableUngroupedRows,
                 Tier::Ugly,
                 "Group long tables into topical blocks with group headings.",
                 format!("{} rows without group headings", table.data_rows),
@@ -1313,12 +1336,12 @@ fn check_table_cells(
     if numeric_cells < 8 || numeric_cells * 2 < body_cells {
         return;
     }
-    out.apply("table-unformatted-numbers");
+    out.apply(FindingId::TableUnformattedNumbers);
     for col in numeric_cols {
         let decimals: BTreeSet<usize> = col.decimals.iter().copied().collect();
         if decimals.len() > 1 || decimals.iter().any(|&d| d > 3) {
             out.push(
-                "table-unformatted-numbers",
+                FindingId::TableUnformattedNumbers,
                 Tier::Bad,
                 "Round each numeric column to one consistent number of decimals.",
                 format!("column \"{}\" mixes {decimals:?} decimals", col.header),
@@ -1326,31 +1349,31 @@ fn check_table_cells(
             break;
         }
     }
-    out.apply("table-missing-zero-ambiguity");
+    out.apply(FindingId::TableMissingZeroAmbiguity);
     if let Some(col) = numeric_cols.iter().find(|c| c.blanks > 0) {
         out.push(
-            "table-missing-zero-ambiguity",
+            FindingId::TableMissingZeroAmbiguity,
             Tier::Wrong,
             "Write n/a (or a dash with a note) for missing values; keep 0 for zero.",
             format!("column \"{}\" has {} blank cells", col.header, col.blanks),
         );
     }
     if table.spanners > 0 || table.header_prefix_repeats >= 2 {
-        out.apply("table-flattened-heading-hierarchy");
+        out.apply(FindingId::TableFlattenedHeadingHierarchy);
     }
     if table.header_prefix_repeats >= 2 && table.spanners == 0 {
         out.push(
-            "table-flattened-heading-hierarchy",
+            FindingId::TableFlattenedHeadingHierarchy,
             Tier::Bad,
             "Group related columns under a spanner heading instead of repeating a prefix.",
             format!("{} headers repeat one prefix", table.header_prefix_repeats),
         );
     }
     if let Some(total) = &table.total_row {
-        out.apply("table-total-not-set-apart");
+        out.apply(FindingId::TableTotalNotSetApart);
         if !total.set_apart {
             out.push(
-                "table-total-not-set-apart",
+                FindingId::TableTotalNotSetApart,
                 Tier::Bad,
                 "Set the total row apart with a rule above it or bold type.",
                 format!("row \"{}\" styled like data rows", total.label),

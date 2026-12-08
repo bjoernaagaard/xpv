@@ -8,6 +8,7 @@ use ast_grep_language::SupportLang;
 use regex::Regex;
 
 use crate::catalog::{BookCatalog, Tier};
+use crate::ir::{FindingId, RuleSource};
 use crate::report::{DefectRule, VisualDefect, dedup_defects};
 
 #[expect(clippy::expect_used, reason = "compile-time constant regex")]
@@ -45,14 +46,20 @@ impl<'a> PyScanContext<'a> {
         }
     }
 
-    fn push(&mut self, rule_id: &str, tier: Tier, line: usize, measured_and_fix: (String, &str)) {
+    fn push(
+        &mut self,
+        rule_id: FindingId,
+        tier: Tier,
+        line: usize,
+        measured_and_fix: (String, &str),
+    ) {
         let (measured, fix) = measured_and_fix;
         self.defects.push(VisualDefect::from_catalog(
             self.catalog,
             DefectRule {
                 rule_id,
                 tier,
-                source: "ast-py",
+                source: RuleSource::AstPy,
                 fix,
             },
             format!("{}:{line}", self.file),
@@ -75,7 +82,7 @@ impl<'a> PyScanContext<'a> {
             && lo > 0.0
         {
             self.push(
-                "non-zero-baseline",
+                FindingId::NonZeroBaseline,
                 Tier::Wrong,
                 line,
                 (
@@ -86,7 +93,7 @@ impl<'a> PyScanContext<'a> {
         }
         if is_log_scale_call(call) {
             self.push(
-                "log-scale-bars",
+                FindingId::LogScaleBars,
                 Tier::Wrong,
                 line,
                 (
@@ -100,7 +107,7 @@ impl<'a> PyScanContext<'a> {
     fn check_dual_axis_and_3d(&mut self, line: usize, call: &str) {
         if is_dual_axis_call(call) {
             self.push(
-                "dual-axis",
+                FindingId::DualAxis,
                 Tier::Wrong,
                 line,
                 (
@@ -111,7 +118,7 @@ impl<'a> PyScanContext<'a> {
         }
         if is_3d_call(call) {
             self.push(
-                "extra-dimensions",
+                FindingId::ExtraDimensions,
                 Tier::Wrong,
                 line,
                 (
@@ -129,7 +136,7 @@ impl<'a> PyScanContext<'a> {
             || call.contains("mark_arc(")
         {
             self.push(
-                "pie-chart",
+                FindingId::PieChart,
                 Tier::Bad,
                 line,
                 (
@@ -140,7 +147,7 @@ impl<'a> PyScanContext<'a> {
         }
         if is_bar_call(call) && (call.contains("error_y=") || call.contains("yerr=")) {
             self.push(
-                "dynamite-plot",
+                FindingId::DynamitePlot,
                 Tier::Bad,
                 line,
                 (
@@ -186,7 +193,7 @@ pub(crate) fn analyze_python_source(
             }
             if RAINBOW_RE.is_match(&text) {
                 ctx.push(
-                    "rainbow-colorscale",
+                    FindingId::RainbowColorscale,
                     Tier::Bad,
                     line,
                     (
@@ -204,7 +211,7 @@ pub(crate) fn analyze_python_source(
 
     if ctx.has_chart_call && !ctx.has_source_note {
         ctx.push(
-            "missing-source",
+            FindingId::MissingSource,
             Tier::Ugly,
             1,
             (

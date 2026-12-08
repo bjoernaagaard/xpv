@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+use crate::ir::FindingId;
+
 const RAW_CATALOG: &str = include_str!("../catalog/present.yml");
 
 static CATALOG: OnceLock<Result<BookCatalog, String>> = OnceLock::new();
@@ -143,10 +145,25 @@ impl BookCatalog {
     /// Parses and caches the embedded 19-book presentation catalog.
     pub(crate) fn load_embedded() -> Result<&'static Self> {
         let cached = CATALOG.get_or_init(|| {
-            serde_saphyr::from_str::<Self>(RAW_CATALOG)
-                .map_err(|err| format!("xpv failed to parse embedded catalog/present.yml: {err}"))
+            let catalog = serde_saphyr::from_str::<Self>(RAW_CATALOG).map_err(|err| {
+                format!("xpv failed to parse embedded catalog/present.yml: {err}")
+            })?;
+            for id in FindingId::ALL {
+                if !catalog.findings.iter().any(|f| f.id == id.as_str()) {
+                    return Err(format!(
+                        "xpv catalog/present.yml missing compiled FindingId '{}'",
+                        id.as_str()
+                    ));
+                }
+            }
+            Ok(catalog)
         });
         cached.as_ref().map_err(|msg| anyhow!("{msg}"))
+    }
+
+    /// Resolves the canonical 19-book citation for a typed [`FindingId`].
+    pub(crate) fn citation_for(&self, id: FindingId) -> String {
+        self.short_citation(id.as_str())
     }
 
     /// Resolves a rule by question id or mechanical finding id.

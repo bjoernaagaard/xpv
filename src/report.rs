@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{BookCatalog, Tier};
 use crate::compare::CompareReport;
+use crate::ir::{
+    AreaPx, AxisDim, AxisSide, Deg, FigureKind, FindingId, MarkKind, Px, Ratio, RuleSource,
+    ScaleKind, SizeMode,
+};
 
 /// Axis-aligned box in page coordinates (CSS pixels from the document origin).
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
@@ -42,10 +46,10 @@ pub(crate) struct MeasuredText {
     /// Box on screen right now: `clip` further cut by scroll containers.
     #[serde(default)]
     pub(crate) visible: Option<PageRect>,
-    pub(crate) font_size_px: f64,
+    pub(crate) font_size_px: Px,
     pub(crate) color: String,
     pub(crate) background: String,
-    pub(crate) rotation_deg: f64,
+    pub(crate) rotation_deg: Deg,
     pub(crate) is_svg: bool,
     /// Whether the text sits inside `code`, `pre`, `kbd`, or `samp`.
     #[serde(default)]
@@ -59,7 +63,7 @@ pub(crate) struct MeasuredText {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub(crate) struct MeasuredFigure {
     /// `svg`, `canvas`, `table`, `img`, or `html`.
-    pub(crate) kind: String,
+    pub(crate) kind: FigureKind,
     /// Drawing library, such as `vega`, `plotly`, `echarts`, `observable-plot`,
     /// `matplotlib`, `great-tables`, `html-table`, or the generic `svg`/`canvas`/`image`.
     pub(crate) backend: String,
@@ -82,7 +86,7 @@ pub(crate) struct MeasuredFigure {
     pub(crate) facts: Option<ChartFacts>,
     /// Catalog finding IDs evaluated against this figure based on its observed facts.
     #[serde(default)]
-    pub(crate) applied_rules: Vec<String>,
+    pub(crate) applied_rules: Vec<FindingId>,
 }
 
 /// Reads figure facts without failing the whole report: a figure whose facts do not fit
@@ -105,12 +109,12 @@ where
 #[serde(default)]
 pub(crate) struct AxisFacts {
     /// `x` or `y`.
-    pub(crate) dim: String,
+    pub(crate) dim: AxisDim,
     /// `left`, `right`, `top`, or `bottom`.
-    pub(crate) side: String,
+    pub(crate) side: AxisSide,
     pub(crate) panel: usize,
     /// `linear`, `log`, `band`, `time`, or `unknown`.
-    pub(crate) scale: String,
+    pub(crate) scale: ScaleKind,
     pub(crate) domain: Option<[f64; 2]>,
     /// Whether `domain` was read from tick labels rather than the scale.
     pub(crate) domain_from_ticks: bool,
@@ -149,7 +153,7 @@ pub(crate) struct PointFacts {
     /// Points whose centre lies on the plot's edge.
     pub(crate) edge_touching: usize,
     /// `diameter` or `area` when a size channel is mapped.
-    pub(crate) size_mode: Option<String>,
+    pub(crate) size_mode: Option<SizeMode>,
     pub(crate) sizes_vary: bool,
     /// Slope of log radius against log value: about 0.5 keeps area true, 1 scales diameter.
     pub(crate) size_exponent: Option<f64>,
@@ -160,7 +164,7 @@ pub(crate) struct PointFacts {
 #[serde(default)]
 pub(crate) struct LineFacts {
     pub(crate) color: Option<String>,
-    pub(crate) width: f64,
+    pub(crate) width: Px,
     pub(crate) curved: bool,
     /// Page y of the last point; smaller is higher on screen.
     pub(crate) end_y: f64,
@@ -193,9 +197,9 @@ pub(crate) struct LegendFacts {
 #[serde(default)]
 pub(crate) struct VirtualText {
     pub(crate) text: String,
-    pub(crate) font_size_px: f64,
+    pub(crate) font_size_px: Px,
     pub(crate) color: String,
-    pub(crate) rotation_deg: f64,
+    pub(crate) rotation_deg: Deg,
     pub(crate) role: String,
     /// Page box of the drawn text, when the library exposes it.
     pub(crate) x: Option<f64>,
@@ -217,7 +221,7 @@ pub(crate) struct ChartFacts {
     pub(crate) panels: Vec<PageRect>,
     pub(crate) axes: Vec<AxisFacts>,
     /// Count of data marks by kind (`bar`, `line`, `point`, `area`, `arc`, `cell`, `box`, ...).
-    pub(crate) marks: std::collections::BTreeMap<String, usize>,
+    pub(crate) marks: std::collections::BTreeMap<MarkKind, usize>,
     pub(crate) bars: Vec<BarFacts>,
     pub(crate) points: PointFacts,
     pub(crate) lines: Vec<LineFacts>,
@@ -243,6 +247,13 @@ pub(crate) struct ChartFacts {
     pub(crate) virtual_texts: Vec<VirtualText>,
     /// Adapter failure message, when reading the backend threw.
     pub(crate) error: Option<String>,
+}
+
+impl ChartFacts {
+    /// Returns the number of drawn marks of a given [`MarkKind`].
+    pub(crate) fn mark_count(&self, kind: &MarkKind) -> usize {
+        self.marks.get(kind).copied().unwrap_or(0)
+    }
 }
 
 /// One body column of a table.
@@ -271,7 +282,7 @@ pub(crate) struct TotalRow {
 pub(crate) struct MeasuredColor {
     pub(crate) color: String,
     pub(crate) selector: String,
-    pub(crate) area: f64,
+    pub(crate) area: AreaPx,
     #[serde(default)]
     pub(crate) figure: Option<usize>,
 }
@@ -288,13 +299,13 @@ pub(crate) struct MeasuredTable {
     pub(crate) zebra_striping: bool,
     pub(crate) left_aligned_numbers: usize,
     pub(crate) total_numbers: usize,
-    pub(crate) min_padding_px: f64,
+    pub(crate) min_padding_px: Px,
     /// Smallest top plus bottom cell padding.
     #[serde(default)]
-    pub(crate) min_row_padding_px: f64,
+    pub(crate) min_row_padding_px: Px,
     /// Smallest right padding plus left padding between two neighbouring cells.
     #[serde(default)]
-    pub(crate) min_column_gap_px: f64,
+    pub(crate) min_column_gap_px: Px,
     pub(crate) headers: Vec<String>,
     /// `<caption>` or great-tables title text.
     #[serde(default)]
@@ -334,7 +345,7 @@ pub(crate) struct DomMetrics {
     pub(crate) canvas_count: usize,
     pub(crate) table_count: usize,
     pub(crate) mark_count: usize,
-    pub(crate) content_area_ratio: f64,
+    pub(crate) content_area_ratio: Ratio,
     #[serde(default)]
     pub(crate) figures: Vec<MeasuredFigure>,
     pub(crate) text_items: Vec<MeasuredText>,
@@ -397,9 +408,9 @@ pub(crate) struct LookRequest {
 /// One ranked visual or data-integrity defect emitted by `xpv look`.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct VisualDefect {
-    pub(crate) rule_id: String,
+    pub(crate) rule_id: FindingId,
     pub(crate) tier: Tier,
-    pub(crate) source: String,
+    pub(crate) source: RuleSource,
     pub(crate) location: String,
     pub(crate) measured: String,
     pub(crate) fix: String,
@@ -412,9 +423,9 @@ pub(crate) struct VisualDefect {
 /// Static rule descriptor for constructing a [`VisualDefect`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DefectRule<'a> {
-    pub(crate) rule_id: &'a str,
+    pub(crate) rule_id: FindingId,
     pub(crate) tier: Tier,
-    pub(crate) source: &'a str,
+    pub(crate) source: RuleSource,
     pub(crate) fix: &'a str,
 }
 
@@ -427,13 +438,13 @@ impl VisualDefect {
         measured: impl Into<String>,
     ) -> Self {
         Self {
-            rule_id: rule.rule_id.to_string(),
+            rule_id: rule.rule_id,
             tier: rule.tier,
-            source: rule.source.to_string(),
+            source: rule.source,
             location: location.into(),
             measured: measured.into(),
             fix: rule.fix.to_string(),
-            citation: catalog.short_citation(rule.rule_id),
+            citation: catalog.citation_for(rule.rule_id),
             figure: None,
         }
     }
@@ -477,7 +488,7 @@ pub(crate) struct LookReport {
     pub(crate) dom_metrics: Option<DomMetrics>,
     pub(crate) defects: Vec<VisualDefect>,
     /// Union of catalog finding IDs evaluated across this page and its figures.
-    pub(crate) applied_rules: Vec<String>,
+    pub(crate) applied_rules: Vec<FindingId>,
     pub(crate) summary: LookSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) compare: Option<CompareReport>,
@@ -490,7 +501,7 @@ pub(crate) fn dedup_defects(defects: Vec<VisualDefect>) -> Vec<VisualDefect> {
     let mut seen = BTreeSet::new();
     defects
         .into_iter()
-        .filter(|defect| seen.insert((defect.rule_id.clone(), defect.location.clone())))
+        .filter(|defect| seen.insert((defect.rule_id, defect.location.clone())))
         .collect()
 }
 

@@ -20,6 +20,7 @@ use crate::color::{
 use crate::compare::compare_pngs;
 use crate::figure::analyze_figures;
 use crate::harness::prepare_target;
+use crate::ir::{AreaPx, Contrast, Deg, FigureKind, FindingId, MarkKind, Px, RuleSource};
 use crate::report::{
     ChecklistItem, DefectRule, DomMetrics, LookReport, LookRequest, MeasuredTable, MeasuredText,
     PageRect, VisualDefect, ensure_parent_dir, is_http_url, sort_defects, summarize_defects,
@@ -46,8 +47,8 @@ pub(crate) fn parse_viewport(raw: &str) -> Result<(u32, u32)> {
 
 /// Tracks which catalog finding IDs were applied per figure and at the page level.
 struct AppliedTracker {
-    by_figure: Vec<BTreeSet<String>>,
-    page: BTreeSet<String>,
+    by_figure: Vec<BTreeSet<FindingId>>,
+    page: BTreeSet<FindingId>,
 }
 
 impl AppliedTracker {
@@ -58,12 +59,12 @@ impl AppliedTracker {
         }
     }
 
-    fn record(&mut self, figure: Option<usize>, rule_id: &str) {
-        self.page.insert(rule_id.to_string());
+    fn record(&mut self, figure: Option<usize>, rule_id: FindingId) {
+        self.page.insert(rule_id);
         if let Some(idx) = figure
             && let Some(slot) = self.by_figure.get_mut(idx)
         {
-            slot.insert(rule_id.to_string());
+            slot.insert(rule_id);
         }
     }
 }
@@ -73,7 +74,7 @@ impl AppliedTracker {
 pub(crate) fn analyze_dom_metrics(
     metrics: &mut DomMetrics,
     catalog: &BookCatalog,
-) -> (Vec<VisualDefect>, Vec<String>) {
+) -> (Vec<VisualDefect>, Vec<FindingId>) {
     let mut defects = Vec::new();
     let mut applied = AppliedTracker::new(metrics.figures.len());
     let texts = texts_with_canvas_text(metrics);
@@ -90,11 +91,11 @@ pub(crate) fn analyze_dom_metrics(
     defects.extend(fig_analysis.defects);
     for (idx, fig_rules) in fig_analysis.applied_by_figure.into_iter().enumerate() {
         for rule in fig_rules {
-            applied.record(Some(idx), &rule);
+            applied.record(Some(idx), rule);
         }
     }
     for d in &defects {
-        applied.record(d.figure, &d.rule_id);
+        applied.record(d.figure, d.rule_id);
     }
     for (fig, rules) in metrics.figures.iter_mut().zip(applied.by_figure) {
         fig.applied_rules = rules.into_iter().collect();
@@ -154,13 +155,14 @@ fn check_whitespace(
     // Only a single-view target (no scrolling) can waste its viewport; a long page cannot.
     let single_view = f64::from(metrics.scroll_height) <= f64::from(metrics.viewport_height) * 1.25
         && metrics.figures.len() == 1
-        && metrics.figures[0].kind != "table";
+        && metrics.figures[0].kind != FigureKind::Table;
     if single_view {
-        applied.record(Some(0), "wasted-whitespace");
-        if metrics.content_area_ratio > 0.0 && metrics.content_area_ratio < 0.15 {
-            defects.push(VisualDefect::from_catalog(catalog, DefectRule { rule_id: "wasted-whitespace", tier: Tier::Ugly, source: "dom", fix: "Tighten outer margins or resize figure container to fill the viewport cleanly." }, "document", format!(
+        applied.record(Some(0), FindingId::WastedWhitespace);
+        let content_ratio = metrics.content_area_ratio.value();
+        if content_ratio > 0.0 && content_ratio < 0.15 {
+            defects.push(VisualDefect::from_catalog(catalog, DefectRule { rule_id: FindingId::WastedWhitespace, tier: Tier::Ugly, source: RuleSource::Dom, fix: "Tighten outer margins or resize figure container to fill the viewport cleanly." }, "document", format!(
                     "content covers {:.1}% of {}x{} viewport",
-                    metrics.content_area_ratio * 100.0,
+                    content_ratio * 100.0,
                     metrics.viewport_width,
                     metrics.viewport_height
                 )));
@@ -168,14 +170,14 @@ fn check_whitespace(
         return;
     }
     for (idx, fig) in metrics.figures.iter().enumerate() {
-        if fig.kind == "table" || fig.width <= 0.0 || fig.height <= 0.0 {
+        if fig.kind == FigureKind::Table || fig.width <= 0.0 || fig.height <= 0.0 {
             continue;
         }
         let Some(facts) = &fig.facts else { continue };
         if facts.panels.is_empty() {
             continue;
         }
-        applied.record(Some(idx), "wasted-whitespace");
+        applied.record(Some(idx), FindingId::WastedWhitespace);
         let panels_area: f64 = facts.panels.iter().map(|p| p.width * p.height).sum();
         let ratio = panels_area / (fig.width * fig.height);
         if panels_area > 0.0 && ratio < 0.15 {
@@ -183,9 +185,9 @@ fn check_whitespace(
                 VisualDefect::from_catalog(
                     catalog,
                     DefectRule {
-                        rule_id: "wasted-whitespace",
+                        rule_id: FindingId::WastedWhitespace,
                         tier: Tier::Ugly,
-                        source: "dom",
+                        source: RuleSource::Dom,
                         fix: "Tighten figure margins so the plot area fills its frame cleanly.",
                     },
                     format!("{} [{}]", fig.selector, fig.backend),
@@ -204,54 +206,58 @@ fn check_single_text_item(
     applied: &mut AppliedTracker,
 ) {
     if item.figure.is_some() {
-        applied.record(item.figure, "tiny-axis-labels");
-        if item.font_size_px < 9.0 {
+        applied.record(item.figure, FindingId::TinyAxisLabels);
+        if item.font_size_px < Px(9.0) {
             defects.push(
                 VisualDefect::from_catalog(
                     catalog,
                     DefectRule {
-                        rule_id: "tiny-axis-labels",
+                        rule_id: FindingId::TinyAxisLabels,
                         tier: Tier::Bad,
-                        source: "dom",
+                        source: RuleSource::Dom,
                         fix: "Raise label font size to at least 11px for legibility.",
                     },
                     item.selector.clone(),
-                    format!("{:.1}px font on \"{}\"", item.font_size_px, item.text),
+                    format!(
+                        "{:.1}px font on \"{}\"",
+                        item.font_size_px.value(),
+                        item.text
+                    ),
                 )
                 .in_figure(item.figure),
             );
         }
     }
     if item.figure.is_some() {
-        applied.record(item.figure, "rotated-ticks");
+        applied.record(item.figure, FindingId::RotatedTicks);
     }
-    if item.rotation_deg > 15.0 {
+    if item.rotation_deg > Deg(15.0) {
         defects.push(
             VisualDefect::from_catalog(
                 catalog,
                 DefectRule {
-                    rule_id: "rotated-ticks",
+                    rule_id: FindingId::RotatedTicks,
                     tier: Tier::Bad,
-                    source: "dom",
+                    source: RuleSource::Dom,
                     fix: "Switch to horizontal bars or abbreviate labels so text reads horizontally.",
                 },
                 item.selector.clone(),
-                format!("{:.0}deg rotation on \"{}\"", item.rotation_deg, item.text),
+                format!("{:.0}deg rotation on \"{}\"", item.rotation_deg.value(), item.text),
             )
             .in_figure(item.figure),
         );
     }
     if item.figure.is_some() && item.clip.is_some() {
-        applied.record(item.figure, "clipped-text");
+        applied.record(item.figure, FindingId::ClippedText);
     }
     if let Some(overflow) = clipped_overflow_px(item) {
         defects.push(
             VisualDefect::from_catalog(
                 catalog,
                 DefectRule {
-                    rule_id: "clipped-text",
+                    rule_id: FindingId::ClippedText,
                     tier: Tier::Bad,
-                    source: "dom",
+                    source: RuleSource::Dom,
                     fix: "Increase container padding or shorten label so it fits inside its box.",
                 },
                 item.selector.clone(),
@@ -276,7 +282,7 @@ fn clipped_overflow_px(item: &MeasuredText) -> Option<f64> {
     .fold(0.0_f64, f64::max);
     // Text boxes include ascent and descent padding: overshoot under about a third of the
     // font size cuts no glyphs.
-    (hidden > (item.font_size_px * 0.35).max(2.0)).then_some(hidden)
+    (hidden > (item.font_size_px.value() * 0.35).max(2.0)).then_some(hidden)
 }
 
 fn check_text_contrast_and_case(
@@ -290,26 +296,34 @@ fn check_text_contrast_and_case(
         parse_css_color(&item.background),
     ) {
         if item.figure.is_some() {
-            applied.record(item.figure, "low-contrast");
+            applied.record(item.figure, FindingId::LowContrast);
         }
-        let ratio = contrast_ratio(fg, bg);
-        let min_ratio = if item.font_size_px >= 18.0 { 3.0 } else { 4.5 };
+        let ratio = Contrast(contrast_ratio(fg, bg));
+        let min_ratio = if item.font_size_px >= Px(18.0) {
+            Contrast(3.0)
+        } else {
+            Contrast(4.5)
+        };
         if ratio < min_ratio {
             defects.push(
                 VisualDefect::from_catalog(
                     catalog,
                     DefectRule {
-                        rule_id: "low-contrast",
+                        rule_id: FindingId::LowContrast,
                         tier: Tier::Bad,
-                        source: "dom",
+                        source: RuleSource::Dom,
                         fix: &format!(
-                            "Darken or lighten text color to reach at least {min_ratio:.1}:1 contrast."
+                            "Darken or lighten text color to reach at least {:.1}:1 contrast.",
+                            min_ratio.value()
                         ),
                     },
                     item.selector.clone(),
                     format!(
-                        "{ratio:.2}:1 WCAG contrast ({} on {}) for \"{}\"",
-                        item.color, item.background, item.text
+                        "{:.2}:1 WCAG contrast ({} on {}) for \"{}\"",
+                        ratio.value(),
+                        item.color,
+                        item.background,
+                        item.text
                     ),
                 )
                 .in_figure(item.figure),
@@ -322,16 +336,16 @@ fn check_text_contrast_and_case(
     let identifier = !item.text.trim().contains(' ');
     if !item.is_code && !identifier && letters.len() >= 10 {
         if item.figure.is_some() {
-            applied.record(item.figure, "all-caps-text");
+            applied.record(item.figure, FindingId::AllCapsText);
         }
         if letters.iter().all(|c| c.is_uppercase()) {
             defects.push(
                 VisualDefect::from_catalog(
                     catalog,
                     DefectRule {
-                        rule_id: "all-caps-text",
+                        rule_id: FindingId::AllCapsText,
                         tier: Tier::Ugly,
-                        source: "dom",
+                        source: RuleSource::Dom,
                         fix: "Use sentence case instead of all-caps for faster reading.",
                     },
                     item.selector.clone(),
@@ -362,7 +376,7 @@ fn check_text_collisions(
     }
     for (fi, count) in fig_text_counts {
         if count >= 2 {
-            applied.record(Some(fi), "label-collision");
+            applied.record(Some(fi), FindingId::LabelCollision);
         }
     }
     let mut order: Vec<usize> = (0..items.len()).collect();
@@ -381,7 +395,7 @@ fn check_text_collisions(
                 continue;
             }
             if reported_pairs.insert((a.selector.clone(), b.selector.clone())) {
-                defects.push(VisualDefect::from_catalog(catalog, DefectRule { rule_id: "label-collision", tier: Tier::Bad, source: "dom", fix: "Reposition, stagger, or shorten labels so bounding boxes do not collide." }, format!("{} <-> {}", a.selector, b.selector), format!("overlapping text \"{}\" and \"{}\"", a.text, b.text)).in_figure(a.figure));
+                defects.push(VisualDefect::from_catalog(catalog, DefectRule { rule_id: FindingId::LabelCollision, tier: Tier::Bad, source: RuleSource::Dom, fix: "Reposition, stagger, or shorten labels so bounding boxes do not collide." }, format!("{} <-> {}", a.selector, b.selector), format!("overlapping text \"{}\" and \"{}\"", a.text, b.text)).in_figure(a.figure));
             }
         }
     }
@@ -436,13 +450,11 @@ fn check_palette_colors(
         let has_cells = figure
             .and_then(|i| metrics.figures.get(i))
             .and_then(|f| f.facts.as_ref())
-            .is_some_and(|f| {
-                f.marks.get("cell").copied().unwrap_or(0) > 0 || !f.continuous_colors.is_empty()
-            });
+            .is_some_and(|f| f.mark_count(&MarkKind::Cell) > 0 || !f.continuous_colors.is_empty());
         if has_cells {
             continue;
         }
-        let chromatic: Vec<(&str, &str, SrgbColor, f64)> = metrics
+        let chromatic: Vec<(&str, &str, SrgbColor, AreaPx)> = metrics
             .palette_colors
             .iter()
             .filter(|c| c.figure == figure)
@@ -456,7 +468,7 @@ fn check_palette_colors(
 }
 
 fn check_figure_palette(
-    chromatic: &[(&str, &str, SrgbColor, f64)],
+    chromatic: &[(&str, &str, SrgbColor, AreaPx)],
     figure: Option<usize>,
     catalog: &BookCatalog,
     defects: &mut Vec<VisualDefect>,
@@ -469,28 +481,28 @@ fn check_figure_palette(
         return;
     }
     if chromatic.len() >= 2 {
-        applied.record(figure, "too-many-colors");
-        applied.record(figure, "cvd-collision");
+        applied.record(figure, FindingId::TooManyColors);
+        applied.record(figure, FindingId::CvdCollision);
     }
-    if chromatic.iter().any(|c| c.3 > 4000.0) {
-        applied.record(figure, "oversaturated-fill");
+    if chromatic.iter().any(|c| c.3 > AreaPx(4000.0)) {
+        applied.record(figure, FindingId::OversaturatedFill);
     }
     if chromatic.len() > 8 {
-        defects.push(VisualDefect::from_catalog(catalog, DefectRule { rule_id: "too-many-colors", tier: Tier::Bad, source: "dom", fix: "Limit categorical color encodings to 6–8 distinct hues and group minor series." }, "svg", format!("{} distinct chromatic series colors", chromatic.len())).in_figure(figure));
+        defects.push(VisualDefect::from_catalog(catalog, DefectRule { rule_id: FindingId::TooManyColors, tier: Tier::Bad, source: RuleSource::Dom, fix: "Limit categorical color encodings to 6–8 distinct hues and group minor series." }, "svg", format!("{} distinct chromatic series colors", chromatic.len())).in_figure(figure));
     }
     for (i, &(c1, s1, rgb1, area1)) in chromatic.iter().enumerate() {
-        if area1 > 4000.0 && is_oversaturated_fill(rgb1) {
+        if area1 > AreaPx(4000.0) && is_oversaturated_fill(rgb1) {
             defects.push(
                 VisualDefect::from_catalog(
                     catalog,
                     DefectRule {
-                        rule_id: "oversaturated-fill",
+                        rule_id: FindingId::OversaturatedFill,
                         tier: Tier::Ugly,
-                        source: "dom",
+                        source: RuleSource::Dom,
                         fix: "Desaturate large filled areas to lower visual vibration.",
                     },
                     s1,
-                    format!("high OKLab chroma fill {c1} over {area1:.0}px^2"),
+                    format!("high OKLab chroma fill {c1} over {:.0}px^2", area1.value()),
                 )
                 .in_figure(figure),
             );
@@ -499,7 +511,7 @@ fn check_figure_palette(
             let modes = cvd_collisions(rgb1, rgb2);
             if !modes.is_empty() {
                 let mode_list: Vec<String> = modes.iter().map(ToString::to_string).collect();
-                defects.push(VisualDefect::from_catalog(catalog, DefectRule { rule_id: "cvd-collision", tier: Tier::Bad, source: "dom", fix: "Use a CVD-safe palette (Okabe-Ito or viridis) and pair color with labels or line styles." }, format!("{s1} <-> {s2}"), format!("{c1} and {c2} collapse under {}", mode_list.join(", "))).in_figure(figure));
+                defects.push(VisualDefect::from_catalog(catalog, DefectRule { rule_id: FindingId::CvdCollision, tier: Tier::Bad, source: RuleSource::Dom, fix: "Use a CVD-safe palette (Okabe-Ito or viridis) and pair color with labels or line styles." }, format!("{s1} <-> {s2}"), format!("{c1} and {c2} collapse under {}", mode_list.join(", "))).in_figure(figure));
             }
         }
     }
@@ -514,7 +526,7 @@ fn check_single_table(
     let rule = |rule_id, tier, fix| DefectRule {
         rule_id,
         tier,
-        source: "dom",
+        source: RuleSource::Dom,
         fix,
     };
     let mut push = |r: DefectRule<'_>, measured: String| {
@@ -524,13 +536,13 @@ fn check_single_table(
         );
     };
     if tbl.total_cells > 0 {
-        applied.record(tbl.figure, "table-vertical-rules");
-        applied.record(tbl.figure, "table-cramped-cells");
+        applied.record(tbl.figure, FindingId::TableVerticalRules);
+        applied.record(tbl.figure, FindingId::TableCrampedCells);
     }
     if tbl.vertical_border_cells > 0 {
         push(
             rule(
-                "table-vertical-rules",
+                FindingId::TableVerticalRules,
                 Tier::Ugly,
                 "Remove vertical table gridlines and separate columns with whitespace.",
             ),
@@ -541,12 +553,12 @@ fn check_single_table(
         );
     }
     if tbl.rows >= 4 {
-        applied.record(tbl.figure, "table-zebra-striping");
+        applied.record(tbl.figure, FindingId::TableZebraStriping);
     }
     if tbl.zebra_striping {
         push(
             rule(
-                "table-zebra-striping",
+                FindingId::TableZebraStriping,
                 Tier::Ugly,
                 "Drop zebra striping and use whitespace or subtle horizontal row dividers.",
             ),
@@ -554,12 +566,12 @@ fn check_single_table(
         );
     }
     if tbl.total_numbers > 0 {
-        applied.record(tbl.figure, "table-number-alignment");
+        applied.record(tbl.figure, FindingId::TableNumberAlignment);
     }
     if tbl.left_aligned_numbers > 0 {
         push(
             rule(
-                "table-number-alignment",
+                FindingId::TableNumberAlignment,
                 Tier::Bad,
                 "Right-align numeric columns with tabular-nums so decimal places line up.",
             ),
@@ -578,27 +590,29 @@ fn check_table_padding_and_headers(
     defects: &mut Vec<VisualDefect>,
     applied: &mut AppliedTracker,
 ) {
-    if tbl.total_cells > 0 && (tbl.min_row_padding_px < 4.0 || tbl.min_column_gap_px < 8.0) {
+    if tbl.total_cells > 0 && (tbl.min_row_padding_px < Px(4.0) || tbl.min_column_gap_px < Px(8.0))
+    {
         defects.push(
             VisualDefect::from_catalog(
                 catalog,
                 DefectRule {
-                    rule_id: "table-cramped-cells",
+                    rule_id: FindingId::TableCrampedCells,
                     tier: Tier::Ugly,
-                    source: "dom",
+                    source: RuleSource::Dom,
                     fix: "Add at least 6px vertical and 8px horizontal cell padding.",
                 },
                 tbl.selector.clone(),
                 format!(
                     "row padding {:.1}px (< 4px) or column gap {:.1}px (< 8px)",
-                    tbl.min_row_padding_px, tbl.min_column_gap_px
+                    tbl.min_row_padding_px.value(),
+                    tbl.min_column_gap_px.value()
                 ),
             )
             .in_figure(tbl.figure),
         );
     }
     if !tbl.headers.is_empty() {
-        applied.record(tbl.figure, "table-raw-header");
+        applied.record(tbl.figure, FindingId::TableRawHeader);
     }
     for header in &tbl.headers {
         if header.contains('_') && !header.contains(' ') {
@@ -606,9 +620,9 @@ fn check_table_padding_and_headers(
                 VisualDefect::from_catalog(
                     catalog,
                     DefectRule {
-                        rule_id: "table-raw-header",
+                        rule_id: FindingId::TableRawHeader,
                         tier: Tier::Ugly,
-                        source: "dom",
+                        source: RuleSource::Dom,
                         fix: "Replace snake_case column names with human-readable labels and units.",
                     },
                     tbl.selector.clone(),
@@ -626,7 +640,7 @@ pub(crate) fn inspect_visual_target(request: &LookRequest) -> Result<LookReport>
     let (width, height) = parse_viewport(&request.viewport)?;
 
     let mut defects = collect_static_defects(&request.target, catalog)?;
-    let mut applied_set: BTreeSet<String> = defects.iter().map(|d| d.rule_id.clone()).collect();
+    let mut applied_set: BTreeSet<FindingId> = defects.iter().map(|d| d.rule_id).collect();
     let (dom_metrics, screenshot_path) = if request.static_only {
         (None, None)
     } else {

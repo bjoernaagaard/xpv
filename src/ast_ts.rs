@@ -9,6 +9,7 @@ use ast_grep_language::SupportLang;
 use regex::Regex;
 
 use crate::catalog::{BookCatalog, Tier};
+use crate::ir::{FindingId, RuleSource};
 use crate::report::{DefectRule, VisualDefect, dedup_defects};
 
 #[expect(clippy::expect_used, reason = "compile-time constant regex")]
@@ -59,14 +60,20 @@ impl<'a> TsScanner<'a> {
         }
     }
 
-    fn push(&mut self, rule_id: &str, tier: Tier, line: usize, measured_and_fix: (String, &str)) {
+    fn push(
+        &mut self,
+        rule_id: FindingId,
+        tier: Tier,
+        line: usize,
+        measured_and_fix: (String, &str),
+    ) {
         let (measured, fix) = measured_and_fix;
         self.defects.push(VisualDefect::from_catalog(
             self.catalog,
             DefectRule {
                 rule_id,
                 tier,
-                source: "ast-ts",
+                source: RuleSource::AstTs,
                 fix,
             },
             format!("{}:{line}", self.file),
@@ -108,7 +115,7 @@ impl<'a> TsScanner<'a> {
         }
         if TS_RAINBOW_RE.is_match(text) {
             self.push(
-                "rainbow-colorscale",
+                FindingId::RainbowColorscale,
                 Tier::Bad,
                 line,
                 (
@@ -141,7 +148,7 @@ impl<'a> TsScanner<'a> {
             self.yaxis_lines.push(line);
             if text.contains("orientation=\"right\"") || text.contains("orientation='right'") {
                 self.push(
-                    "dual-axis",
+                    FindingId::DualAxis,
                     Tier::Wrong,
                     line,
                     (
@@ -153,7 +160,7 @@ impl<'a> TsScanner<'a> {
         }
         if text.contains("<PieChart") || text.contains("<Pie") || text.contains("<ResponsivePie") {
             self.push(
-                "pie-chart",
+                FindingId::PieChart,
                 Tier::Bad,
                 line,
                 (
@@ -170,7 +177,7 @@ impl<'a> TsScanner<'a> {
         }
         if TS_VERTICAL_BORDER_RE.is_match(text) {
             self.push(
-                "table-vertical-rules",
+                FindingId::TableVerticalRules,
                 Tier::Ugly,
                 line,
                 (
@@ -181,7 +188,7 @@ impl<'a> TsScanner<'a> {
         }
         if TS_ZEBRA_RE.is_match(text) {
             self.push(
-                "table-zebra-striping",
+                FindingId::TableZebraStriping,
                 Tier::Ugly,
                 line,
                 (
@@ -205,7 +212,7 @@ impl<'a> TsScanner<'a> {
                 || text.contains("\"doughnut\""))
         {
             self.push(
-                "pie-chart",
+                FindingId::PieChart,
                 Tier::Bad,
                 line,
                 (
@@ -216,7 +223,7 @@ impl<'a> TsScanner<'a> {
         }
         if text.contains("bar3D") || text.contains("scatter3D") || text.contains("is3D: true") {
             self.push(
-                "extra-dimensions",
+                FindingId::ExtraDimensions,
                 Tier::Wrong,
                 line,
                 (
@@ -227,7 +234,7 @@ impl<'a> TsScanner<'a> {
         }
         if text.starts_with("yAxis:") && text.contains('[') && text.matches('{').count() >= 2 {
             self.push(
-                "dual-axis",
+                FindingId::DualAxis,
                 Tier::Wrong,
                 line,
                 (
@@ -253,7 +260,7 @@ impl<'a> TsScanner<'a> {
                 && lo > 0.0
             {
                 self.push(
-                    "non-zero-baseline",
+                    FindingId::NonZeroBaseline,
                     Tier::Wrong,
                     line,
                     (
@@ -264,7 +271,7 @@ impl<'a> TsScanner<'a> {
             }
             if line_text.contains("beginAtZero: false") {
                 self.push(
-                    "non-zero-baseline",
+                    FindingId::NonZeroBaseline,
                     Tier::Wrong,
                     line,
                     (
@@ -275,7 +282,7 @@ impl<'a> TsScanner<'a> {
             }
             if is_ts_log_scale(line_text) {
                 self.push(
-                    "log-scale-bars",
+                    FindingId::LogScaleBars,
                     Tier::Wrong,
                     line,
                     (
@@ -314,7 +321,7 @@ pub(crate) fn analyze_typescript_source(
         let line = scanner.yaxis_lines[1];
         let count = scanner.yaxis_lines.len();
         scanner.push(
-            "dual-axis",
+            FindingId::DualAxis,
             Tier::Wrong,
             line,
             (
@@ -330,7 +337,7 @@ pub(crate) fn analyze_typescript_source(
 
     if (scanner.has_viz || scanner.table_count > 0) && !scanner.has_source_note {
         scanner.push(
-            "missing-source",
+            FindingId::MissingSource,
             Tier::Ugly,
             1,
             (
