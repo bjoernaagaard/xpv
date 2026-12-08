@@ -25,6 +25,10 @@ cargo build --release --quiet --bin xpv
 python3 scripts/lab.py "$@"
 """
 
+[tasks."lab:report"]
+description = "Render the lab progress site (2x figure shots, finding x backend matrix) from the newest lab run"
+run = 'node scripts/lab_report.mjs "$@"'
+
 [tasks.smoke]
 description = "Run real E2E CLI, starter, catalog, sidecar, MCP, and npm wrapper smoke checks"
 run = '''
