@@ -14,7 +14,9 @@ mod init;
 mod ir;
 mod look;
 mod mcp;
+mod primitives;
 mod report;
+mod rules;
 mod sidecar;
 
 use anyhow::Result;

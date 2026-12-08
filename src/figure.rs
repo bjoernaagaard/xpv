@@ -14,9 +14,17 @@ use crate::color::{contrast_ratio, oklab_distance, oklch, parse_css_color};
 use crate::ir::{
     AxisDim, AxisSide, Deg, FigureKind, FindingId, MarkKind, Px, RuleSource, ScaleKind, SizeMode,
 };
+use crate::primitives::{
+    Outcome, OutcomeSink, RuleMeta, distinct_panels, overlap_ratio, same_panel,
+};
 use crate::report::{
     AxisFacts, ChartFacts, DefectRule, DomMetrics, MeasuredFigure, MeasuredTable, PageRect,
     TableColumn, VisualDefect,
+};
+use crate::rules::{
+    META_EXTRA_DIMENSIONS, META_LOG_SCALE_BARS, META_NON_ZERO_BASELINE, META_OVERPLOTTED_SCATTER,
+    META_SPARSE_VIOLIN, eval_extra_dimensions, eval_log_scale_bars, eval_non_zero_baseline,
+    eval_overplotted_scatter, eval_sparse_violin,
 };
 
 #[expect(clippy::expect_used, reason = "compile-time constant regex")]
@@ -82,6 +90,17 @@ struct FigureFindings<'a> {
 }
 
 impl FigureFindings<'_> {
+    fn record(&mut self, meta: RuleMeta, outcome: Outcome) {
+        OutcomeSink {
+            catalog: self.catalog,
+            default_location: &self.location,
+            default_figure: Some(self.figure),
+            defects: &mut self.defects,
+            applied: &mut self.applied,
+        }
+        .record(meta, outcome);
+    }
+
     fn apply(&mut self, rule_id: FindingId) {
         self.applied.insert(rule_id);
     }
@@ -190,55 +209,9 @@ fn mark(facts: &ChartFacts, kind: &MarkKind) -> usize {
     facts.mark_count(kind)
 }
 
-/// Value axis of a bar chart: the non-band axis of the panel holding the bars.
-fn value_axis(facts: &ChartFacts) -> Option<&AxisFacts> {
-    let has_band = |dim: AxisDim| {
-        facts
-            .axes
-            .iter()
-            .any(|a| a.dim == dim && a.scale == ScaleKind::Band)
-    };
-    let dim = if has_band(AxisDim::Y) && !has_band(AxisDim::X) {
-        AxisDim::X
-    } else {
-        AxisDim::Y
-    };
-    facts
-        .axes
-        .iter()
-        .find(|a| a.dim == dim && a.scale != ScaleKind::Band && a.side != AxisSide::Right)
-}
-
-fn check_bar_axis(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
-    let bars = mark(facts, &MarkKind::Bar) + mark(facts, &MarkKind::Area);
-    if bars > 0
-        && let Some(axis) = value_axis(facts)
-    {
-        out.apply(FindingId::LogScaleBars);
-        if axis.scale == ScaleKind::Log {
-            out.push(
-                FindingId::LogScaleBars,
-                Tier::Bad,
-                "Draw bars on a linear axis from zero, or switch to dots on the log scale.",
-                format!("{bars} bars on a log {} axis", axis.dim),
-            );
-        } else if let Some([lo, hi]) = axis.domain {
-            out.apply(FindingId::NonZeroBaseline);
-            let span = (hi - lo).abs().max(f64::EPSILON);
-            if lo.min(hi) > span * 0.01 || lo.max(hi) < -span * 0.01 {
-                out.push(
-                    FindingId::NonZeroBaseline,
-                    Tier::Wrong,
-                    "Start the bar axis at zero, or show the values as dots.",
-                    format!("{bars} bars on a {} axis from {lo} to {hi}", axis.dim),
-                );
-            }
-        }
-    }
-}
-
 fn check_integrity(facts: &ChartFacts, texts: &[String], out: &mut FigureFindings<'_>) {
-    check_bar_axis(facts, out);
+    out.record(META_LOG_SCALE_BARS, eval_log_scale_bars(facts));
+    out.record(META_NON_ZERO_BASELINE, eval_non_zero_baseline(facts));
     let lefts: Vec<&AxisFacts> = facts
         .axes
         .iter()
@@ -266,17 +239,7 @@ fn check_integrity(facts: &ChartFacts, texts: &[String], out: &mut FigureFinding
             ),
         );
     }
-    if !facts.marks.is_empty() || facts.three_d {
-        out.apply(FindingId::ExtraDimensions);
-    }
-    if facts.three_d {
-        out.push(
-            FindingId::ExtraDimensions,
-            Tier::Bad,
-            "Draw the data in two dimensions; drop perspective and depth.",
-            "chart uses a 3D scene".to_string(),
-        );
-    }
+    out.record(META_EXTRA_DIMENSIONS, eval_extra_dimensions(facts));
     let diameter_scaled = facts.points.size_mode == Some(SizeMode::Diameter)
         || facts.points.size_exponent.is_some_and(|e| e > 0.75);
     if facts.points.sizes_vary {
@@ -304,36 +267,6 @@ fn check_integrity(facts: &ChartFacts, texts: &[String], out: &mut FigureFinding
         }
     }
     check_money_and_context(facts, texts, out);
-}
-
-fn same_panel(facts: &ChartFacts, a: usize, b: usize) -> bool {
-    if a == b {
-        return true;
-    }
-    match (facts.panels.get(a), facts.panels.get(b)) {
-        (Some(p), Some(q)) => overlap_ratio(p, q) > 0.9,
-        _ => false,
-    }
-}
-
-/// Panels that occupy distinct screen regions (layered charts repeat the same plot rect).
-fn distinct_panels(facts: &ChartFacts) -> Vec<&PageRect> {
-    let mut out: Vec<&PageRect> = Vec::new();
-    for p in &facts.panels {
-        if !out.iter().any(|q| overlap_ratio(p, q) > 0.9) {
-            out.push(p);
-        }
-    }
-    out
-}
-
-fn overlap_ratio(a: &PageRect, b: &PageRect) -> f64 {
-    let w = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
-    let h = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
-    if w <= 0.0 || h <= 0.0 {
-        return 0.0;
-    }
-    (w * h) / (a.width * a.height).max(f64::EPSILON)
 }
 
 /// Year span shown on a time-like axis, from year tick labels or a year-valued domain.
@@ -413,30 +346,8 @@ fn check_uncertainty(facts: &ChartFacts, texts: &[String], out: &mut FigureFindi
             );
         }
     }
-    if let Some(min) = facts.group_sizes.iter().min()
-        && mark(facts, &MarkKind::Violin) > 0
-    {
-        out.apply(FindingId::SparseViolin);
-        if *min < 15 {
-            out.push(
-                FindingId::SparseViolin,
-                Tier::Bad,
-                "Show the points (strip or beeswarm) when a group has fewer than 15 observations.",
-                format!("violin over {min} observations"),
-            );
-        }
-    }
-    if facts.points.count >= 1000 {
-        out.apply(FindingId::OverplottedScatter);
-        if facts.points.min_opacity > 0.75 {
-            out.push(
-                FindingId::OverplottedScatter,
-                Tier::Bad,
-                "Use transparency, smaller points, binning, or a 2D density for dense scatter plots.",
-                format!("{} opaque points", facts.points.count),
-            );
-        }
-    }
+    out.record(META_SPARSE_VIOLIN, eval_sparse_violin(facts));
+    out.record(META_OVERPLOTTED_SCATTER, eval_overplotted_scatter(facts));
     check_histograms(facts, out);
     check_density_bounds(facts, texts, out);
 }
@@ -1063,7 +974,11 @@ fn check_legends(facts: &ChartFacts, out: &mut FigureFindings<'_>) {
             width: legend.width,
             height: legend.height,
         };
-        if facts.panels.iter().any(|p| overlap_ratio(&rect, p) > 0.3) {
+        if facts
+            .panels
+            .iter()
+            .any(|p| overlap_ratio(&rect, p).value() > 0.3)
+        {
             out.push(
                 FindingId::LegendInsidePlot,
                 Tier::Bad,
