@@ -3,7 +3,7 @@ import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
 
 const REPO_URL = 'https://git.cafe/dynd/xpv';
-const siteUrl = new URL(process.env.XPV_DOCS_URL ?? 'https://xpv-docs.aagaardbs.workers.dev/');
+const siteUrl = new URL(process.env.XPV_DOCS_URL ?? 'https://xpv.dynd.ai/');
 
 export default defineConfig({
   site: siteUrl.origin,

@@ -12,8 +12,8 @@ requires-python = ">=3.10"
 keywords = ["visualization", "charts", "tables", "dataviz", "agents"]
 
 [project.urls]
-Homepage = "https://xpv-docs.aagaardbs.workers.dev/"
-Documentation = "https://xpv-docs.aagaardbs.workers.dev/"
+Homepage = "https://xpv.dynd.ai/"
+Documentation = "https://xpv.dynd.ai/"
 Repository = "https://git.cafe/dynd/xpv"
 
 [tool.maturin]
