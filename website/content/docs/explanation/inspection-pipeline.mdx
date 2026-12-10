@@ -16,7 +16,7 @@ flowchart LR
 
 ## Five runtime evaluators
 
-1. **`RuleEval::Chart` (42 findings)**: library-specific SVG/Canvas adapters (`vega`, `plotly`, `echarts`, `observable-plot`, `matplotlib`). For Vega Canvas renders, `probe_hook.js` twins the view with `view.toSVG()` so marks are measured accurately.
+1. **`RuleEval::Chart` (42 findings)**: library-specific SVG/Canvas adapters (`vega`, `plotly`, `echarts`, `uplot`, `observable-plot`, `matplotlib`). For Vega Canvas renders, `probe_hook.js` twins the view with `view.toSVG()`; for `uplot` and ESM `echarts/core`, it records `CanvasRenderingContext2D` and `Path2D` draw calls so marks, axes, and canvas text are measured without app changes.
 2. **`RuleEval::FigureTable` (8 findings)**: structural table checks on figure/rendered tables.
 3. **`RuleEval::DomTable` (5 findings)**: CSS border, alignment, and striping checks on HTML tables.
 4. **`RuleEval::Page` (7 findings)**: DOM and virtual Canvas text geometry (clipping, overlap, rotated ticks, whitespace, WCAG contrast).

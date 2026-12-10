@@ -1,6 +1,6 @@
 ---
 title: Inspect TypeScript and React views
-description: Audit Recharts, Observable Plot, ECharts, TanStack Table, AG Grid, and live local dev servers.
+description: Audit uPlot, ECharts (UMD and ESM), Plotly, Recharts, Observable Plot, TanStack Table, AG Grid, and live local dev servers.
 ---
 
 `xpv look` inspects `.ts`, `.tsx`, `.js`, `.jsx` files with TypeScript AST checks (`ast_ts.rs`) and renders live pages over `http(s)://` URLs with full DOM, SVG, Canvas, and table probing.
@@ -8,12 +8,16 @@ description: Audit Recharts, Observable Plot, ECharts, TanStack Table, AG Grid, 
 ## Choose source inspection vs live URL inspection
 
 - **Standalone `.ts`/`.js` scripts** that print HTML or SVG to stdout run directly via Node and render in Chrome CDP.
-- **`.tsx`/`.jsx` React components** run static AST checks directly; for full layout, font, contrast, and ECharts/Recharts DOM probing, point `xpv look` at your running preview URL or built HTML file:
+- **`.tsx`/`.jsx` React components** run static AST checks directly (including `Plotly.newPlot`/`Plotly.react`, `new uPlot`, `echarts.init`, and JSX chart components); for full layout, font, contrast, and live chart probing, point `xpv look` at your running preview URL or built HTML file:
 
 ```sh
 xpv look http://127.0.0.1:3000/charts/forecast --viewport 1440x900 --theme dark --format json
 ```
 
+## Runtime probing for ESM-bundled Canvas libraries
+
+In Next.js, Vite, and Webpack/Turbopack apps, `uplot` and tree-shaken `echarts/core` do not expose globals on `window`. Before page scripts run, `xpv` injects a lightweight `CanvasRenderingContext2D` + `Path2D` draw-call recorder via CDP so `.uplot` and `[_echarts_instance_]` figures still yield full semantic facts (axes, domains, gridlines, series lines/bars, legends, and positioned virtual texts) with zero app code changes.
+
 ## Supported TypeScript libraries
 
-`recharts`, `observable-plot`, `echarts` (including Canvas virtual text metrics), `tanstack-table`, `ag-grid`, `chartjs`, `nivo`, `d3`, `plotly`, and plain HTML/SVG tables.
+`uplot` (`.uplot` DOM + Canvas2D facts), `echarts` (UMD `window.echarts` and ESM `echarts/core` Canvas2D fallback), `plotly` (`plotly.js-dist-min` SVG facts + TS AST), `recharts`, `observable-plot`, `tanstack-table`, `ag-grid`, `chartjs`, `nivo`, `d3`, and plain HTML/SVG tables.
