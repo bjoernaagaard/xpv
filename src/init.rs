@@ -106,6 +106,88 @@ export function mountTrendChart(container: HTMLElement) {
     },
     Starter {
         lang: "ts",
+        lib: "uplot",
+        summary: "uPlot time-series chart with Okabe-Ito palette, single-direction grid, and source caption",
+        body: r##"import uPlot from "uplot";
+
+export function mountForecastChart(container: HTMLElement, data: uPlot.AlignedData) {
+  const plot = new uPlot(
+    {
+      title: "Day-ahead load forecast vs actual (GW)",
+      width: Math.max(container.clientWidth, 640),
+      height: 320,
+      scales: {
+        x: { time: true },
+        y: { range: (_u, _min, max) => [0, Math.ceil(max * 1.1)] },
+      },
+      axes: [
+        { label: "Time (UTC)", stroke: "#374151", grid: { show: false } },
+        { label: "Load (GW)", size: 64, stroke: "#374151", grid: { stroke: "#e5e7eb", width: 1 } },
+      ],
+      series: [
+        { label: "UTC" },
+        { label: "Actual", stroke: "#0072B2", width: 2.5, points: { show: false } },
+        { label: "Forecast", stroke: "#D55E00", width: 2, dash: [6, 4], points: { show: false } },
+      ],
+      legend: { show: true },
+    },
+    data,
+    container,
+  );
+  const caption = document.createElement("p");
+  caption.textContent = "Source: System operator telemetry, FY 2026 (GW).";
+  container.appendChild(caption);
+  return plot;
+}
+"##,
+    },
+    Starter {
+        lang: "ts",
+        lib: "plotly",
+        summary: "Plotly TypeScript horizontal bar chart with zero baseline, Okabe-Ito fill, and source note",
+        body: r##"import Plotly from "plotly.js-dist-min";
+
+export interface SegmentRow {
+  segment: string;
+  revenueM: number;
+}
+
+export function mountSegmentBar(container: HTMLElement, rows: SegmentRow[]) {
+  const sorted = [...rows].sort((a, b) => a.revenueM - b.revenueM);
+  const traces = [
+    {
+      type: "bar",
+      orientation: "h",
+      x: sorted.map((r) => r.revenueM),
+      y: sorted.map((r) => r.segment),
+      marker: { color: "#0072B2" },
+    },
+  ];
+  const layout = {
+    title: { text: "Annual revenue by segment ($M)" },
+    margin: { l: 110, r: 24, t: 56, b: 56 },
+    plot_bgcolor: "#ffffff",
+    paper_bgcolor: "#ffffff",
+    xaxis: { title: { text: "Revenue ($M)" }, rangemode: "tozero", showgrid: true, gridcolor: "#e5e7eb" },
+    yaxis: { title: { text: "" }, showgrid: false },
+    annotations: [
+      {
+        text: "Source: Internal finance ledger, FY 2026.",
+        xref: "paper",
+        yref: "paper",
+        x: 0,
+        y: -0.2,
+        showarrow: false,
+        font: { size: 11, color: "#57606a" },
+      },
+    ],
+  };
+  return Plotly.newPlot(container, traces, layout, { displayModeBar: false, responsive: true });
+}
+"##,
+    },
+    Starter {
+        lang: "ts",
         lib: "tanstack-table",
         summary: "TanStack Table with right-aligned tabular numerals, zero vertical rules, and source note",
         body: r##"import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";

@@ -164,7 +164,7 @@ struct InitArgs {
     /// Target language (`py` or `ts`).
     #[arg(long)]
     lang: Option<String>,
-    /// Target library (e.g. `recharts`, `observable-plot`, `echarts`, `tanstack-table`, `ag-grid`, `plotly`, `altair`, `great-tables`).
+    /// Target library (e.g. `recharts`, `observable-plot`, `echarts`, `uplot`, `plotly`, `tanstack-table`, `ag-grid`, `altair`, `great-tables`).
     #[arg(long)]
     lib: Option<String>,
     /// Output file path (prints to stdout when omitted).

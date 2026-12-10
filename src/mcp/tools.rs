@@ -119,10 +119,10 @@ struct BookRuleOutput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct StarterInitInput {
-    /// Target language (`py` or `ts`). Omit both `lang` and `lib` to list all 8 starters.
+    /// Target language (`py` or `ts`). Omit both `lang` and `lib` to list all bundled starters.
     #[serde(default)]
     lang: Option<String>,
-    /// Target library (`recharts`, `observable-plot`, `echarts`, `tanstack-table`, `ag-grid`, `plotly`, `altair`, `great-tables`).
+    /// Target library (`recharts`, `observable-plot`, `echarts`, `uplot`, `plotly`, `tanstack-table`, `ag-grid`, `altair`, `great-tables`).
     #[serde(default)]
     lib: Option<String>,
     /// Optional output file path inside project root; returns source text without writing when omitted.

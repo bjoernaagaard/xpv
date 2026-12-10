@@ -279,7 +279,7 @@ pub(crate) fn list_prompts() -> ListPromptsResult {
                     .with_required(true),
                 PromptArgument::new("lib")
                     .with_title("Library")
-                    .with_description("e.g. recharts, observable-plot, echarts, tanstack-table, ag-grid, plotly, altair, great-tables.")
+                    .with_description("e.g. recharts, observable-plot, echarts, uplot, plotly, tanstack-table, ag-grid, altair, great-tables.")
                     .with_required(true),
                 PromptArgument::new("goal")
                     .with_title("Chart Goal")

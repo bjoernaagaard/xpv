@@ -69,6 +69,8 @@ with tempfile.TemporaryDirectory() as tmp:
         ("ts", "recharts", "tsx"),
         ("ts", "observable-plot", "ts"),
         ("ts", "echarts", "ts"),
+        ("ts", "uplot", "ts"),
+        ("ts", "plotly", "ts"),
         ("ts", "tanstack-table", "tsx"),
         ("ts", "ag-grid", "tsx"),
         ("py", "plotly", "py"),
