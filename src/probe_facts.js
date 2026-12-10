@@ -950,6 +950,511 @@ function xpvMplFacts(svg) {
   return facts;
 }
 
+// ---------------------------------------------------------------- Canvas2D + uPlot
+
+function xpvIsTimeTick(text) {
+  const s = String(text || "").trim();
+  return /^\d{1,2}:\d{2}(?::\d{2})?$/.test(s) ||
+    /^\d{1,2}\s*(?:am|pm)\b/i.test(s) ||
+    /^\d{4}-\d{2}-\d{2}/.test(s) ||
+    /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/.test(s) ||
+    /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/i.test(s);
+}
+
+const xpvColorCache = new Map();
+let xpvColorCtx = null;
+function xpvNormalizeCssColor(color) {
+  if (!color || typeof color !== "string") return color;
+  if (!/^(?:ok)?(?:lab|lch)\(|^color\(/i.test(color.trim())) return color;
+  if (xpvColorCache.has(color)) return xpvColorCache.get(color);
+  try {
+    if (!xpvColorCtx) {
+      const c = document.createElement("canvas");
+      c.width = 1;
+      c.height = 1;
+      xpvColorCtx = c.getContext("2d", { willReadFrequently: true });
+    }
+    xpvColorCtx.clearRect(0, 0, 1, 1);
+    xpvColorCtx.fillStyle = color;
+    xpvColorCtx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = xpvColorCtx.getImageData(0, 0, 1, 1).data;
+    const out = a >= 254 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`;
+    xpvColorCache.set(color, out);
+    return out;
+  } catch (_) {
+    return color;
+  }
+}
+
+function xpvIsStrictNum(text) {
+  const s = String(text || "").trim();
+  return /^[+-−]?\s*[$€£¥]?\s*\d{1,3}(?:[,\s]\d{3})*(?:\.\d+)?\s*%?$/.test(s) ||
+    /^[+-−]?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(s);
+}
+
+function xpvCanvasFactsFromLog(root, canvas, opts = {}) {
+  const facts = xpvEmptyFacts();
+  if (opts.title) facts.title = opts.title;
+  if (opts.legend) facts.legend = opts.legend;
+  const log = canvas && window.__xpvCanvasLogs ? window.__xpvCanvasLogs.get(canvas) : null;
+  if (!canvas || !log) {
+    if (opts.panelRect && opts.panelRect.width > 10 && opts.panelRect.height > 10) {
+      facts.panels = [opts.panelRect];
+    }
+    return facts;
+  }
+
+  const cRect = xpvPageRect(canvas);
+  const sx = canvas.width > 0 && cRect.width > 0 ? canvas.width / cRect.width : 1;
+  const sy = canvas.height > 0 && cRect.height > 0 ? canvas.height / cRect.height : 1;
+  const px = (x) => cRect.x + x / sx;
+  const py = (y) => cRect.y + y / sy;
+  const pw = (w) => w / sx;
+  const ph = (h) => h / sy;
+  const toRect = (r) => ({ x: px(r.x), y: py(r.y), width: pw(r.width), height: ph(r.height) });
+
+  const texts = log.texts.map((t) => {
+    const x = px(t.x);
+    const y = py(t.y);
+    const width = pw(t.width);
+    const height = ph(t.height);
+    return {
+      text: t.text,
+      x,
+      y,
+      width,
+      height,
+      cx: x + width / 2,
+      cy: y + height / 2,
+      font_size_px: Math.max(1, t.fontSize / sy),
+      color: xpvNormalizeCssColor(t.color || "rgb(0, 0, 0)"),
+      rotation_deg: t.rotationDeg || 0,
+    };
+  });
+  for (const t of texts) {
+    facts.texts.push(t.text);
+    facts.virtual_texts.push({
+      text: t.text,
+      font_size_px: t.font_size_px,
+      color: t.color,
+      rotation_deg: t.rotation_deg,
+      role: "canvas",
+      x: t.x,
+      y: t.y,
+      width: t.width,
+      height: t.height,
+    });
+  }
+
+  const strokes = log.strokes.map((s) => {
+    const subpaths = s.subpaths.map((sp) => sp.map((p) => [px(p[0]), py(p[1])]));
+    const box = s.box ? toRect(s.box) : null;
+    const isOrtho = subpaths.length > 0 && subpaths.every((sp) => {
+      if (sp.length !== 2) return false;
+      const dx = Math.abs(sp[1][0] - sp[0][0]);
+      const dy = Math.abs(sp[1][1] - sp[0][1]);
+      return dx <= 2 || dy <= 2;
+    });
+    return {
+      color: xpvNormalizeCssColor(s.color),
+      lineWidth: s.lineWidth / sx,
+      dash: s.dash || [],
+      alpha: s.alpha,
+      curved: s.curved,
+      totalPts: s.totalPts,
+      arcs: s.arcs,
+      subpaths,
+      box,
+      isOrtho,
+    };
+  });
+
+  const fills = log.fills.map((f) => ({
+    color: xpvNormalizeCssColor(f.color),
+    alpha: f.alpha,
+    isRect: f.isRect,
+    rect: f.rect ? toRect(f.rect) : null,
+    box: f.box ? toRect(f.box) : null,
+    arcs: f.arcs,
+    curved: f.curved,
+    totalPts: f.totalPts,
+  }));
+
+  // 1. Determine the inner plot panel rect.
+  let panel = opts.panelRect && opts.panelRect.width > 10 && opts.panelRect.height > 10 ? opts.panelRect : null;
+  if (!panel) {
+    const hSegs = [];
+    const vSegs = [];
+    for (const s of strokes) {
+      if (!s.isOrtho) continue;
+      for (const [p0, p1] of s.subpaths) {
+        const dx = Math.abs(p1[0] - p0[0]);
+        const dy = Math.abs(p1[1] - p0[1]);
+        if (dy <= 2 && dx >= cRect.width * 0.35) {
+          hSegs.push({ x1: Math.min(p0[0], p1[0]), x2: Math.max(p0[0], p1[0]), y: (p0[1] + p1[1]) / 2 });
+        } else if (dx <= 2 && dy >= cRect.height * 0.35) {
+          vSegs.push({ y1: Math.min(p0[1], p1[1]), y2: Math.max(p0[1], p1[1]), x: (p0[0] + p1[0]) / 2 });
+        }
+      }
+    }
+    const left = hSegs.length ? Math.min(...hSegs.map((s) => s.x1)) : vSegs.length ? Math.min(...vSegs.map((s) => s.x)) : null;
+    const right = hSegs.length ? Math.max(...hSegs.map((s) => s.x2)) : vSegs.length ? Math.max(...vSegs.map((s) => s.x)) : null;
+    const top = vSegs.length
+      ? Math.min(...vSegs.map((s) => s.y1), ...(hSegs.length ? hSegs.map((s) => s.y) : []))
+      : hSegs.length ? Math.min(...hSegs.map((s) => s.y)) : null;
+    const bottom = vSegs.length
+      ? Math.max(...vSegs.map((s) => s.y2), ...(hSegs.length ? hSegs.map((s) => s.y) : []))
+      : hSegs.length ? Math.max(...hSegs.map((s) => s.y)) : null;
+    if (left !== null && right !== null && top !== null && bottom !== null && right - left > 20 && bottom - top > 20) {
+      panel = { x: left, y: top, width: right - left, height: bottom - top };
+    }
+  }
+  if (!panel) {
+    const dataBoxes = strokes.filter((s) => !s.isOrtho && s.totalPts >= 3 && s.box).map((s) => s.box);
+    if (dataBoxes.length) {
+      const x1 = Math.min(...dataBoxes.map((b) => b.x));
+      const y1 = Math.min(...dataBoxes.map((b) => b.y));
+      const x2 = Math.max(...dataBoxes.map((b) => b.x + b.width));
+      const y2 = Math.max(...dataBoxes.map((b) => b.y + b.height));
+      if (x2 - x1 > 20 && y2 - y1 > 20) panel = { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+    }
+  }
+  if (panel) facts.panels = [panel];
+
+  // 2. Classify fills (background, bars, points, areas, pie arcs).
+  for (const f of fills) {
+    if (!f.box) continue;
+    if (f.isRect && f.rect) {
+      const coversCanvas = f.rect.width >= cRect.width * 0.85 && f.rect.height >= cRect.height * 0.85;
+      const coversPanel = panel && f.rect.width >= panel.width * 0.85 && f.rect.height >= panel.height * 0.85;
+      if (coversCanvas || coversPanel) {
+        facts.background = f.color;
+        continue;
+      }
+      if (panel && xpvInside(f.rect, panel, 4) && f.rect.width >= 2 && f.rect.height >= 2) {
+        facts.bars.push({
+          x: f.rect.x,
+          y: f.rect.y,
+          width: f.rect.width,
+          height: f.rect.height,
+          fill: f.color,
+          opacity: f.alpha,
+          label: null,
+          value: null,
+          panel: 0,
+        });
+        xpvMark(facts, "bar");
+      }
+    } else if (panel && f.arcs >= 1 && f.box.width <= 30 && f.box.height <= 30 && xpvInside(f.box, panel, 4)) {
+      facts._pointRects = facts._pointRects || [];
+      facts._pointRects.push(f.box);
+      facts.points.count += 1;
+      facts.points.min_opacity = Math.min(facts.points.min_opacity, f.alpha);
+      xpvMark(facts, "point");
+    } else if (!panel && f.arcs >= 1 && f.box.width > 40) {
+      xpvMark(facts, "arc");
+    } else if (panel && f.totalPts >= 4 && f.arcs === 0 && xpvInside(f.box, panel, 4)) {
+      xpvMark(facts, "area");
+    }
+  }
+
+  // 3. Classify strokes (gridlines, spines, rules, data lines, stroked points).
+  let xGrid = false;
+  let xGridColor = null;
+  let yGrid = false;
+  let yGridColor = null;
+  let topBorder = false;
+  let bottomBorder = false;
+  let leftBorder = false;
+  let rightBorder = false;
+  const rules = [];
+
+  for (const s of strokes) {
+    if (!s.box) continue;
+    if (s.isOrtho) {
+      if (!panel) continue;
+      const isSingle = s.subpaths.length === 1;
+      for (const [p0, p1] of s.subpaths) {
+        const dx = Math.abs(p1[0] - p0[0]);
+        const dy = Math.abs(p1[1] - p0[1]);
+        if (dy <= 2 && dx >= panel.width * 0.8) {
+          const y = (p0[1] + p1[1]) / 2;
+          if (y < panel.y - 4 || y > panel.y + panel.height + 4) continue;
+          const onTop = Math.abs(y - panel.y) <= 2.5;
+          const onBottom = Math.abs(y - (panel.y + panel.height)) <= 2.5;
+          if (onTop && isSingle) topBorder = true;
+          else if (onBottom && isSingle) bottomBorder = true;
+          if (!onBottom) {
+            if (!onTop || !isSingle) {
+              yGrid = true;
+              if (!yGridColor) yGridColor = s.color;
+            }
+          }
+        } else if (dx <= 2 && dy >= panel.height * 0.8) {
+          const x = (p0[0] + p1[0]) / 2;
+          if (x < panel.x - 4 || x > panel.x + panel.width + 4) continue;
+          const onLeft = Math.abs(x - panel.x) <= 2.5;
+          const onRight = Math.abs(x - (panel.x + panel.width)) <= 2.5;
+          if (onLeft && isSingle) leftBorder = true;
+          else if (onRight && isSingle) rightBorder = true;
+          if (!onLeft) {
+            if (!onRight || !isSingle) {
+              xGrid = true;
+              if (!xGridColor) xGridColor = s.color;
+            }
+          }
+        } else if (dx <= 2 && dy >= 4 && dy < panel.height * 0.8) {
+          const r = { x: Math.min(p0[0], p1[0]), y: Math.min(p0[1], p1[1]), width: Math.max(1, dx), height: dy };
+          if (xpvInside(r, panel, 2)) rules.push(r);
+        }
+      }
+      continue;
+    }
+
+    if (panel && s.arcs >= 1 && s.box.width <= 30 && s.box.height <= 30 && xpvInside(s.box, panel, 4)) {
+      facts._pointRects = facts._pointRects || [];
+      facts._pointRects.push(s.box);
+      facts.points.count += 1;
+      facts.points.min_opacity = Math.min(facts.points.min_opacity, s.alpha);
+      xpvMark(facts, "point");
+      continue;
+    }
+
+    if (panel && s.totalPts >= 3 && xpvInside(s.box, panel, 6)) {
+      const slopes = [];
+      let endY = s.box.y + s.box.height / 2;
+      for (const sp of s.subpaths) {
+        for (let k = 1; k < sp.length; k++) {
+          const dx = sp[k][0] - sp[k - 1][0];
+          const dy = sp[k][1] - sp[k - 1][1];
+          if (Math.abs(dx) + Math.abs(dy) > 0.5) {
+            let a = Math.abs((Math.atan2(dy, dx) * 180) / Math.PI);
+            if (a > 90) a = 180 - a;
+            slopes.push(a);
+          }
+        }
+        if (sp.length) endY = sp[sp.length - 1][1];
+      }
+      facts.lines.push({
+        color: s.color,
+        width: s.lineWidth || 1,
+        curved: s.curved,
+        end_y: endY,
+        slopes: slopes.slice(0, 400),
+        points: s.totalPts,
+      });
+      xpvMark(facts, "line");
+    }
+  }
+  if (topBorder && bottomBorder && leftBorder && rightBorder) facts.frame = true;
+
+  // 4. Classify canvas texts into legend, axes, and title relative to `panel`.
+  if (panel) {
+    const used = new Set();
+
+    // Candidate legend swatches outside the plot area (for canvas-drawn legends like ECharts).
+    const swatches = [];
+    for (const s of strokes) {
+      if (!s.box || xpvInside(s.box, panel, 1)) continue;
+      if (s.box.width >= 6 && s.box.width <= 40 && s.box.height <= 24) {
+        swatches.push({
+          x: s.box.x,
+          y: s.box.y,
+          maxX: s.box.x + s.box.width,
+          maxY: s.box.y + s.box.height,
+          cy: s.box.y + s.box.height / 2,
+          color: s.color,
+        });
+      }
+    }
+    for (const f of fills) {
+      if (!f.box || xpvInside(f.box, panel, 1)) continue;
+      if (f.box.width >= 5 && f.box.width <= 36 && f.box.height >= 4 && f.box.height <= 24) {
+        swatches.push({
+          x: f.box.x,
+          y: f.box.y,
+          maxX: f.box.x + f.box.width,
+          maxY: f.box.y + f.box.height,
+          cy: f.box.y + f.box.height / 2,
+          color: f.color,
+        });
+      }
+    }
+
+    if (!facts.legend && swatches.length) {
+      const legItems = [];
+      const legBoxes = [];
+      for (const t of texts) {
+        if (xpvInside(t, panel, 1)) continue;
+        let bestSw = null;
+        let bestDist = Infinity;
+        for (const sw of swatches) {
+          const dy = Math.abs(sw.cy - t.cy);
+          const gap = t.x - sw.maxX;
+          if (dy <= 12 && gap >= -6 && gap <= 28 && gap < bestDist) {
+            bestDist = gap;
+            bestSw = sw;
+          }
+        }
+        if (bestSw) {
+          used.add(t);
+          legItems.push({ text: t.text, color: bestSw.color });
+          legBoxes.push({ x: bestSw.x, y: Math.min(bestSw.y, t.y), maxX: t.x + t.width, maxY: Math.max(bestSw.maxY, t.y + t.height) });
+        }
+      }
+      if (legItems.length) {
+        const lx1 = Math.min(...legBoxes.map((b) => b.x));
+        const ly1 = Math.min(...legBoxes.map((b) => b.y));
+        const lx2 = Math.max(...legBoxes.map((b) => b.maxX));
+        const ly2 = Math.max(...legBoxes.map((b) => b.maxY));
+        facts.legend = xpvLegendFromItems(legItems, { x: lx1, y: ly1, width: lx2 - lx1, height: ly2 - ly1 });
+      }
+    }
+
+    const buildAxis = (dim, side, tickItems, titleText, grid, gridColor) => {
+      const sorted = tickItems.slice().sort((a, b) => (dim === "x" ? a.cx - b.cx : a.cy - b.cy));
+      const labels = sorted.map((t) => ({ text: t.text, x: t.cx, y: t.cy }));
+      const timeCount = sorted.filter((t) => xpvIsTimeTick(t.text)).length;
+      const nums = sorted
+        .filter((t) => !xpvIsTimeTick(t.text) && xpvIsStrictNum(t.text))
+        .map((t) => xpvNum(t.text))
+        .filter(Number.isFinite);
+      let scale = "band";
+      if (sorted.length > 0 && timeCount * 2 >= sorted.length) {
+        scale = "time";
+      } else if (nums.length >= 2 && nums.length * 2 >= sorted.length) {
+        scale = xpvTickScale(labels, dim);
+      }
+      return {
+        dim,
+        side,
+        panel: 0,
+        scale,
+        domain: (scale === "linear" || scale === "log") && nums.length >= 2 ? [Math.min(...nums), Math.max(...nums)] : null,
+        domain_from_ticks: true,
+        title: titleText || null,
+        ticks: sorted.length,
+        labels: sorted.map((t) => t.text),
+        label_positions: labels,
+        grid,
+        grid_color: gridColor,
+      };
+    };
+
+    // Left Y-axis ticks & title.
+    const leftZone = texts.filter((t) => !used.has(t) && t.x + t.width <= panel.x + 12 && t.cy >= panel.y - 12 && t.cy <= panel.y + panel.height + 12);
+    const leftRotated = leftZone.filter((t) => t.rotation_deg >= 45);
+    const leftTicks = leftZone.filter((t) => t.rotation_deg < 45);
+    let leftTitle = leftRotated.length ? leftRotated.map((t) => t.text).join(" ") : null;
+    leftZone.forEach((t) => used.add(t));
+    // ECharts places yAxis.name horizontally right above the left Y-axis top.
+    if (!leftTitle) {
+      const topUnit = texts.find((t) =>
+        !used.has(t) &&
+        t.y + t.height <= panel.y + 8 &&
+        t.y >= panel.y - 34 &&
+        t.x <= panel.x + 30 &&
+        t.x + t.width >= panel.x - 50 &&
+        !xpvIsStrictNum(t.text) &&
+        !xpvIsTimeTick(t.text)
+      );
+      if (topUnit) {
+        leftTitle = topUnit.text;
+        used.add(topUnit);
+      }
+    }
+    if (leftTicks.length || leftTitle) {
+      facts.axes.push(buildAxis("y", "left", leftTicks, leftTitle, yGrid, yGridColor));
+    }
+
+    // Right Y-axis ticks & title (dual-axis).
+    const rightZone = texts.filter((t) => !used.has(t) && t.x >= panel.x + panel.width - 12 && t.cy >= panel.y - 12 && t.cy <= panel.y + panel.height + 12);
+    const rightRotated = rightZone.filter((t) => t.rotation_deg >= 45);
+    const rightTicks = rightZone.filter((t) => t.rotation_deg < 45);
+    let rightTitle = rightRotated.length ? rightRotated.map((t) => t.text).join(" ") : null;
+    if (rightTicks.length >= 2 || rightTitle) {
+      rightZone.forEach((t) => used.add(t));
+      facts.axes.push(buildAxis("y", "right", rightTicks, rightTitle, false, null));
+    }
+
+    // Bottom X-axis ticks & title (collapse multi-line tick labels sharing the same column).
+    const bottomZone = texts.filter((t) => !used.has(t) && t.y >= panel.y + panel.height - 6 && t.cx >= panel.x - 28 && t.cx <= panel.x + panel.width + 28);
+    if (bottomZone.length) {
+      bottomZone.forEach((t) => used.add(t));
+      const minY = Math.min(...bottomZone.map((t) => t.y));
+      const topRow = bottomZone.filter((t) => t.y - minY <= 12);
+      const belowRow = bottomZone.filter((t) => t.y - minY > 12);
+      // Items aligned vertically under a topRow tick are line-2 of multi-line ticks (e.g. uPlot dates).
+      const xTicks = topRow.map((t) => ({ ...t }));
+      const titleCandidates = [];
+      for (const b of belowRow) {
+        const parent = xTicks.find((t) => Math.abs(t.cx - b.cx) <= 14);
+        if (parent) {
+          parent.text = `${parent.text} ${b.text}`;
+        } else {
+          titleCandidates.push(b);
+        }
+      }
+      const xTitle = titleCandidates.length === 1 ? titleCandidates[0].text : null;
+      facts.axes.push(buildAxis("x", "bottom", xTicks, xTitle, xGrid, xGridColor));
+    }
+
+    // Title from remaining top-of-chart text if not already set.
+    if (!facts.title) {
+      const topTexts = texts
+        .filter((t) => !used.has(t) && t.y + t.height <= panel.y + 4)
+        .sort((a, b) => b.font_size_px - a.font_size_px || a.y - b.y);
+      if (topTexts.length) facts.title = topTexts[0].text;
+    }
+  }
+
+  xpvCountBoxes(facts, rules);
+  xpvCountErrorBars(facts, rules);
+  xpvFinishPoints(facts);
+  xpvLabelBars(facts);
+  return facts;
+}
+
+function xpvUplotFacts(root) {
+  const titleEl = root.querySelector(".u-title");
+  const title = titleEl ? titleEl.textContent.trim() || null : null;
+  const overEl = root.querySelector(".u-over");
+  const panelRect = overEl ? xpvPageRect(overEl) : null;
+
+  let legend = null;
+  const legendEl = root.querySelector(".u-legend");
+  if (legendEl) {
+    const rows = Array.from(legendEl.querySelectorAll("tr.u-series"));
+    const items = [];
+    rows.forEach((row, idx) => {
+      if (row.classList.contains("u-off")) return;
+      const labelEl = row.querySelector(".u-label");
+      const text = labelEl ? labelEl.textContent.trim() : "";
+      if (!text) return;
+      const markerEl = row.querySelector(".u-marker");
+      let color = null;
+      if (markerEl) {
+        const inlineBorder = markerEl.style.borderColor;
+        const inlineBg = markerEl.style.backgroundColor;
+        const cs = getComputedStyle(markerEl);
+        const bw = parseFloat(cs.borderTopWidth) || parseFloat(cs.borderWidth) || 0;
+        if (inlineBorder) color = cs.borderTopColor || inlineBorder;
+        else if (inlineBg) color = cs.backgroundColor || inlineBg;
+        else if (bw > 0 && cs.borderTopColor && !/rgba\([^)]*,\s*0\)/.test(cs.borderTopColor)) color = cs.borderTopColor;
+      } else if (labelEl && labelEl.style.color) {
+        color = getComputedStyle(labelEl).color;
+      }
+      // uPlot renders series[0] (the X-axis cursor row) first with an empty marker.
+      if (idx === 0 && !color && rows.length > 1) return;
+      items.push({ text, color });
+    });
+    legend = xpvLegendFromItems(items, xpvPageRect(legendEl));
+  }
+
+  const canvas = root.querySelector(".u-wrap canvas") || root.querySelector("canvas");
+  return xpvCanvasFactsFromLog(root, canvas, { title, panelRect, legend });
+}
+
 // ---------------------------------------------------------------- pixels (canvas, img)
 
 // Distinct chromatic colours covering at least `minShare` of the drawn area.
@@ -1017,6 +1522,7 @@ function xpvChartFacts(root, backend) {
     if (backend === "vega") return root.querySelector("svg") ? xpvVegaFacts(root) : null;
     if (backend === "plotly") return xpvPlotlyFacts(root);
     if (backend === "echarts") return xpvEchartsFacts(root);
+    if (backend === "uplot") return xpvUplotFacts(root);
     if (backend === "observable-plot") return xpvPlotFacts(root);
     if (backend === "matplotlib") return xpvMplFacts(root);
   } catch (err) {

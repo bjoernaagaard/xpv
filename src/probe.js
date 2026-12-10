@@ -251,6 +251,7 @@
   for (const el of document.querySelectorAll(".js-plotly-plot")) addFigure(el, kindOfHost(el), "plotly");
   for (const el of document.querySelectorAll(".vega-embed")) addFigure(el, kindOfHost(el), "vega");
   for (const el of document.querySelectorAll("[_echarts_instance_]")) addFigure(el, kindOfHost(el), "echarts");
+  for (const el of document.querySelectorAll(".uplot")) addFigure(el, "canvas", "uplot");
   for (const el of document.querySelectorAll(".recharts-wrapper")) addFigure(el, "svg", "recharts");
   for (const el of document.querySelectorAll("svg[class^='plot-'], svg[class*=' plot-'], figure[class^='plot-']")) {
     addFigure(el, "svg", "observable-plot");
@@ -473,11 +474,33 @@
     }
   });
 
-  // Canvas charts and raster images expose no marks: read their colours from pixels.
+  // Canvas charts and raster images expose no SVG marks: prefer exact series colours
+  // when the backend adapter extracted lines/bars, otherwise read pixels.
   figureRoots.forEach((root, fi) => {
     const f = figures[fi];
     const sources = [];
     if (f.twin) return;
+    if (f.kind === "canvas" && f.facts) {
+      const seriesColors = new Map();
+      const panelW = (f.facts.panels && f.facts.panels[0] && f.facts.panels[0].width) || f.width || 400;
+      for (const l of f.facts.lines || []) {
+        if (!l.color || isTransparent(l.color) || l.color === "none") continue;
+        const area = Math.max(1, (l.width || 2) * panelW);
+        seriesColors.set(l.color, (seriesColors.get(l.color) || 0) + area);
+      }
+      for (const b of f.facts.bars || []) {
+        if (!b.fill || isTransparent(b.fill) || b.fill === "none") continue;
+        const area = Math.max(1, (b.width || 10) * (b.height || 10));
+        seriesColors.set(b.fill, (seriesColors.get(b.fill) || 0) + area);
+      }
+      if (seriesColors.size > 0) {
+        const sel = selectorOf(root.querySelector("canvas") || root);
+        for (const [color, area] of seriesColors) {
+          paletteColors.push({ color, selector: sel, area, figure: fi });
+        }
+        return;
+      }
+    }
     if (f.kind === "canvas") sources.push(...(root.tagName.toLowerCase() === "canvas" ? [root] : root.querySelectorAll("canvas")));
     if (f.kind === "img") sources.push(root);
     if (f.kind === "svg") sources.push(...root.querySelectorAll("image"));
