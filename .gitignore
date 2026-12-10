@@ -1,5 +1,6 @@
 /target
 *.png
+!website/app/og.png/
 .venv
 __pycache__
 node_modules
