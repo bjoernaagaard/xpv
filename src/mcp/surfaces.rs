@@ -1,21 +1,17 @@
-//! MCP resources, resource templates, embedded SEP-2640 skills, prompts, and
-//! argument completions for `xpv`.
+//! MCP resources, resource templates, prompts, and argument completions for `xpv`.
 
 use rmcp::ErrorData as McpError;
 use rmcp::model::{
     Annotations, CacheScope, CompleteRequestParams, CompleteResult, CompletionInfo,
-    GetPromptRequestParams, GetPromptResult, GetSkillResult, ListPromptsResult,
-    ListResourceTemplatesResult, ListResourcesResult, ListSkillsResult, Prompt, PromptArgument,
-    PromptMessage, ReadResourceResult, Reference, Resource, ResourceContents, ResourceTemplate,
-    Role, Skill, SkillFrontmatter, SkillResource, SkillResources,
+    GetPromptRequestParams, GetPromptResult, ListPromptsResult, ListResourceTemplatesResult,
+    ListResourcesResult, Prompt, PromptArgument, PromptMessage, ReadResourceResult, Reference,
+    Resource, ResourceContents, ResourceTemplate, Role,
 };
 use serde::Serialize;
 
 use crate::catalog::BookCatalog;
 use crate::init::{bundled_starters, find_starter};
 
-pub(crate) const SKILL_URI: &str = "skill://xpv/SKILL.md";
-const SKILL_MD: &str = include_str!("../../skills/xpv/SKILL.md");
 const STATIC_CACHE_TTL_MS: u64 = 3_600_000;
 
 const VERSION_URI: &str = "xpv://version";
@@ -41,42 +37,7 @@ fn assistant_annotations(priority: f32) -> Annotations {
         .with_audience(vec![Role::Assistant])
 }
 
-/// Builds the embedded SEP-2640 skill descriptor for `xpv`.
-pub(crate) fn embedded_skill() -> Skill {
-    let description = "Inspect, compare, and fix charts, tables, and visual dashboards with \
-        xpv's headless Chrome renderer, WCAG/CVD color probe, Python/TypeScript AST checks, \
-        and 19-book visualization catalog.";
-    let frontmatter = SkillFrontmatter::new("xpv", description);
-    let manifest = SkillResource::from_bytes(SKILL_URI, SKILL_MD.as_bytes());
-    Skill::new(
-        SKILL_URI,
-        frontmatter,
-        SkillResources::Files(vec![manifest]),
-    )
-}
-
-/// Handles SEP-2640 `skills/list`.
-pub(crate) fn list_skills() -> ListSkillsResult {
-    let mut result = ListSkillsResult::with_all_items(vec![embedded_skill()]);
-    result.ttl_ms = Some(STATIC_CACHE_TTL_MS);
-    result.cache_scope = Some(CacheScope::Public);
-    result
-}
-
-/// Handles SEP-2640 `skills/get`.
-pub(crate) fn get_skill(uri: &str) -> Result<GetSkillResult, McpError> {
-    if uri != SKILL_URI {
-        return Err(McpError::invalid_params(
-            format!("xpv-mcp: unknown skill URI '{uri}' (expected '{SKILL_URI}')"),
-            None,
-        ));
-    }
-    Ok(GetSkillResult::new(embedded_skill())
-        .with_ttl_ms(STATIC_CACHE_TTL_MS)
-        .with_cache_scope(CacheScope::Public))
-}
-
-/// Lists static MCP resources (including the embedded skill resource).
+/// Lists static MCP resources.
 pub(crate) fn list_resources() -> ListResourcesResult {
     let resources = vec![
         Resource::new(VERSION_URI, "version")
@@ -116,12 +77,6 @@ pub(crate) fn list_resources() -> ListResourcesResult {
             )
             .with_mime_type("application/json")
             .with_annotations(assistant_annotations(0.8)),
-        Resource::new(SKILL_URI, "xpv-skill")
-            .with_title("xpv Agent Skill")
-            .with_description("Visual inspection workflow instructions for xpv (SEP-2640).")
-            .with_mime_type("text/markdown")
-            .with_size(u64::try_from(SKILL_MD.len()).unwrap_or(0))
-            .with_annotations(assistant_annotations(0.9)),
     ];
     let mut result = ListResourcesResult::with_all_items(resources);
     result.ttl_ms = Some(STATIC_CACHE_TTL_MS);
@@ -158,7 +113,7 @@ pub(crate) fn list_resource_templates() -> ListResourceTemplatesResult {
     result
 }
 
-/// Reads any static resource, embedded skill, or template-matched URI.
+/// Reads any static resource or template-matched URI.
 pub(crate) fn read_resource(uri: &str) -> Result<ReadResourceResult, McpError> {
     match uri {
         VERSION_URI => Ok(text_resource(
@@ -166,7 +121,6 @@ pub(crate) fn read_resource(uri: &str) -> Result<ReadResourceResult, McpError> {
             "text/plain",
             env!("CARGO_PKG_VERSION").to_string(),
         )),
-        SKILL_URI => Ok(text_resource(uri, "text/markdown", SKILL_MD.to_string())),
         BOOKS_URI => Ok(text_resource(
             uri,
             "application/json",

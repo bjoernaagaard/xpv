@@ -81,7 +81,6 @@ function introspectMcp(bin) {
       { id: 3, method: 'resources/list', params: { _meta: meta } },
       { id: 4, method: 'resources/templates/list', params: { _meta: meta } },
       { id: 5, method: 'prompts/list', params: { _meta: meta } },
-      { id: 6, method: 'skills/list', params: { _meta: meta } },
       { id: 7, method: 'resources/read', params: { uri: 'xpv://conflicts', _meta: meta } },
     ];
     const input = requests.map((r) => JSON.stringify({ jsonrpc: '2.0', ...r })).join('\n') + '\n';
@@ -108,7 +107,6 @@ function introspectMcp(bin) {
       resources: byId.get(3)?.resources ?? [],
       templates: byId.get(4)?.resourceTemplates ?? [],
       prompts: byId.get(5)?.prompts ?? [],
-      skills: byId.get(6)?.skills ?? [],
       conflicts: Array.isArray(parsedConflicts) ? parsedConflicts : (parsedConflicts.conflicts ?? []),
     };
   } finally {
@@ -543,7 +541,7 @@ function generateMcp(mcp) {
       description: `Live MCP 2026-07-28 inventory for xpv mcp: ${mcp.tools.length} tools, ${mcp.resources.length} resources, ${mcp.templates.length} templates, and ${mcp.prompts.length} prompts.`,
       editUrl: 'https://git.cafe/dynd/xpv/blob/main/src/mcp/mod.rs',
     },
-    `\`xpv mcp\` implements MCP \`2026-07-28\` (\`server/discover\`, SEP-2640 skills, SEP-2663 async tasks, structured \`outputSchema\`) plus legacy \`2025-11-25\` \`initialize\` compatibility.
+    `\`xpv mcp\` implements MCP \`2026-07-28\` (\`server/discover\`, self-contained instructions, SEP-2663 async tasks, structured \`outputSchema\`) plus legacy \`2025-11-25\` \`initialize\` compatibility.
 
 ## Supported versions
 
@@ -601,10 +599,6 @@ ${resRows.join('\n')}
 | Template | MIME type | Description |
 | --- | --- | --- |
 ${tplRows.join('\n')}
-
-## SEP-2640 Skills
-
-${mcp.skills.map((s) => `- \`${s.uri}\`: ${s.description ?? s.name ?? ''}`).join('\n')}
 `,
   );
 

@@ -28,11 +28,10 @@ use hyper_util::rt::TokioIo;
 use rmcp::ErrorData as McpError;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CancelTaskParams, CompleteRequestParams,
-    CompleteResult, GetPromptRequestParams, GetPromptResponse, GetSkillRequestParams,
-    GetSkillResult, GetTaskParams, GetTaskResult, Implementation, ListPromptsResult,
-    ListResourceTemplatesResult, ListResourcesResult, ListSkillsResult, ListToolsResult,
-    PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
-    ServerCapabilities, ServerConfig, UpdateTaskParams,
+    CompleteResult, GetPromptRequestParams, GetPromptResponse, GetTaskParams, GetTaskResult,
+    Implementation, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
+    ListToolsResult, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams,
+    ReadResourceResponse, ServerCapabilities, ServerConfig, UpdateTaskParams,
 };
 use rmcp::service::{RequestContext, RoleServer, ServerInitializeError};
 use rmcp::task_manager::TaskManager;
@@ -146,7 +145,6 @@ impl ServerHandler for XpvMcpServer {
             .enable_resources()
             .enable_prompts()
             .enable_completions()
-            .enable_skills()
             .enable_tasks()
             .build();
         let mut info = Implementation::new("xpv", env!("CARGO_PKG_VERSION"));
@@ -223,22 +221,6 @@ impl ServerHandler for XpvMcpServer {
         std::future::ready(surfaces::complete(&request))
     }
 
-    fn list_skills(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<ListSkillsResult, McpError>> + Send + '_ {
-        std::future::ready(Ok(surfaces::list_skills()))
-    }
-
-    fn get_skill(
-        &self,
-        request: GetSkillRequestParams,
-        _context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<GetSkillResult, McpError>> + Send + '_ {
-        std::future::ready(surfaces::get_skill(&request.uri))
-    }
-
     fn get_task(
         &self,
         request: GetTaskParams,
@@ -272,18 +254,21 @@ impl ServerHandler for XpvMcpServer {
 }
 
 fn server_instructions() -> String {
-    format!(
-        "xpv inspects rendered charts, tables, dashboards, and Python/TypeScript source files \
-         against 19 visualization and typography books using headless Chrome DOM/SVG/pixel checks, \
-         WCAG/CVD color science, and AST rules.\n\
-         - Call `look_inspect` to render and audit a target; it returns both structured defects \
-           and the inline PNG screenshot (pass `background: true` on task-capable clients for async renders).\n\
-         - Fix every `wrong` defect first, then `bad`, then `ugly`, and verify visual deltas with `look_compare`.\n\
-         - Call `color_check` to validate palettes for WCAG 2.1 contrast, OKLCH saturation, and CVD collisions.\n\
-         - Call `starter_init` or read `xpv://starters/{{lang}}/{{lib}}`, `xpv://rules/{{id}}`, \
-           `xpv://conflicts`, and `{}`.",
-        surfaces::SKILL_URI
-    )
+    "xpv inspects rendered charts, tables, dashboards, and Python/TypeScript source files \
+     against 19 visualization and typography books using headless Chrome DOM/SVG/pixel checks, \
+     WCAG/CVD color science, and AST rules. Every workflow runs directly through this server's \
+     tools.\n\
+     - Call `look_inspect(target, viewport, theme)` to render and audit a local file or URL; it \
+       returns structured defects plus the inline PNG screenshot (pass `background: true` on \
+       task-capable clients for async renders, or `static_only: true` for Python/TS AST only).\n\
+     - Fix every `wrong` defect first, then `bad`, then `ugly`. Save a before screenshot and \
+       verify visual deltas with `look_compare(before, after, include_images=true)`.\n\
+     - Call `color_check(colors, background)` to validate palettes for WCAG 2.1 contrast, OKLCH \
+       saturation, and CVD collisions.\n\
+     - Call `book_rule(id|query|tier|workflow)` for 19-book citations, and `starter_init(lang, \
+       lib)` to scaffold zero-defect starters (also readable at `xpv://starters/{lang}/{lib}`, \
+       `xpv://rules/{id}`, and `xpv://conflicts`)."
+        .to_string()
 }
 
 /// Runs the `xpv` MCP server on a dedicated Tokio runtime (stdio or Streamable HTTP).

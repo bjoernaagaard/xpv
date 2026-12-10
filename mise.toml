@@ -134,7 +134,9 @@ with tempfile.TemporaryDirectory() as tmp:
         disc = call_2026(mcp_proc, 1, "server/discover")
         assert "2026-07-28" in disc["result"]["supportedVersions"], disc
         exts = disc["result"]["capabilities"]["extensions"]
-        assert "io.modelcontextprotocol/skills" in exts and "io.modelcontextprotocol/tasks" in exts, exts
+        assert "io.modelcontextprotocol/tasks" in exts and "io.modelcontextprotocol/skills" not in exts, exts
+        instr = disc["result"].get("instructions", "")
+        assert "skill://" not in instr and "SKILL.md" not in instr, instr
 
         tools_res = call_2026(mcp_proc, 2, "tools/list")["result"]["tools"]
         tool_names = {tool["name"] for tool in tools_res}
@@ -177,13 +179,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 break
             time.sleep(0.05)
 
-        skills = call_2026(mcp_proc, 11, "skills/list")["result"]["skills"]
-        assert any(s["uri"] == "skill://xpv/SKILL.md" for s in skills), skills
-        skill_one = call_2026(mcp_proc, 12, "skills/get", {"uri": "skill://xpv/SKILL.md"})["result"]["skill"]
-        assert skill_one["frontmatter"]["name"] == "xpv"
-
         res_list = call_2026(mcp_proc, 13, "resources/list")["result"]["resources"]
         assert any(r["uri"] == "xpv://books" for r in res_list)
+        assert not any(r["uri"].startswith("skill://") for r in res_list), res_list
         starter_doc = call_2026(mcp_proc, 14, "resources/read", {"uri": "xpv://starters/py/plotly"})["result"]["contents"][0]["text"]
         assert "plotly.express" in starter_doc
 
