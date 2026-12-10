@@ -19,6 +19,12 @@ if [ ! -x "$BIN" ]; then
   cargo build --release --quiet --bin xpv
 fi
 export XPV_BIN="$(realpath "$BIN")"
+if [ -z "${XPV_CHROME:-}" ] && ! chrome --version >/dev/null 2>&1; then
+  CHROME_CANDIDATE="${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs/http-chrome-for-testing/latest/chrome-linux64/chrome"
+  if [ -x "$CHROME_CANDIDATE" ]; then
+    export XPV_CHROME="$CHROME_CANDIDATE"
+  fi
+fi
 cd website
 npm ci
 npm run build
