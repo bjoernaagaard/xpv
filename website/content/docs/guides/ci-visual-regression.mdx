@@ -1,0 +1,26 @@
+---
+title: Visual regression gating in CI
+description: Gate pull requests on summary.wrong and summary.total, compare baseline PNGs, and record JSONL inspection sessions.
+---
+
+## Gate on JSON summary counts
+
+`xpv look` returns exit code `0` whenever rendering succeeds, even when defects are found. Parse `--format json` in CI to enforce your tier policy:
+
+```sh title="Fail CI on any wrong defect"
+xpv look report.html --viewport 1280x720 --format json | python3 -c '
+import json, sys
+rep = json.load(sys.stdin)
+assert rep["summary"]["wrong"] == 0, rep["defects"]
+'
+```
+
+## Track regressions across commits
+
+1. Commit or archive a baseline screenshot (`baseline.png`).
+2. Run `xpv look report.html --compare baseline.png --session .xpv-session.jsonl --format json`.
+3. Inspect `compare.changed_pixel_ratio` and `compare.mean_abs_diff` (per-channel threshold `> 4`) to spot unintended rendering drift.
+
+## Configure Chrome in CI
+
+`xpv` checks `XPV_CHROME` first, then `chrome`, `google-chrome`, `google-chrome-stable`, `chromium`, and `chromium-browser` on `PATH`. On runners without Chrome, pass `--static-only` to run the 10 tree-sitter AST checks.

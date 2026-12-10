@@ -1,0 +1,25 @@
+---
+title: Audit palettes for WCAG and CVD
+description: Check hex palettes for WCAG 2.1 contrast, OKLCH oversaturation, and Machado 2009 deuteranomaly, protanomaly, and tritanomaly collisions.
+---
+
+`xpv` evaluates color palettes both automatically during `xpv look` and directly through the MCP `color_check` tool (without launching Chrome).
+
+<ColorSwatchBar />
+
+## Run `color_check` through MCP
+
+```json title="tools/call color_check"
+{
+  "name": "color_check",
+  "arguments": {
+    "colors": ["#d62728", "#2ca02c"],
+    "background": "#ffffff"
+  }
+}
+```
+
+`color_check` returns:
+- `looks_sequential`: whether lightness ramps monotonically like a sequential scale.
+- Per-swatch OKLCH (`L`, `C`, `H`), `oversaturated_fill` flag, and WCAG 2.1 contrast ratio (`fail`, `aa-large-or-ui`, `aa-normal`, `aaa-normal`).
+- Pairwise OKLab distances under normal vision plus Machado 2009 severity-0.8 `deuteranomaly`, `protanomaly`, and `tritanomaly`, summarized in `collision_count`.

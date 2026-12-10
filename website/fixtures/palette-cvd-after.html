@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Forecast vs Actual Load (Fixed)</title>
+<style>
+  body { margin: 0; padding: 24px; background: #ffffff; font-family: system-ui, sans-serif; color: #0f172a; }
+  figure { margin: 0; max-width: 760px; }
+  h1 { font-size: 18px; margin: 0 0 4px 0; }
+  .sub { font-size: 13px; color: #475569; margin: 0 0 12px 0; }
+  figcaption { font-size: 12px; color: #475569; margin-top: 8px; }
+</style>
+</head>
+<body>
+<figure data-xpv-case="palette-cvd-after">
+  <h1>Day-ahead forecast tracks actual load within 3.1% across all hours</h1>
+  <p class="sub">Okabe-Ito Blue (#0072B2) vs Vermilion (#D55E00) with direct endpoint labels</p>
+  <svg width="720" height="290" viewBox="0 0 720 290" role="img" aria-label="CVD-safe line chart">
+    <rect x="0" y="0" width="720" height="290" fill="#ffffff"/>
+    <g stroke="#e2e8f0" stroke-width="1">
+      <line x1="60" y1="36" x2="620" y2="36"/>
+      <line x1="60" y1="106" x2="620" y2="106"/>
+      <line x1="60" y1="176" x2="620" y2="176"/>
+      <line x1="60" y1="246" x2="620" y2="246"/>
+    </g>
+    <g font-size="12" fill="#475569" text-anchor="end">
+      <text x="50" y="40">600</text>
+      <text x="50" y="110">400</text>
+      <text x="50" y="180">200</text>
+      <text x="50" y="250">0</text>
+    </g>
+    <polyline fill="none" stroke="#0072B2" stroke-width="3" points="60,196 172,146 284,88 396,112 508,70 620,96"/>
+    <polyline fill="none" stroke="#D55E00" stroke-width="3" stroke-dasharray="7 4" points="60,206 172,158 284,102 396,124 508,84 620,114"/>
+    <text x="630" y="96" font-size="12" font-weight="600" fill="#0072B2">Actual</text>
+    <text x="630" y="118" font-size="12" font-weight="600" fill="#b44c00">Forecast</text>
+    <g font-size="12" fill="#475569" text-anchor="middle">
+      <text x="60" y="272">00:00</text>
+      <text x="284" y="272">08:00</text>
+      <text x="508" y="272">16:00</text>
+      <text x="620" y="272">23:00</text>
+    </g>
+  </svg>
+  <figcaption>Source: Nordic zone hourly telemetry, 2026-12-09 (MW).</figcaption>
+</figure>
+</body>
+</html>

@@ -1,0 +1,151 @@
+@import "tailwindcss" source(none);
+@source "../app";
+@source "../components";
+@source "../content";
+@source "../lib";
+@source ".";
+@import "fumadocs-ui/css/neutral.css";
+@import "fumadocs-ui/css/preset.css";
+
+:root {
+  color-scheme: light;
+  --color-fd-background: #fafaf9;
+  --color-fd-foreground: #0f172a;
+  --color-fd-muted: #f1f5f9;
+  --color-fd-muted-foreground: #475569;
+  --color-fd-popover: #ffffff;
+  --color-fd-popover-foreground: #0f172a;
+  --color-fd-card: #ffffff;
+  --color-fd-card-foreground: #0f172a;
+  --color-fd-border: #e2e8f0;
+  --color-fd-primary: var(--xp-accent-light, #0f766e);
+  --color-fd-primary-foreground: var(--xp-accent-fg-light, #ffffff);
+  --color-fd-secondary: #f1f5f9;
+  --color-fd-secondary-foreground: #0f172a;
+  --color-fd-accent: #f1f5f9;
+  --color-fd-accent-foreground: #0f172a;
+  --color-fd-ring: var(--xp-accent-light, #0f766e);
+}
+
+.dark {
+  color-scheme: dark;
+  --color-fd-background: #0b0d10;
+  --color-fd-foreground: #f1f5f9;
+  --color-fd-muted: #14181f;
+  --color-fd-muted-foreground: #94a3b8;
+  --color-fd-popover: #11151c;
+  --color-fd-popover-foreground: #f1f5f9;
+  --color-fd-card: #11151c;
+  --color-fd-card-foreground: #f1f5f9;
+  --color-fd-border: #1e2530;
+  --color-fd-primary: var(--xp-accent-dark, #2dd4bf);
+  --color-fd-primary-foreground: var(--xp-accent-fg-dark, #042f2e);
+  --color-fd-secondary: #161b22;
+  --color-fd-secondary-foreground: #f1f5f9;
+  --color-fd-accent: #1a212b;
+  --color-fd-accent-foreground: #f1f5f9;
+  --color-fd-ring: var(--xp-accent-dark, #2dd4bf);
+}
+
+html {
+  scrollbar-gutter: stable;
+  scroll-padding-top: 5rem;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+code,
+pre,
+kbd {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+}
+
+h1,
+h2,
+h3 {
+  letter-spacing: -0.025em;
+}
+
+table {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Publication-clean tables (Tufte/Few/Jenkinson): horizontal rules only */
+.prose table th,
+.prose table td {
+  border-inline: 0 !important;
+}
+
+:where(a, button, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-fd-primary) !important;
+  outline-offset: 2px;
+}
+
+.docs-skip {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.docs-skip:focus {
+  position: fixed;
+  top: 8px;
+  left: 16px;
+  z-index: 100;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 12px 16px;
+  overflow: visible;
+  clip: auto;
+  white-space: normal;
+  background: var(--color-fd-card);
+  color: var(--color-fd-foreground);
+  border: 1px solid var(--color-fd-border);
+  border-radius: 8px;
+}
+
+/* WCAG AA code contrast fixes for Shiki github-light orange and github-dark comments */
+:root:not(.dark) pre code span[style*="#E36209"],
+:root:not(.dark) pre code span[style*="#e36209"] {
+  color: #b34700 !important;
+}
+
+.dark pre code span[style*="#6A737D"],
+.dark pre code span[style*="#6a737d"],
+.dark pre code span[style*="rgb(106, 115, 125)"] {
+  color: #94a3b8 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.pele-diagram svg.pele {
+  display: block;
+  margin-inline: auto;
+  max-width: 100%;
+  height: auto;
+  --pele-bg: var(--color-fd-card);
+  --pele-fg: var(--color-fd-foreground);
+  --pele-muted: var(--color-fd-muted-foreground);
+  --pele-line: var(--color-fd-muted-foreground);
+  --pele-surface: var(--color-fd-muted);
+  --pele-surface-alt: var(--color-fd-accent);
+  --pele-border: var(--color-fd-border);
+  --pele-accent: var(--color-fd-primary);
+  --pele-critical: #ef4444;
+}

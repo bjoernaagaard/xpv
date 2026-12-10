@@ -11,9 +11,15 @@ uv = "0.13.12"
 CARGO_BUILD_JOBS = "6"
 
 [tasks.docs]
-description = "Build the documentation site into site/"
-dir = "website"
+description = "Build the Fumadocs documentation site into website/out/"
 run = """
+set -euo pipefail
+BIN="${XPV_BIN:-${CARGO_TARGET_DIR:-target}/release/xpv}"
+if [ ! -x "$BIN" ]; then
+  cargo build --release --quiet --bin xpv
+fi
+export XPV_BIN="$(realpath "$BIN")"
+cd website
 npm ci
 npm run build
 """

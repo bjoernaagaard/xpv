@@ -1,0 +1,21 @@
+---
+title: Working alongside xpd and xpo
+description: How xpd (static Python linting), xpo (durable analysis workflows), and xpv (visual inspection) form one cohesive suite.
+---
+
+The three tools split responsibilities cleanly with zero overlap:
+
+| Tool | Role | Site |
+| --- | --- | --- |
+| **`xpd`** | Static Python linter, autofixer, and library API index (`xpd check`, `xpd find`) | [xpd.dynd.ai](https://xpd.dynd.ai/) |
+| **`xpo`** | Durable SQLite + Duroxide analysis workflows, audits, and cross-tool quests | [xpo.dynd.ai](https://xpo.dynd.ai/) |
+| **`xpv`** | Stateless headless Chrome visual inspector and 19-book catalog | [xpv.dynd.ai](https://xpv.dynd.ai/) |
+
+## Sidecar integration with `xpd find`
+
+Export `xpv`'s 174 rules into `xpd`'s sidecar discovery folder so `xpd find` surfaces visual rules alongside Python library APIs:
+
+```sh
+mkdir -p ~/.local/share/xpd/indexes.d
+xpv sidecar --out ~/.local/share/xpd/indexes.d/xpv.json
+```

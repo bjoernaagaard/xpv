@@ -1,0 +1,11 @@
+{
+  "title": "How-to Guides",
+  "pages": [
+    "python-charts",
+    "typescript-react",
+    "ci-visual-regression",
+    "coding-agents-mcp",
+    "palette-wcag-cvd",
+    "static-only"
+  ]
+}

@@ -1,0 +1,20 @@
+---
+title: Static-only mode without Chrome
+description: Run xpv look --static-only in minimal containers or pre-commit hooks and understand which 10 findings run statically.
+---
+
+Pass `--static-only` when headless Chrome is unavailable or when you want sub-50ms pre-commit feedback on `.py`, `.ts`, `.tsx`, `.js`, or `.jsx` source files:
+
+```sh
+xpv look chart.py --static-only --format json
+```
+
+## What runs in `--static-only`
+
+Tree-sitter AST rules (`ast_py.rs` and `ast_ts.rs`) evaluate **10 findings** without executing your script or launching Chrome:
+
+`non-zero-baseline`, `log-scale-bars`, `dual-axis`, `extra-dimensions`, `pie-chart`, `dynamite-plot`, `rainbow-colorscale`, `table-vertical-rules`, `table-zebra-striping`, and `missing-source`.
+
+## What requires Chrome CDP
+
+DOM geometry (`clipped-text`, `overlapping-labels`, `rotated-ticks`, `wasted-whitespace`), computed WCAG contrast (`low-contrast`), Canvas/SVG rendered palette extraction (`cvd-collision`, `too-many-colors`, `oversaturated-fill`), and `--compare` pixel diffs require full `xpv look` with Chrome.

@@ -1,0 +1,18 @@
+---
+title: Color science, WCAG 2.1, and CVD
+description: How xpv measures contrast ratios, OKLCH chroma saturation, and Machado 2009 color-vision-deficiency collisions.
+---
+
+## WCAG 2.1 relative luminance
+
+`xpv` computes sRGB relative luminance directly from computed foreground and effective background colors on rendered text and graphics, flagging text below `4.5:1` (normal) or `3.0:1` (large/UI) as `low-contrast`.
+
+## OKLab and OKLCH perceptual space
+
+All extracted fills and strokes convert to perceptual OKLab/OKLCH so distances match human vision better than RGB or HSL:
+- `oversaturated-fill` flags overly high-chroma fills that vibrate or overwhelm text.
+- Pairwise OKLab distance verifies categorical series stay distinguishable.
+
+## Machado 2009 CVD simulation
+
+Each categorical palette pair is simulated through Machado 2009 severity-0.8 matrices for **deuteranomaly**, **protanomaly**, and **tritanomaly**. Pairs that collapse below perceptual separation raise `cvd-collision` and recommend Okabe-Ito or Viridis palettes.

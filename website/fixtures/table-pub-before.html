@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Model Summary Table</title>
+<style>
+  body { margin: 0; padding: 24px; background: #ffffff; font-family: system-ui, sans-serif; color: #111827; }
+  table { border-collapse: collapse; width: 700px; font-size: 13px; }
+  th, td { border: 1px solid #374151; padding: 8px 12px; text-align: left; }
+  tbody tr:nth-child(even) { background: #e5e7eb; }
+</style>
+</head>
+<body>
+<figure data-xpv-case="table-pub-before">
+  <h1>MODEL BENCHMARK RESULTS</h1>
+  <table>
+    <thead>
+      <tr>
+        <th>model_name</th>
+        <th>rmse_score</th>
+        <th>mae_score</th>
+        <th>train_ms</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td>LightGBM</td><td>12.41</td><td>8.12</td><td>420</td></tr>
+      <tr><td>XGBoost</td><td>12.88</td><td>8.45</td><td>610</td></tr>
+      <tr><td>CatBoost</td><td>12.25</td><td>7.98</td><td>890</td></tr>
+      <tr><td>Ridge</td><td>16.92</td><td>11.30</td><td>14</td></tr>
+    </tbody>
+  </table>
+</figure>
+</body>
+</html>

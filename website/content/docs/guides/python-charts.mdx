@@ -1,0 +1,25 @@
+---
+title: Inspect Python charts and tables
+description: Run xpv look on Plotly, Altair, Matplotlib, Seaborn, and Great Tables scripts.
+---
+
+When you pass a `.py` file to `xpv look`, `xpv` runs both its Python tree-sitter AST checks (`ast_py.rs`) and a headless Python shim that captures HTML or SVG output (`to_html`, `as_raw_html`, Matplotlib SVG) and renders it in Chrome CDP.
+
+## Supported Python libraries
+
+| Library | Static AST checks | Runtime CDP adapter |
+| --- | --- | --- |
+| Plotly | Baselines, dual axes, 3D, pie, rainbow scales, missing source | `plotly` figure facts |
+| Altair / Vega-Lite | Zero scale, encoding checks | `vega` SVG + Canvas twin (`probe_hook.js`) |
+| Matplotlib / Seaborn | Baselines, bar/pie/error-bar patterns | `matplotlib` SVG facts |
+| Great Tables / Pandas Styler | Vertical rules, zebra striping, source notes | `great-tables` / `pandas-styler` table rules |
+
+## Inspect a publication table
+
+<BeforeAfterDiff pair="table-pub" />
+
+```sh
+xpv look table_report.py --viewport 1000x600 --screenshot table.png --format json
+```
+
+Use `--checklist` to include up to 12 `judgment` and `hybrid` principles from the 19-book catalog alongside mechanical findings for human or agent review.

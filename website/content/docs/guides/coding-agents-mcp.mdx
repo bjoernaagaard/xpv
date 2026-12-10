@@ -1,0 +1,35 @@
+---
+title: Coding agents and MCP server
+description: Connect Claude Code, Codex, OpenCode, or T3 Code to xpv mcp over stdio or authenticated Streamable HTTP.
+---
+
+`xpv mcp` implements MCP `2026-07-28` (`server/discover`, SEP-2640 skills, SEP-2663 async background tasks, structured `outputSchema`, inline PNG image blocks) with automatic compatibility for legacy `2025-11-25` clients.
+
+## Connect over stdio
+
+Add `xpv` to your client's MCP configuration (mirrors `mcp.json`):
+
+```json title="mcp.json"
+{
+  "mcpServers": {
+    "xpv": {
+      "command": "uvx",
+      "args": ["--python", ">=3.10", "xpv", "mcp", "--root", "."]
+    }
+  }
+}
+```
+
+## Serve over Streamable HTTP
+
+Non-loopback hosts require a Bearer token via `XPV_MCP_AUTH_TOKEN` (checked with constant-time comparison; unauthenticated requests receive `401`):
+
+```sh
+XPV_MCP_AUTH_TOKEN="replace-with-secret" xpv mcp --root . --transport http --host 0.0.0.0 --port 8000
+```
+
+## Security and sandboxing
+
+Every local file path passed to `look_inspect`, `look_compare`, or `starter_init` is canonicalized inside the configured `--root` (or `XPV_MCP_ROOT`). Traversal attempts (`../`) and symlink escapes return `isError: true`. `http(s)://` URLs remain permitted for `look_inspect`.
+
+See all 5 tools, 6 resources, 3 templates, and 4 prompts in the [MCP Server reference](/reference/mcp/).

@@ -1,0 +1,37 @@
+---
+title: Get started with xpv
+description: Render charts, tables, and views in headless Chrome CDP, catch 19-book visual defects, and prove fixes with pixel diffs.
+---
+
+`xpv` renders `.html`, `.py`, `.ts`/`.tsx`, `.png`, and live URLs through headless Chrome CDP, measures real DOM, SVG, table, WCAG 2.1, and Machado 2009 color-vision-deficiency metrics, and checks visualization code against a 19-book defect catalog (174 principles, 65 compiled mechanical findings, 14 book conflicts).
+
+<BeforeAfterDiff pair="bar-baseline" />
+
+## Install and run in one command
+
+```sh tab="Python (uvx)"
+uvx xpv look chart.py --viewport 1280x720 --theme light --format json
+```
+
+```sh tab="Node (npx)"
+npx @dynd/xpv look chart.tsx --viewport 1280x720 --theme light --format json
+```
+
+## Core loop
+
+1. Run `xpv look <target> --screenshot before.png --format json` to capture the real rendering and defects sorted `wrong`, then `bad`, then `ugly`.
+2. Fix every `wrong` defect first (scale distortions, truncated baselines, dual axes), then `bad` (CVD collisions, clipped text, low contrast), then `ugly`.
+3. Re-run `xpv look <target> --compare before.png --format json` to prove `summary.total == 0` and verify the visual delta.
+
+<Callout type="warn" title="CI exit code behavior">
+  `xpv look` exits `0` when rendering succeeds even if visual defects are present. In CI, assert `summary.wrong == 0` (or `summary.total == 0`) from `--format json`.
+</Callout>
+
+## Where to go next
+
+| Goal | Start with |
+| --- | --- |
+| Run your first visual inspection loop | [First visual inspection](/tutorials/first-inspection/) |
+| Start from a clean zero-defect chart or table | [Scaffold a clean chart](/tutorials/scaffold-clean-chart/) |
+| Wire `xpv` into CI or coding agents | [CI visual regression](/guides/ci-visual-regression/) and [Coding agents and MCP](/guides/coding-agents-mcp/) |
+| Search all 19 books, 174 principles, and 65 findings | [19-Book Catalog Explorer](/reference/catalog/) |

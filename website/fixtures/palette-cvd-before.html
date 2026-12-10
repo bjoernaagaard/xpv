@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Forecast vs Actual Load</title>
+<style>
+  body { margin: 0; padding: 24px; background: #ffffff; font-family: system-ui, sans-serif; color: #111827; }
+  figure { margin: 0; max-width: 760px; }
+  h1 { font-size: 18px; margin: 0 0 4px 0; }
+  .sub { font-size: 13px; color: #a3a3a3; margin: 0 0 12px 0; }
+</style>
+</head>
+<body>
+<figure data-xpv-case="palette-cvd-before">
+  <h1>Grid Load Forecast vs Actual (MW)</h1>
+  <p class="sub">Red vs green series fail red-green color vision deficiency</p>
+  <svg width="720" height="300" viewBox="0 0 720 300" role="img" aria-label="Red green line chart">
+    <rect x="0" y="0" width="720" height="300" fill="#ffffff"/>
+    <g stroke="#e5e7eb" stroke-width="1">
+      <line x1="60" y1="40" x2="680" y2="40"/>
+      <line x1="60" y1="115" x2="680" y2="115"/>
+      <line x1="60" y1="190" x2="680" y2="190"/>
+      <line x1="60" y1="265" x2="680" y2="265"/>
+    </g>
+    <polyline fill="none" stroke="#d62728" stroke-width="3" points="60,210 184,155 308,95 432,120 556,75 680,105"/>
+    <polyline fill="none" stroke="#2ca02c" stroke-width="3" points="60,220 184,170 308,110 432,132 556,88 680,118"/>
+    <g font-size="12" fill="#4b5563">
+      <text x="60" y="286">00:00</text>
+      <text x="308" y="286">08:00</text>
+      <text x="556" y="286">16:00</text>
+    </g>
+  </svg>
+</figure>
+</body>
+</html>

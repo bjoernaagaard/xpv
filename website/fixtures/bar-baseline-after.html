@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Regional Conversion Rate (Fixed)</title>
+<style>
+  body { margin: 0; padding: 24px; background: #ffffff; font-family: system-ui, -apple-system, sans-serif; color: #111827; }
+  figure { margin: 0; max-width: 760px; }
+  h1 { font-size: 18px; margin: 0 0 4px 0; font-weight: 700; color: #0f172a; }
+  .sub { font-size: 13px; color: #475569; margin: 0 0 12px 0; }
+  figcaption { font-size: 12px; color: #475569; margin-top: 8px; }
+</style>
+</head>
+<body>
+<figure data-xpv-case="bar-baseline-after">
+  <h1>Q4 conversion stays tightly clustered between 84% and 95%</h1>
+  <p class="sub">Completed checkouts as share of qualified sessions, zero-anchored 0 to 100% scale</p>
+  <svg width="720" height="280" viewBox="0 0 720 280" role="img" aria-label="Zero-anchored horizontal bar chart">
+    <rect x="0" y="0" width="720" height="280" fill="#ffffff"/>
+    <g stroke="#e2e8f0" stroke-width="1">
+      <line x1="110" y1="24" x2="110" y2="232"/>
+      <line x1="245" y1="24" x2="245" y2="232"/>
+      <line x1="380" y1="24" x2="380" y2="232"/>
+      <line x1="515" y1="24" x2="515" y2="232"/>
+      <line x1="650" y1="24" x2="650" y2="232"/>
+    </g>
+    <line x1="110" y1="24" x2="110" y2="232" stroke="#94a3b8" stroke-width="1.2"/>
+    <g font-size="12" fill="#475569" text-anchor="middle">
+      <text x="110" y="254">0%</text>
+      <text x="245" y="254">25%</text>
+      <text x="380" y="254">50%</text>
+      <text x="515" y="254">75%</text>
+      <text x="650" y="254">100%</text>
+    </g>
+    <g fill="#0072B2">
+      <rect x="110" y="34" width="513" height="32" rx="3"/>
+      <rect x="110" y="86" width="497" height="32" rx="3"/>
+      <rect x="110" y="138" width="481" height="32" rx="3"/>
+      <rect x="110" y="190" width="454" height="32" rx="3"/>
+    </g>
+    <g font-size="13" font-weight="600" fill="#0f172a" text-anchor="end">
+      <text x="98" y="55">Nordics</text>
+      <text x="98" y="107">DACH</text>
+      <text x="98" y="159">Benelux</text>
+      <text x="98" y="211">Iberia</text>
+    </g>
+    <g font-size="13" font-weight="600" fill="#0f172a">
+      <text x="631" y="55">95%</text>
+      <text x="615" y="107">92%</text>
+      <text x="599" y="159">89%</text>
+      <text x="572" y="211">84%</text>
+    </g>
+  </svg>
+  <figcaption>Source: Regional checkout telemetry, Q4 2026 (n = 48,210 sessions).</figcaption>
+</figure>
+</body>
+</html>

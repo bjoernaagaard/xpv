@@ -1,0 +1,39 @@
+---
+title: First visual inspection
+description: Render a chart with xpv look, inspect its screenshot and JSON findings, fix defects worst-first, and prove the improvement with --compare.
+---
+
+This tutorial walks through one full inspection and fix cycle on a chart that violates readability, contrast, and color-vision-deficiency rules.
+
+## 1. Inspect the initial chart
+
+Run `xpv look` with `--screenshot` and `--format json` to capture both the rendered image and structured findings:
+
+```sh
+xpv look chart.html --viewport 800x480 --theme light --screenshot before.png --format json
+```
+
+`xpv` returns a `LookReport` (`schema_version: 1`) containing:
+- `screenshot_path`: path to the captured PNG.
+- `dom_metrics`: measured bounding boxes, contrast ratios, whitespace ratios, and detected chart/table backends.
+- `defects`: every triggered finding sorted worst-first (`wrong`, then `bad`, then `ugly`) with book citations and concrete fixes.
+- `summary`: counts for `wrong`, `bad`, `ugly`, and `total`.
+
+## 2. Fix defects worst-first
+
+Address findings in strict tier order:
+1. **`wrong`**: factual or perceptual distortion (non-zero bar baselines, dual y-axes, 3D extrusion).
+2. **`bad`**: comprehension friction (red/green CVD collisions, rotated tick labels, low-contrast text, overlapping labels).
+3. **`ugly`**: typographic or table polish (vertical rules in tables, zebra striping, dense tick grids).
+
+<BeforeAfterDiff pair="palette-cvd" />
+
+## 3. Prove the fix with `--compare`
+
+After updating the chart, re-run `xpv look` with `--compare before.png`:
+
+```sh
+xpv look chart.html --viewport 800x480 --theme light --screenshot after.png --compare before.png --format json
+```
+
+Check both `summary.total == 0` and the `compare` block (`changed_pixels`, `changed_pixel_ratio`, `mean_abs_diff`) to confirm the rendering actually changed and cleared every defect.

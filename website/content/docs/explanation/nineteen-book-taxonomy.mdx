@@ -1,0 +1,19 @@
+---
+title: The 19-book taxonomy
+description: How xpv organizes 19 visualization and typography books into 174 principles, 65 mechanical findings, Wilke severity tiers, and 14 explicit conflicts.
+---
+
+`catalog/present.yml` anchors every `xpv` diagnostic to real page citations across 19 reference books (Tufte, Cleveland, Wilke, Knaflic, Few, Jenkinson, Munzner, Miller, Aigner, Ware, Butterick, Brewer, Monmonier, Wexler, Lanum, and Slocum).
+
+## Principles vs compiled findings
+
+- **174 principles (`rules`)**: complete review guidance split across `charts` (105), `views` (44), and `tables` (25), tagged as `mechanical` (27), `hybrid` (23), or `judgment` (124).
+- **65 compiled mechanical findings (`FindingId::ALL`)**: deterministic checks evaluated by `xpv look` across 6 thematic groups (`graphical-integrity`, `distributions-and-uncertainty`, `data-ink-and-chartjunk`, `encoding-and-form`, `words-and-layout`, `tabular-presentation`).
+- **14 documented book conflicts**: cases where canonical authors disagree (such as gridlines, range frames, pie charts, and table rules), with `xpv`'s chosen default documented transparently.
+
+## Severity tiers (`wrong`, `bad`, `ugly`)
+
+Following Claus Wilke's *Fundamentals of Data Visualization*:
+1. **`wrong`**: objectively misleading data encoding or mathematical distortion.
+2. **`bad`**: unclear, illegible, or perceptually broken presentation.
+3. **`ugly`**: distracting visual clutter or unpolished typography.

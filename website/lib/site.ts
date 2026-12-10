@@ -1,0 +1,23 @@
+export const site = {
+  id: 'xpv' as const,
+  name: 'xpv',
+  version: '0.4.0',
+  domain: 'xpv.dynd.ai',
+  origin: (process.env.XPV_DOCS_URL ?? 'https://xpv.dynd.ai').replace(/\/$/, ''),
+  tagline: 'Stateless 19-book chart, table, and view inspector for Python, TypeScript, and coding agents.',
+  repoUrl: 'https://git.cafe/dynd/xpv',
+  branch: 'main',
+  accentLight: '#0f766e',
+  accentDark: '#2dd4bf',
+};
+
+export function pageMarkdownUrl(slugs: string[]): string {
+  return slugs.length === 0
+    ? '/llms.mdx/index/content.md'
+    : `/llms.mdx/${slugs.join('/')}/content.md`;
+}
+
+export function pageSourceUrl(filePath: string, customEditUrl?: string): string {
+  if (customEditUrl) return customEditUrl;
+  return `${site.repoUrl}/blob/${site.branch}/website/content/docs/${filePath}`;
+}

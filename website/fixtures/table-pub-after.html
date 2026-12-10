@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Model Summary Table (Fixed)</title>
+<style>
+  body { margin: 0; padding: 24px; background: #ffffff; font-family: system-ui, sans-serif; color: #0f172a; }
+  figure { margin: 0; max-width: 720px; }
+  h1 { font-size: 18px; margin: 0 0 12px 0; font-weight: 700; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  thead th { border-bottom: 2px solid #0f172a; padding: 8px 12px; font-weight: 600; color: #334155; }
+  tbody td { border-bottom: 1px solid #e2e8f0; padding: 9px 12px; }
+  th.text, td.text { text-align: left; }
+  th.num, td.num { text-align: right; }
+  figcaption { font-size: 12px; color: #475569; margin-top: 10px; }
+</style>
+</head>
+<body>
+<figure data-xpv-case="table-pub-after">
+  <h1>CatBoost achieves the lowest validation error across 5 time-series folds</h1>
+  <table>
+    <thead>
+      <tr>
+        <th class="text">Model</th>
+        <th class="num">RMSE</th>
+        <th class="num">MAE</th>
+        <th class="num">Train time (ms)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td class="text">CatBoost</td><td class="num">12.25</td><td class="num">7.98</td><td class="num">890</td></tr>
+      <tr><td class="text">LightGBM</td><td class="num">12.41</td><td class="num">8.12</td><td class="num">420</td></tr>
+      <tr><td class="text">XGBoost</td><td class="num">12.88</td><td class="num">8.45</td><td class="num">610</td></tr>
+      <tr><td class="text">Ridge</td><td class="num">16.92</td><td class="num">11.30</td><td class="num">14</td></tr>
+    </tbody>
+  </table>
+  <figcaption>Source: 5-fold expanding-window backtest, 2026 validation split.</figcaption>
+</figure>
+</body>
+</html>

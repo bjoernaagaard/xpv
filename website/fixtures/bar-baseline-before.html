@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Regional Conversion Rate</title>
+<style>
+  body { margin: 0; padding: 24px; background: #ffffff; font-family: system-ui, -apple-system, sans-serif; color: #111827; }
+  figure { margin: 0; max-width: 760px; }
+  h1 { font-size: 18px; margin: 0 0 4px 0; font-weight: 700; }
+  .sub { font-size: 13px; color: #9ca3af; margin: 0 0 12px 0; }
+</style>
+</head>
+<body>
+<figure data-xpv-case="bar-baseline-before">
+  <h1>Q4 Regional Conversion Rate (%)</h1>
+  <p class="sub">Y-axis starts at 80% to highlight differences</p>
+  <svg width="720" height="360" viewBox="0 0 720 360" role="img" aria-label="Truncated bar chart">
+    <rect x="0" y="0" width="720" height="360" fill="#ffffff"/>
+    <g stroke="#374151" stroke-width="2">
+      <line x1="70" y1="30" x2="690" y2="30"/>
+      <line x1="70" y1="95" x2="690" y2="95"/>
+      <line x1="70" y1="160" x2="690" y2="160"/>
+      <line x1="70" y1="225" x2="690" y2="225"/>
+      <line x1="70" y1="290" x2="690" y2="290"/>
+    </g>
+    <g font-size="12" fill="#374151" text-anchor="end">
+      <text x="60" y="34">100</text>
+      <text x="60" y="99">95</text>
+      <text x="60" y="164">90</text>
+      <text x="60" y="229">85</text>
+      <text x="60" y="294">80</text>
+    </g>
+    <rect x="115" y="95" width="90" height="195" fill="#d62728"/>
+    <rect x="260" y="134" width="90" height="156" fill="#2ca02c"/>
+    <rect x="405" y="173" width="90" height="117" fill="#d62728"/>
+    <rect x="550" y="238" width="90" height="52" fill="#2ca02c"/>
+    <g font-size="12" fill="#111827">
+      <text transform="translate(160,310) rotate(45)">Nordics</text>
+      <text transform="translate(305,310) rotate(45)">DACH</text>
+      <text transform="translate(450,310) rotate(45)">Benelux</text>
+      <text transform="translate(595,310) rotate(45)">Iberia</text>
+    </g>
+  </svg>
+</figure>
+</body>
+</html>

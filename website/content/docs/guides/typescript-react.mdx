@@ -1,0 +1,19 @@
+---
+title: Inspect TypeScript and React views
+description: Audit Recharts, Observable Plot, ECharts, TanStack Table, AG Grid, and live local dev servers.
+---
+
+`xpv look` inspects `.ts`, `.tsx`, `.js`, `.jsx` files with TypeScript AST checks (`ast_ts.rs`) and renders live pages over `http(s)://` URLs with full DOM, SVG, Canvas, and table probing.
+
+## Choose source inspection vs live URL inspection
+
+- **Standalone `.ts`/`.js` scripts** that print HTML or SVG to stdout run directly via Node and render in Chrome CDP.
+- **`.tsx`/`.jsx` React components** run static AST checks directly; for full layout, font, contrast, and ECharts/Recharts DOM probing, point `xpv look` at your running preview URL or built HTML file:
+
+```sh
+xpv look http://127.0.0.1:3000/charts/forecast --viewport 1440x900 --theme dark --format json
+```
+
+## Supported TypeScript libraries
+
+`recharts`, `observable-plot`, `echarts` (including Canvas virtual text metrics), `tanstack-table`, `ag-grid`, `chartjs`, `nivo`, `d3`, `plotly`, and plain HTML/SVG tables.
