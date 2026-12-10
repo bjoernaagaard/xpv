@@ -38,3 +38,7 @@ ignore = ["D", "COM812", "ISC001", "CPY"]
 
 [tool.ty.environment]
 python-version = "3.13"
+
+[tool.uv]
+# Rust/maturin package: uv run must not lock or sync this repo as a uv project.
+managed = false
