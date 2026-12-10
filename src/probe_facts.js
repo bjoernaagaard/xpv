@@ -605,7 +605,10 @@ function xpvEchartsFacts(root) {
   const facts = xpvEmptyFacts();
   const ec = window.echarts;
   const inst = ec && typeof ec.getInstanceByDom === "function" ? ec.getInstanceByDom(root) : null;
-  if (!inst) return facts;
+  if (!inst) {
+    const canvas = root.querySelector("canvas");
+    return canvas ? xpvCanvasFactsFromLog(root, canvas) : facts;
+  }
   const o = inst.getOption();
   const box = xpvPageRect(root);
   const arr = (v) => (Array.isArray(v) ? v : v ? [v] : []);
