@@ -1,5 +1,5 @@
 //! Thin TypeScript/TSX/JS tree-sitter frontend lowering source files into typed [`AstFacts`].
-//! Covers Recharts, Observable Plot, Vega-Lite, `ECharts`, Chart.js, `TanStack` Table,
+//! Covers Recharts, Observable Plot, Vega-Lite, `ECharts`, `uPlot`, Chart.js, `TanStack` Table,
 //! Nivo, D3/SVG, Plotly, and AG Grid.
 
 use std::path::Path;
@@ -13,8 +13,10 @@ use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind};
 
 #[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static TS_DOMAIN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:domain\s*=\s*\{\s*\[|domain\s*:\s*\[|min\s*:\s*)(-?\d+(?:\.\d+)?)")
-        .expect("valid regex")
+    Regex::new(
+        r"(?i)(?:domain\s*=\s*\{\s*\[|domain\s*:\s*\[|range\s*:\s*\[|min\s*:\s*)(-?\d+(?:\.\d+)?)",
+    )
+    .expect("valid regex")
 });
 
 #[expect(clippy::expect_used, reason = "compile-time constant regex")]
@@ -64,7 +66,7 @@ impl TsLowerer {
             "jsx_opening_element" | "jsx_self_closing_element" => {
                 self.inspect_jsx_element(text, line);
             }
-            "call_expression" => self.inspect_call(text),
+            "call_expression" | "new_expression" => self.inspect_call(text),
             "pair" => self.inspect_pair(text, line),
             "string" | "jsx_text" => self.inspect_text(text, line),
             _ => {}
@@ -72,14 +74,20 @@ impl TsLowerer {
     }
 
     fn inspect_call(&mut self, text: &str) {
-        if text.contains("Plot.barY(") || text.contains("Plot.barX(") {
+        if text.contains("Plot.barY(")
+            || text.contains("Plot.barX(")
+            || text.contains("uPlot.paths.bars(")
+        {
             self.has_bar = true;
             self.has_viz = true;
         } else if text.contains("useReactTable(") {
             self.table_count += 1;
         } else if text.contains("Plot.plot(")
             || text.contains("echarts.init(")
+            || text.contains("Plotly.newPlot(")
+            || text.contains("Plotly.react(")
             || text.contains("new Chart(")
+            || text.contains("new uPlot(")
             || text.contains("d3.select(")
         {
             self.has_viz = true;
@@ -175,7 +183,21 @@ impl TsLowerer {
                 },
             );
         }
-        if text.contains("bar3D") || text.contains("scatter3D") || text.contains("is3D: true") {
+        let lower = text.to_ascii_lowercase();
+        let is_plotly_3d = is_type
+            && (lower.contains("'scatter3d'")
+                || lower.contains("\"scatter3d\"")
+                || lower.contains("'surface'")
+                || lower.contains("\"surface\"")
+                || lower.contains("'mesh3d'")
+                || lower.contains("\"mesh3d\"")
+                || lower.contains("'bar3d'")
+                || lower.contains("\"bar3d\""));
+        if is_plotly_3d
+            || text.contains("bar3D")
+            || text.contains("scatter3D")
+            || text.contains("is3D: true")
+        {
             self.push(
                 line,
                 AstSignalKind::ExtraDimensions {
@@ -184,11 +206,18 @@ impl TsLowerer {
                 },
             );
         }
-        if text.starts_with("yAxis:") && text.contains('[') && text.matches('{').count() >= 2 {
+        if (text.starts_with("yAxis:") && text.contains('[') && text.matches('{').count() >= 2)
+            || text.starts_with("yaxis2:")
+            || text.starts_with("yaxis2 :")
+            || (text.starts_with("axes:")
+                && text.contains('[')
+                && text.matches('{').count() >= 3
+                && (text.contains("side: 1") || text.contains("side:1")))
+        {
             self.push(
                 line,
                 AstSignalKind::DualAxis {
-                    measured: "multiple yAxis entries in chart config".to_string(),
+                    measured: "multiple y-axis entries in chart config".to_string(),
                     fix: "Split dual-axis series into stacked panels with aligned x-axes.",
                 },
             );
@@ -285,8 +314,11 @@ pub(crate) fn lower_typescript_source(path: &Path, source: &str) -> AstFacts {
 fn is_ts_log_scale(line_text: &str) -> bool {
     line_text.contains("scale=\"log\"")
         || line_text.contains("scale='log'")
+        || line_text.contains("type: 'log'")
+        || line_text.contains("type: \"log\"")
         || line_text.contains("type: 'logarithmic'")
         || line_text.contains("type: \"logarithmic\"")
+        || line_text.contains("distr: 3")
 }
 
 fn is_jsx_bar(text: &str) -> bool {
