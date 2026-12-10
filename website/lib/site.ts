@@ -1,7 +1,7 @@
 export const site = {
   id: 'xpv' as const,
   name: 'xpv',
-  version: '0.4.0',
+  version: '0.5.0',
   domain: 'xpv.dynd.ai',
   origin: (process.env.XPV_DOCS_URL ?? 'https://xpv.dynd.ai').replace(/\/$/, ''),
   tagline: 'Stateless 19-book chart, table, and view inspector for Python, TypeScript, and coding agents.',
