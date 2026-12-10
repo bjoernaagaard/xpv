@@ -2,7 +2,7 @@
 //!
 //! Spins up a Tokio runtime only when `xpv mcp` is invoked, keeping all CLI subcommands
 //! synchronous and stateless while unlocking MCP `2026-07-28` (`server/discover`, inline PNG
-//! images, SEP-2640 skills, SEP-2663 tasks, SEP-2549 caching, JSON Schema 2020-12 structured
+//! images, SEP-2663 tasks, SEP-2549 caching, JSON Schema 2020-12 structured
 //! outputs, MRTR roots, and opt-in Streamable HTTP with bearer-token protection off loopback).
 
 mod root;
@@ -267,7 +267,8 @@ fn server_instructions() -> String {
        saturation, and CVD collisions.\n\
      - Call `book_rule(id|query|tier|workflow)` for 19-book citations, and `starter_init(lang, \
        lib)` to scaffold zero-defect starters (also readable at `xpv://starters/{lang}/{lib}`, \
-       `xpv://rules/{id}`, and `xpv://conflicts`)."
+       `xpv://rules/{id}`, and `xpv://conflicts`).\n\
+     - Call `sidecar` to write `.xpd/indexes/xpv.json` so xpd `find` can search xpv APIs."
         .to_string()
 }
 

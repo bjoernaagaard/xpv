@@ -24,7 +24,7 @@ Render what the reader sees, inspect the captured PNG and metrics, and fix defec
 
 ## MCP Surfaces
 
-`xpv mcp` exposes 5 structured tools (`look_inspect` with inline PNG image blocks & SEP-2663 `background: true` tasks, `look_compare`, `book_rule`, `starter_init`, `color_check`), `xpv://` resources (`books`, `rules/{id}`, `conflicts`, `starters/{lang}/{lib}`), SEP-2640 `skill://xpv/SKILL.md`, 4 guided prompts, and completions.
+`xpv mcp` exposes 6 structured tools (`look_inspect` with inline PNG image blocks & SEP-2663 `background: true` tasks, `look_compare`, `book_rule`, `starter_init`, `color_check`, `sidecar`), `xpv://` resources (`books`, `rules/{id}`, `conflicts`, `starters/{lang}/{lib}`), 4 guided prompts, and completions.
 
 ## Workflow
 

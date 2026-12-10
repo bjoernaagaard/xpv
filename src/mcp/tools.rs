@@ -32,8 +32,29 @@ use crate::init::{bundled_starters, find_starter, write_starter_file};
 use crate::look::inspect_visual_target;
 use crate::mcp::root::{ProjectPolicy, ProjectRoot, RootResolution};
 use crate::report::{LookReport, LookRequest, RenderTheme, is_http_url};
+use crate::sidecar::write_sidecar_file;
 
 const MAX_INLINE_PNG_BYTES: usize = 10 * 1024 * 1024;
+const DEFAULT_SIDECAR: &str = ".xpd/indexes/xpv.json";
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SidecarInput {
+    /// Output path inside the project root (default `.xpd/indexes/xpv.json`, which xpd `find` auto-discovers).
+    #[serde(default)]
+    out: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct SidecarOutput {
+    /// Sidecar index schema version (always 2).
+    schema_version: u32,
+    /// Indexed package name (`xpv`).
+    package: String,
+    /// Number of index entries written.
+    entries: usize,
+    /// Absolute path of the written sidecar JSON file.
+    output: String,
+}
 
 #[expect(
     clippy::struct_excessive_bools,
@@ -227,6 +248,14 @@ fn starter_annotations() -> ToolAnnotations {
         .open_world(false)
 }
 
+fn sidecar_annotations() -> ToolAnnotations {
+    ToolAnnotations::with_title("Write xpd Sidecar Index")
+        .read_only(false)
+        .destructive(false)
+        .idempotent(false)
+        .open_world(false)
+}
+
 /// Builds the full `tools/list` catalog with JSON Schema 2020-12 input and output schemas.
 pub(crate) fn list_tools() -> ListToolsResult {
     let tools = vec![
@@ -270,6 +299,14 @@ pub(crate) fn list_tools() -> ListToolsResult {
         .with_title("Check Palette Contrast & CVD")
         .with_output_schema::<ColorCheckOutput>()
         .with_annotations(closed_read_annotations("Check Palette Contrast & CVD")),
+        Tool::new(
+            "sidecar",
+            "Write the schema_version 2 xpv sidecar index (default `.xpd/indexes/xpv.json`) so xpd `find` can search the 19-book xpv rules.",
+            schema_for_type::<SidecarInput>(),
+        )
+        .with_title("Write xpd Sidecar Index")
+        .with_output_schema::<SidecarOutput>()
+        .with_annotations(sidecar_annotations()),
     ];
     ListToolsResult::with_all_items(tools)
 }
@@ -317,12 +354,33 @@ pub(crate) async fn call_tool(
             let input: StarterInitInput = parse_args(args)?;
             run_starter_init(policy, input, &context, responses).await
         }
+        "sidecar" => {
+            let input: SidecarInput = parse_args(args)?;
+            let root = match resolve_or_return(policy, &context, responses).await? {
+                RootStep::Ready(r) => r,
+                RootStep::NeedInput(res) => return Ok(CallToolResponse::InputRequired(res)),
+            };
+            Ok(CallToolResponse::Complete(result_to_tool(run_sidecar(
+                &root, &input,
+            ))?))
+        }
         other => Err(McpError::new(
             rmcp::model::ErrorCode::METHOD_NOT_FOUND,
             format!("xpv-mcp: unknown tool '{other}'"),
             None,
         )),
     }
+}
+
+fn run_sidecar(root: &ProjectRoot, input: &SidecarInput) -> Result<SidecarOutput> {
+    let path = root.resolve_inside(input.out.as_deref().unwrap_or(DEFAULT_SIDECAR))?;
+    let entries = write_sidecar_file(&path)?;
+    Ok(SidecarOutput {
+        schema_version: 2,
+        package: "xpv".to_string(),
+        entries,
+        output: path.display().to_string(),
+    })
 }
 
 enum RootStep {

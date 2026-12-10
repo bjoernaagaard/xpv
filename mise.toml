@@ -140,7 +140,26 @@ with tempfile.TemporaryDirectory() as tmp:
 
         tools_res = call_2026(mcp_proc, 2, "tools/list")["result"]["tools"]
         tool_names = {tool["name"] for tool in tools_res}
-        assert tool_names == {"look_inspect", "look_compare", "book_rule", "starter_init", "color_check"}, tool_names
+
+        # CLI-to-MCP parity gate: every CLI command needs its MCP tool(s).
+        cli_only = {"commands", "mcp", "help"}
+        cli_to_mcp = {
+            "look": {"look_inspect", "look_compare"},
+            "book": {"book_rule"},
+            "init": {"starter_init"},
+            "sidecar": {"sidecar"},
+        }
+        manifest = json.loads(subprocess.check_output([bin_path, "commands", "--format", "json"], text=True))
+        required_tools = set()
+        for entry in manifest["commands"]:
+            name = entry["name"]
+            if name in cli_only:
+                continue
+            assert name in cli_to_mcp, f"xpv-smoke: CLI command '{name}' has no MCP mapping in cli_to_mcp"
+            required_tools |= cli_to_mcp[name]
+        missing_tools = sorted(required_tools - tool_names)
+        assert not missing_tools, f"xpv-smoke: CLI commands without MCP tools: {missing_tools}"
+        assert tool_names == {"look_inspect", "look_compare", "book_rule", "starter_init", "color_check", "sidecar"}, tool_names
         assert all("outputSchema" in tool for tool in tools_res)
 
         book_res = call_2026(mcp_proc, 3, "tools/call", {"name": "book_rule", "arguments": {"id": "low-contrast"}})
@@ -190,6 +209,14 @@ with tempfile.TemporaryDirectory() as tmp:
         pget = call_2026(mcp_proc, 16, "prompts/get", {"name": "scaffold_chart", "arguments": {"lang": "py", "lib": "plotly"}})["result"]
         assert "plotly" in pget["messages"][0]["content"]["text"]
 
+        sidecar_mcp = call_2026(mcp_proc, 18, "tools/call", {"name": "sidecar", "arguments": {}})["result"]
+        sidecar_out = sidecar_mcp["structuredContent"]
+        sidecar_file = t / ".xpd" / "indexes" / "xpv.json"
+        assert sidecar_out["entries"] >= 1 and sidecar_out["output"] == str(sidecar_file.resolve()), sidecar_out
+        assert len(json.loads(sidecar_file.read_text())["entries"]) == sidecar_out["entries"]
+        sidecar_escape = call_2026(mcp_proc, 19, "tools/call", {"name": "sidecar", "arguments": {"out": "../escape.json"}})
+        assert sidecar_escape["result"]["isError"] is True, sidecar_escape
+
         comp = call_2026(mcp_proc, 17, "completion/complete", {"ref": {"type": "ref/prompt", "name": "scaffold_chart"}, "argument": {"name": "lib", "value": "re"}, "context": {"arguments": {"lang": "ts"}}})["result"]
         assert "recharts" in comp["completion"]["values"], comp
     finally:
@@ -204,7 +231,7 @@ with tempfile.TemporaryDirectory() as tmp:
     ]) + "\n"
     legacy_lines = [json.loads(l) for l in subprocess.check_output([bin_path, "mcp", "--root", str(t)], input=legacy_reqs, text=True).splitlines() if l.strip()]
     assert legacy_lines[0]["result"]["protocolVersion"] == "2025-11-25", legacy_lines
-    assert len(legacy_lines[1]["result"]["tools"]) == 5
+    assert len(legacy_lines[1]["result"]["tools"]) == 6
 
     # Opt-in Streamable HTTP + Bearer auth check
     import os, socket, urllib.error, urllib.request

@@ -239,7 +239,7 @@ const COMMAND_SPECS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "mcp",
-        summary: "Run MCP 2026-07-28 server (5 tools with inline PNG, resources, SEP-2640 skills, prompts, completions, SEP-2663 tasks, stdio/HTTP)",
+        summary: "Run MCP 2026-07-28 server (6 tools with inline PNG, resources, prompts, completions, SEP-2663 tasks, stdio/HTTP)",
         flags: &["--root", "--transport", "--host", "--port"],
         example: "xpv mcp --root .",
     },
