@@ -71,3 +71,7 @@ pre-push:
       files: git diff --name-only @{u}..HEAD 2>/dev/null || git diff --name-only HEAD~1..HEAD
       glob: *rust_inputs
       run: mise run smoke
+    - name: xpd audit
+      files: git diff --name-only @{u}..HEAD 2>/dev/null || git diff --name-only HEAD~1..HEAD
+      glob: "scripts/**/*.py"
+      run: xpd audit scripts --since origin/main
