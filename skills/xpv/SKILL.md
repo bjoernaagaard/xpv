@@ -28,7 +28,9 @@ Render what the reader sees, inspect the captured PNG and metrics, and fix defec
 
 ## Workflow
 
-1. Run `xpv look <target> --format json` (or call MCP `look_inspect`).
+Check that the requested target exists and is supported. Rendering can run code and load remote assets. For untrusted inputs use local static checks or request a screenshot. Missing files, placeholders and static-only results cannot establish rendered quality.
+
+1. For trusted, authorized renders choose unused paths. Run `xpv look <target> --screenshot <before.png> --format json` (or call MCP `look_inspect`).
 2. Open the saved screenshot and review both visual readability and returned findings.
-3. Fix every `wrong` defect first, then `bad` and `ugly`.
-4. Re-run with `--compare <before.png>` (or MCP `look_compare`) to verify visual improvement.
+3. Report evidence by location, tier and source. Stop for review-only requests. For edits fix every `wrong` defect first, then `bad` and `ugly`.
+4. Re-run at the same viewport with `--screenshot <after.png> --compare <before.png>` (or MCP `look_compare`) to verify visual improvement.
