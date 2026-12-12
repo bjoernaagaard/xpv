@@ -27,22 +27,18 @@ import time
 import urllib.parse
 import urllib.request
 
-STATE_DIR = (
-    pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) / "xpv-lab"
-)
 
-
-def fetch(url: str) -> bytes:
+def fetch_url_bytes(url: str) -> bytes:
     with urllib.request.urlopen(url, timeout=20) as resp:
         return resp.read()
 
 
 def sitemap_paths(base: str) -> list[str]:
-    index = fetch(f"{base}/sitemap-index.xml").decode()
+    index = fetch_url_bytes(f"{base}/sitemap-index.xml").decode()
     paths: list[str] = []
     for loc in re.findall(r"<loc>([^<]+)</loc>", index):
         sub = urllib.parse.urlparse(loc).path
-        body = fetch(f"{base}{sub}").decode()
+        body = fetch_url_bytes(f"{base}{sub}").decode()
         paths += [urllib.parse.urlparse(u).path for u in re.findall(r"<loc>([^<]+)</loc>", body)]
     return [p for p in paths if not p.startswith("/lab/")]
 
@@ -156,11 +152,11 @@ def print_docs(summary: dict) -> None:
     )
     print(f"figures by backend: {summary['figures_by_backend']}")
     for rule, n in summary["by_rule"].items():
-        split = {
-            k.split("|")[1]: v
-            for k, v in summary["by_rule_backend"].items()
-            if k.split("|")[0] == rule
-        }
+        split = {}
+        for key, count in summary["by_rule_backend"].items():
+            rule_id, backend = key.split("|", 1)
+            if rule_id == rule:
+                split[backend] = count
         print(f"  {rule:<30} {n:>6}  {split}")
         for ex in summary["examples"][rule][:2]:
             print(f"      {ex}")
@@ -209,14 +205,18 @@ def main() -> int:
     args = ap.parse_args()
     base = args.base.rstrip("/")
 
-    run_dir = STATE_DIR / time.strftime("%Y%m%dT%H%M%S")
+    state_dir = (
+        pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state"))
+        / "xpv-lab"
+    )
+    run_dir = state_dir / time.strftime("%Y%m%dT%H%M%S")
     (run_dir / "shots").mkdir(parents=True, exist_ok=True)
 
     docs = sample_docs(sitemap_paths(base), args.docs) if args.docs > 0 else []
     cases: list[dict] = []
     if not args.no_lab:
         try:
-            cases = json.loads(fetch(f"{base}/lab/manifest.json"))["cases"]
+            cases = json.loads(fetch_url_bytes(f"{base}/lab/manifest.json"))["cases"]
         except OSError as exc:
             print(f"lab manifest unavailable at {base}/lab/manifest.json: {exc}", file=sys.stderr)
     paths = [p for p in docs + [c["path"] for c in cases] if args.only in p]
@@ -226,10 +226,10 @@ def main() -> int:
 
     results: dict[str, dict] = {}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        futures = {
-            pool.submit(run_look, args.xpv, base + p, run_dir / "shots" / f"{slug_of(p)}.png"): p
-            for p in paths
-        }
+        futures = {}
+        for path in paths:
+            shot = run_dir / "shots" / f"{slug_of(path)}.png"
+            futures[pool.submit(run_look, args.xpv, base + path, shot)] = path
         for fut in concurrent.futures.as_completed(futures):
             results[futures[fut]] = fut.result()
 
@@ -242,7 +242,7 @@ def main() -> int:
         print_lab(out["lab"])
     (run_dir / "summary.json").write_text(json.dumps(out, indent=2))
     (run_dir / "reports.json").write_text(json.dumps(results))
-    latest = STATE_DIR / "latest"
+    latest = state_dir / "latest"
     if latest.is_symlink() or latest.exists():
         latest.unlink()
     latest.symlink_to(run_dir)

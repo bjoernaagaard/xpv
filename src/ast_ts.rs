@@ -36,6 +36,89 @@ static TS_VERTICAL_BORDER_RE: LazyLock<Regex> = LazyLock::new(|| {
 static TS_ZEBRA_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:even:bg-|odd:bg-|zebra|striped)").expect("valid regex"));
 
+type Node<'a> = ast_grep_core::Node<'a, ast_grep_core::tree_sitter::StrDoc<SupportLang>>;
+
+fn property<'a>(object: &Node<'a>, key: &str) -> Option<Node<'a>> {
+    object
+        .children()
+        .filter(|n| n.kind() == "pair")
+        .find(|n| {
+            n.field("key")
+                .is_some_and(|k| k.text().trim_matches(['\'', '"']) == key)
+        })?
+        .field("value")
+}
+
+fn literal(object: &Node<'_>, key: &str) -> Option<String> {
+    property(object, key)
+        .filter(|n| n.kind() == "string")
+        .map(|v| v.text().trim_matches(['\'', '"']).to_owned())
+}
+
+fn plotly_call(node: &Node<'_>) -> bool {
+    node.kind() == "call_expression"
+        && node
+            .field("function")
+            .is_some_and(|f| matches!(f.text().as_ref(), "Plotly.newPlot" | "Plotly.react"))
+}
+
+fn inspect_plotly(node: &Node<'_>, lowerer: &mut TsLowerer) {
+    let Some(args) = node.field("arguments") else {
+        return;
+    };
+    let mut values = args
+        .children()
+        .filter(|n| n.is_named() && n.kind() != "comment");
+    let (Some(data), Some(layout)) = (values.nth(1), values.next()) else {
+        return;
+    };
+    let mut visited = std::collections::BTreeSet::new();
+    for trace in data.children().filter(|n| n.kind() == "object") {
+        if literal(&trace, "type").as_deref() != Some("bar") {
+            continue;
+        }
+        let axis = if literal(&trace, "orientation").as_deref() == Some("h") {
+            "x"
+        } else {
+            "y"
+        };
+        let key = format!("{axis}axis");
+        let suffix = literal(&trace, &key).unwrap_or_default();
+        let key = format!("{key}{}", suffix.strip_prefix(axis).unwrap_or_default());
+        if !visited.insert(key.clone()) {
+            continue;
+        }
+        let Some(axis) = property(&layout, &key) else {
+            continue;
+        };
+        if let Some(range) = property(&axis, "range")
+            && range.kind() == "array"
+            && let Some(start) = range
+                .children()
+                .find(|n| n.is_named() && n.kind() != "comment")
+            && let Ok(lo) = start.text().parse::<f64>()
+            && lo > 0.0
+        {
+            lowerer.push(
+                start.start_pos().line() + 1,
+                AstSignalKind::NonZeroBaseline {
+                    measured: format!("bar chart {key} starts at {lo} instead of 0"),
+                    fix: "Include zero on the value axis or switch to a dot chart.",
+                },
+            );
+        }
+        if literal(&axis, "type").as_deref() == Some("log") {
+            lowerer.push(
+                axis.start_pos().line() + 1,
+                AstSignalKind::LogScaleBars {
+                    measured: "bar chart drawn on logarithmic scale",
+                    fix: "Switch to a dot/scatter plot when using logarithmic scales.",
+                },
+            );
+        }
+    }
+}
+
 struct TsLowerer {
     has_bar: bool,
     has_viz: bool,
@@ -283,7 +366,15 @@ pub(crate) fn lower_typescript_source(path: &Path, source: &str) -> AstFacts {
         let kind = node.kind();
         let text = node.text();
         let line = node.start_pos().line() + 1;
+        if plotly_call(&node) {
+            inspect_plotly(&node, &mut lowerer);
+        }
+        let prior = lowerer.has_bar;
         lowerer.inspect_node(&kind, &text, line);
+        if kind == "pair" && !prior && lowerer.has_bar && node.ancestors().any(|n| plotly_call(&n))
+        {
+            lowerer.has_bar = false;
+        }
     }
 
     if lowerer.yaxis_lines.len() >= 2 {
