@@ -14,11 +14,6 @@ CARGO_BUILD_JOBS = "6"
 description = "Build the Fumadocs documentation site into website/out/"
 run = """
 set -euo pipefail
-BIN="${XPV_BIN:-${CARGO_TARGET_DIR:-target}/release/xpv}"
-if [ ! -x "$BIN" ]; then
-  cargo build --release --quiet --bin xpv
-fi
-export XPV_BIN="$(realpath "$BIN")"
 if [ -z "${XPV_CHROME:-}" ] && ! chrome --version >/dev/null 2>&1; then
   CHROME_CANDIDATE="${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs/http-chrome-for-testing/latest/chrome-linux64/chrome"
   if [ -x "$CHROME_CANDIDATE" ]; then
@@ -175,6 +170,7 @@ with tempfile.TemporaryDirectory() as tmp:
         required_tools = set()
         for entry in manifest["commands"]:
             name = entry["name"]
+            assert entry["example"].split()[:3] == ["uvx", "xpv@latest", name], entry
             if name in cli_only:
                 continue
             assert name in cli_to_mcp, f"xpv-smoke: CLI command '{name}' has no MCP mapping in cli_to_mcp"

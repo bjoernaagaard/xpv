@@ -41,7 +41,7 @@ jobs:
           cargo_version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
           pyproject_version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
           plugin_version = json.loads(Path(".claude-plugin/plugin.json").read_text())["version"]
-          mcp_args = json.loads(Path("mcp.json").read_text())["mcpServers"]["xpv"]["args"]
+          mcp_server = json.loads(Path("mcp.json").read_text())["mcpServers"]["xpv"]
           npm_pkg = json.loads(Path("npm/package.json").read_text())
 
           for label, val in [
@@ -64,9 +64,10 @@ jobs:
                   print(f"::error title=Version mismatch::{pfile} ({pval}) != {cargo_version}", file=sys.stderr)
                   sys.exit(1)
 
-          expected_mcp = f"xpv@{cargo_version}"
-          if expected_mcp not in mcp_args:
-              print(f"::error title=Version mismatch::mcp.json args {mcp_args} missing {expected_mcp}", file=sys.stderr)
+          launch = [mcp_server.get("command"), *mcp_server.get("args", [])]
+          expected_launch = ["uvx", "--python", ">=3.10", "xpv@latest", "mcp"]
+          if launch != expected_launch:
+              print(f"::error title=MCP launch mismatch::mcp.json launches {launch}, expected {expected_launch}", file=sys.stderr)
               sys.exit(1)
 
           tag = f"v{cargo_version}"
@@ -288,12 +289,46 @@ jobs:
             exit 1
           }
 
+  # The only production docs writer besides a Documentation dispatch at a release revision.
+  # Both share the `docs-production` lock. A failure here leaves the release incomplete. Never
+  # rerun Release to repair it; dispatch Documentation at this revision, then tag.
+  promote-docs:
+    name: Promote release docs
+    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    timeout-minutes: 20
+    if: ${{ needs.plan.outputs.publish == 'true' }}
+    needs: [plan, publish]
+    concurrency:
+      group: docs-production
+      cancel-in-progress: false
+    env:
+      MBX_DISABLE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Configure a cache-free docs build
+        run: |
+          mise trust --quiet
+          mise install --yes
+          mise bin-paths >> "$GITHUB_PATH"
+          mise env --dotenv >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+      - name: Build docs at the release revision
+        run: mise run docs
+        env:
+          MISE_TASK_RUN_AUTO_INSTALL: "false"
+      - name: Publish documentation for this release
+        uses: ./.github/actions/promote-docs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_CI_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          PLANNED_VERSION: ${{ needs.plan.outputs.version }}
+
   gitcafe-release:
     name: GitCafe Release
     runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
     timeout-minutes: 10
     if: ${{ needs.plan.outputs.publish == 'true' }}
-    needs: [plan, wheels, sdist, publish]
+    needs: [plan, wheels, sdist, publish, promote-docs]
     permissions:
       contents: write
     steps:
