@@ -211,37 +211,37 @@ const COMMAND_SPECS: &[CommandSpec] = &[
             "--static-only",
             "--format",
         ],
-        example: "xpv look chart.py --viewport 1280x720 --format json",
+        example: "uvx xpv@latest look chart.py --viewport 1280x720 --format json",
     },
     CommandSpec {
         name: "book",
         summary: "Inspect the embedded 19-book visualization and typography rule catalog",
         flags: &["--search", "--tier", "--workflow", "--format"],
-        example: "xpv book zero-baseline --format json",
+        example: "uvx xpv@latest book zero-baseline --format json",
     },
     CommandSpec {
         name: "init",
         summary: "Generate a clean, passing starter for Python or TypeScript visualization libraries",
         flags: &["--lang", "--lib", "--out", "--list"],
-        example: "xpv init --lang ts --lib recharts --out Chart.tsx",
+        example: "uvx xpv@latest init --lang ts --lib recharts --out Chart.tsx",
     },
     CommandSpec {
         name: "commands",
         summary: "Emit machine-readable CLI capability manifest for coding agents",
         flags: &["--format"],
-        example: "xpv commands --format json",
+        example: "uvx xpv@latest commands --format json",
     },
     CommandSpec {
         name: "sidecar",
         summary: "Export schema_version 2 sidecar index JSON for xpd find --index",
         flags: &["--out"],
-        example: "xpv sidecar --out ~/.local/share/xpd/indexes.d/xpv.json",
+        example: "uvx xpv@latest sidecar --out ~/.local/share/xpd/indexes.d/xpv.json",
     },
     CommandSpec {
         name: "mcp",
         summary: "Run MCP 2026-07-28 server (6 tools with inline PNG, resources, prompts, completions, SEP-2663 tasks, stdio/HTTP)",
         flags: &["--root", "--transport", "--host", "--port"],
-        example: "xpv mcp --root .",
+        example: "uvx xpv@latest mcp --root .",
     },
 ];
 

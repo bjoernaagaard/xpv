@@ -3,12 +3,12 @@ title: Scaffold a clean chart
 description: Generate a verified zero-defect Python or TypeScript chart or table starter with xpv init and verify it with xpv look.
 ---
 
-`xpv init` ships 10 clean starters (3 Python, 7 TypeScript) that pass `xpv look --static-only` with zero defects out of the box.
+`xpv init` ships 10 clean starters (3 Python, 7 TypeScript) that pass `uvx xpv@latest look --static-only` with zero defects out of the box.
 
 ## 1. List available starters
 
 ```sh
-xpv init --list
+uvx xpv@latest init --list
 ```
 
 Supported libraries:
@@ -18,15 +18,15 @@ Supported libraries:
 ## 2. Generate a starter file
 
 ```sh tab="Python (Plotly)"
-xpv init --lang py --lib plotly --out revenue_bar.py
+uvx xpv@latest init --lang py --lib plotly --out revenue_bar.py
 ```
 
 ```sh tab="TypeScript (Recharts)"
-xpv init --lang ts --lib recharts --out RevenueBar.tsx
+uvx xpv@latest init --lang ts --lib recharts --out RevenueBar.tsx
 ```
 
 ```sh tab="Python (Great Tables)"
-xpv init --lang py --lib great-tables --out summary_table.py
+uvx xpv@latest init --lang py --lib great-tables --out summary_table.py
 ```
 
 ## 3. Verify your changes
@@ -35,10 +35,10 @@ After replacing sample data with real series, verify both static AST rules and r
 
 ```sh
 # Fast check without Chrome
-xpv look revenue_bar.py --static-only --format json
+uvx xpv@latest look revenue_bar.py --static-only --format json
 
 # Full Chrome CDP render and visual check
-xpv look revenue_bar.py --viewport 1280x720 --screenshot revenue_bar.png --format json
+uvx xpv@latest look revenue_bar.py --viewport 1280x720 --screenshot revenue_bar.png --format json
 ```
 
 See every verbatim starter in the [Bundled Starters reference](/reference/starters/).

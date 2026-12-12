@@ -10,7 +10,7 @@ This tutorial walks through one full inspection and fix cycle on a chart that vi
 Run `xpv look` with `--screenshot` and `--format json` to capture both the rendered image and structured findings:
 
 ```sh
-xpv look chart.html --viewport 800x480 --theme light --screenshot before.png --format json
+uvx xpv@latest look chart.html --viewport 800x480 --theme light --screenshot before.png --format json
 ```
 
 `xpv` returns a `LookReport` (`schema_version: 1`) containing:
@@ -33,7 +33,7 @@ Address findings in strict tier order:
 After updating the chart, re-run `xpv look` with `--compare before.png`:
 
 ```sh
-xpv look chart.html --viewport 800x480 --theme light --screenshot after.png --compare before.png --format json
+uvx xpv@latest look chart.html --viewport 800x480 --theme light --screenshot after.png --compare before.png --format json
 ```
 
 Check both `summary.total == 0` and the `compare` block (`changed_pixels`, `changed_pixel_ratio`, `mean_abs_diff`) to confirm the rendering actually changed and cleared every defect.

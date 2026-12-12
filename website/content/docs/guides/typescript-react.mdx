@@ -11,7 +11,7 @@ description: Audit uPlot, ECharts (UMD and ESM), Plotly, Recharts, Observable Pl
 - **`.tsx`/`.jsx` React components** run static AST checks directly (including `Plotly.newPlot`/`Plotly.react`, `new uPlot`, `echarts.init`, and JSX chart components); for full layout, font, contrast, and live chart probing, point `xpv look` at your running preview URL or built HTML file:
 
 ```sh
-xpv look http://127.0.0.1:3000/charts/forecast --viewport 1440x900 --theme dark --format json
+uvx xpv@latest look http://127.0.0.1:3000/charts/forecast --viewport 1440x900 --theme dark --format json
 ```
 
 ## Runtime probing for ESM-bundled Canvas libraries

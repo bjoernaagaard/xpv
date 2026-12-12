@@ -10,22 +10,22 @@ description: Render charts, tables, and views in headless Chrome CDP, catch 19-b
 ## Install and run in one command
 
 ```sh tab="Python"
-uvx xpv look chart.py --viewport 1280x720 --theme light --format json
+uvx xpv@latest look chart.py --viewport 1280x720 --theme light --format json
 ```
 
 ```sh tab="TypeScript"
-uvx xpv look chart.tsx --viewport 1280x720 --theme light --format json
+uvx xpv@latest look chart.tsx --viewport 1280x720 --theme light --format json
 ```
 
-Use the PyPI package for Python, JavaScript, and TypeScript. To run the shorter `xpv` commands below, install it with `uv tool install xpv`.
+Use the PyPI package for Python, JavaScript, and TypeScript. Run `uvx xpv@latest` to use the latest release.
 
-The npm wrapper `@dynd/xpv` and its platform packages are **legacy**. Replace the npm launcher with `uvx xpv` and keep your existing arguments.
+The npm wrapper `@dynd/xpv` and its platform packages are **legacy**. Replace the npm launcher with `uvx xpv@latest` and keep your existing arguments.
 
 ## Core loop
 
-1. Run `xpv look <target> --screenshot before.png --format json` to capture the real rendering and defects sorted `wrong`, then `bad`, then `ugly`.
+1. Run `uvx xpv@latest look <target> --screenshot before.png --format json` to capture the real rendering and defects sorted `wrong`, then `bad`, then `ugly`.
 2. Fix every `wrong` defect first (scale distortions, truncated baselines, dual axes), then `bad` (CVD collisions, clipped text, low contrast), then `ugly`.
-3. Re-run `xpv look <target> --compare before.png --format json` to prove `summary.total == 0` and verify the visual delta.
+3. Re-run `uvx xpv@latest look <target> --compare before.png --format json` to prove `summary.total == 0` and verify the visual delta.
 
 <Callout type="warn" title="CI exit code behavior">
   `xpv look` exits `0` when rendering succeeds even if visual defects are present. In CI, assert `summary.wrong == 0` (or `summary.total == 0`) from `--format json`.

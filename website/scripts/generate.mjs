@@ -1,5 +1,7 @@
+import assert from 'node:assert/strict';
+import { packageVersion } from './check-version.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,19 +14,16 @@ const pubDataDir = join(websiteDir, 'public', 'data');
 const pubShowcaseDir = join(websiteDir, 'public', 'showcase');
 
 function resolveBinary() {
-  if (process.env.XPV_BIN && existsSync(process.env.XPV_BIN)) {
-    return process.env.XPV_BIN;
+  const messages = execFileSync('cargo', [
+    'build', '--locked', '--quiet', '--bin', 'xpv', '--message-format=json-render-diagnostics',
+  ], { cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 64 * 1024 * 1024 });
+  for (const line of messages.trim().split('\n')) {
+    const artifact = JSON.parse(line);
+    if (artifact.reason === 'compiler-artifact' && artifact.target.name === 'xpv' && artifact.executable) {
+      return artifact.executable;
+    }
   }
-  const targetDir = process.env.CARGO_TARGET_DIR ?? join(repoDir, 'target');
-  for (const profile of ['release', 'debug']) {
-    const candidate = join(targetDir, profile, 'xpv');
-    if (existsSync(candidate)) return candidate;
-  }
-  execFileSync('cargo', ['build', '--release', '--quiet', '--bin', 'xpv'], {
-    cwd: repoDir,
-    stdio: 'inherit',
-  });
-  return join(targetDir, 'release', 'xpv');
+  throw new Error('Cargo reported no xpv executable');
 }
 
 function runXpv(bin, args, opts = {}) {
@@ -101,6 +100,7 @@ function introspectMcp(bin) {
     }
     const conflictsText = byId.get(7)?.contents?.[0]?.text ?? '[]';
     const parsedConflicts = JSON.parse(conflictsText);
+    assert.equal(byId.get(1)?._meta?.['io.modelcontextprotocol/serverInfo']?.version, version, 'MCP server version');
     return {
       discover: byId.get(1),
       tools: byId.get(2)?.tools ?? [],
@@ -417,7 +417,7 @@ function generateStarters(bin) {
       description: `All ${starters.length} clean zero-defect Python and TypeScript starters shipped in xpv init.`,
       editUrl: 'https://git.cafe/dynd/xpv/blob/main/src/init.rs',
     },
-    `Every starter below is verified to produce \`summary.total == 0\` under \`xpv look --static-only --format json\`.
+    `Every starter below is verified to produce \`summary.total == 0\` under \`uvx xpv@latest look --static-only --format json\`.
 
 | Language | Library | Description | Command |
 | --- | --- | --- | --- |
@@ -449,6 +449,7 @@ ${matrixRows.join('\n')}
 
 function generateCli(bin) {
   const manifest = JSON.parse(runXpv(bin, ['commands', '--format', 'json']));
+  assert.equal(manifest.version, version, 'commands version');
   const commands = manifest.commands ?? [];
 
   const rows = commands.map(
@@ -482,7 +483,7 @@ ${rows.join('\n')}
 | \`XPV_CHROME\` | Explicit path to Chrome or Chromium binary for CDP rendering |
 | \`XPV_MCP_ROOT\` | Default sandbox root for \`xpv mcp\` when \`--root\` is omitted |
 | \`XPV_MCP_USE_CLIENT_ROOTS\` | Set to \`1\` on stdio MCP to query client roots via MRTR or \`roots/list\` |
-| \`XPV_MCP_AUTH_TOKEN\` | Required Bearer token for \`xpv mcp --transport http\` on non-loopback hosts |
+| \`XPV_MCP_AUTH_TOKEN\` | Required Bearer token for \`uvx xpv@latest mcp --transport http\` on non-loopback hosts |
 `,
   );
 
@@ -622,6 +623,10 @@ ${tplRows.join('\n')}
 }
 
 const bin = resolveBinary();
+const version = packageVersion();
+const cli = runXpv(bin, ['--version']).trim();
+console.log(bin, cli, execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim());
+assert.equal(cli.split(/\s+/)[1], version, 'CLI version');
 rmSync(refDir, { recursive: true, force: true });
 mkdirSync(refDir, { recursive: true });
 
