@@ -83,6 +83,20 @@ with tempfile.TemporaryDirectory() as tmp:
         rep = json.loads(res)
         assert rep["summary"]["total"] == 0, f"{lang}/{lib} starter had defects: {rep['defects']}"
 
+    chart = t / "axis.ts"
+    for label, code, count in [
+        ("category", "Plotly.newPlot('c',[{type:'bar',y:[11,12]}],{xaxis:{range:[10,13]},yaxis:{range:[0,13]}})",0),
+        ("unrelated", "Plotly.react('c',[{type:'bar',y:[11,12]}],{yaxis:{range:[0,13]}})\nconst options={min:10}",0),
+        ("multiline", "Plotly.newPlot('c',[{type:'bar',y:[11,12]}],{yaxis:{range:[\n 10,13]}})",1),
+        ("horizontal", "Plotly.react('c',[{type:'bar',orientation:'h',x:[11,12]}],{xaxis:{range:[10,13]}})",1),
+        ("horizontal category", "Plotly.react('c',[{type:'bar',orientation:'h',x:[11,12]}],{yaxis:{range:[10,13]}})",0),
+        ("two charts", "Plotly.newPlot('c',[{type:'bar'}],{yaxis:{range:[0,13]}});Plotly.react('d',[{type:'scatter'}],{yaxis:{range:[10,13]}})",0),
+        ("second axis", "Plotly.react('c',[{type:'bar',yaxis:'y2'}],{yaxis:{range:[0,13]},yaxis2:{range:[10,13]}})",1),
+    ]:
+        chart.write_text(code)
+        report=json.loads(subprocess.check_output([bin_path,"look",str(chart),"--static-only","--format","json"]))
+        assert sum(d["rule_id"]=="non-zero-baseline" for d in report["defects"])==count,(label,report)
+
     bad_py = t / "bad.py"
     bad_py.write_text("import plotly.express as px\nfig = px.bar(df, x='a', y='b', range_y=[10, 100])\n")
     rep_py = json.loads(subprocess.check_output([bin_path, "look", str(bad_py), "--static-only", "--format", "json"], text=True))
