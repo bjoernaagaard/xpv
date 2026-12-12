@@ -9,13 +9,17 @@ description: Render charts, tables, and views in headless Chrome CDP, catch 19-b
 
 ## Install and run in one command
 
-```sh tab="Python (uvx)"
+```sh tab="Python"
 uvx xpv look chart.py --viewport 1280x720 --theme light --format json
 ```
 
-```sh tab="Node (npx)"
-npx @dynd/xpv look chart.tsx --viewport 1280x720 --theme light --format json
+```sh tab="TypeScript"
+uvx xpv look chart.tsx --viewport 1280x720 --theme light --format json
 ```
+
+Use the PyPI package for Python, JavaScript, and TypeScript. To run the shorter `xpv` commands below, install it with `uv tool install xpv`.
+
+The npm wrapper `@dynd/xpv` and its platform packages are **legacy**. Replace the npm launcher with `uvx xpv` and keep your existing arguments.
 
 ## Core loop
 

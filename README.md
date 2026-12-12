@@ -13,5 +13,6 @@ Stateless, visual-first 19-book chart, table, and view inspector for Python, Typ
 
 ## Distribution
 
-- Python / PyPI: `maturin` binary wheel (`pyproject.toml`, `uvx xpv`).
-- Node / npm: `@dynd/xpv` wrapper (`npm/package.json`, `npx @dynd/xpv`).
+Use the PyPI package for Python, JavaScript, and TypeScript projects. Run `uvx xpv look chart.tsx` once or install the CLI with `uv tool install xpv`.
+
+The npm wrapper `@dynd/xpv` and its platform packages are **legacy**. Use `uvx xpv` with the same arguments. Both distributions launch the Rust CLI.
