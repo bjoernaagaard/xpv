@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "xpv"
-version = "0.8.0"
+version = "0.8.1"
 description = "Stateless, visual-first 19-book chart, table, and view inspector for Python, TypeScript, and coding agents"
 readme = "README.md"
 license = { text = "MIT" }

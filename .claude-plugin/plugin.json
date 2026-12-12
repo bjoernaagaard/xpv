@@ -1,6 +1,6 @@
 {
   "name": "xpv",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Stateless, visual-first 19-book chart, table, and view inspector for Python, TypeScript, and coding agents over CLI and MCP 2026-07-28 (6 tools with inline PNG, resources, prompts, tasks).",
   "author": {
     "name": "Bjørn Aagaard",
