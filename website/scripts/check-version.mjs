@@ -21,7 +21,7 @@ function checkLaunches() {
     const lines = readFileSync(resolve(root, file), 'utf8').split('\n');
     for (const [i, line] of lines.entries()) {
       if (/\bxp[dov]@\d|\buvx\s+xp[dov]\b(?!@latest\b)|^(?:\$ )?xp[dov] (?:check|fix|audit|find|look|quest|workflow|provider|mcp|sidecar|commands|catalog|book|init|map|plan|apply-plan|equiv|skill|index|completions)\b/.test(line)) {
-        throw new Error('Invalid launch in ' + file + ':' + (i + 1) + ': use uvx <tool>@latest for ' + line);
+        throw new Error(`Invalid launch in ${file}:${i + 1}. Use uvx <tool>@latest for ${line}`);
       }
     }
   }
@@ -32,14 +32,15 @@ function checkLaunches() {
 
 function checkPage(html, path, version) {
   const doc = parse(html);
+  const page = 'https://' + tool + '.dynd.ai' + path;
   const badges = doc.querySelectorAll('a[href="/"] span').filter(span => span.previousElementSibling?.text === tool);
-  assert.ok(badges.length, path + ': missing version badge');
-  for (const badge of badges) assert.equal(badge.text.trim(), 'v' + version, path + ': version badge expected v' + version + ', got ' + badge.text.trim());
+  assert.ok(badges.length, page + ': missing version badge');
+  for (const badge of badges) assert.equal(badge.text.trim(), 'v' + version, page + ': version badge expected v' + version + ', got ' + badge.text.trim());
   if (path === reference) {
     const mentions = doc.querySelectorAll('p').flatMap(p =>
       [...p.text.matchAll(new RegExp('\\b' + tool + ' v?(\\d+\\.\\d+\\.\\d+[^\\s,)]*)', 'g'))].map(m => m[1].replace(/\.$/, '')));
-    assert.ok(mentions.length, path + ': missing CLI version');
-    for (const value of mentions) assert.equal(value, version, path + ': CLI version expected ' + version + ', got ' + value);
+    assert.ok(mentions.length, page + ': missing product version');
+    for (const value of mentions) assert.equal(value, version, page + ': product version expected ' + version + ', got ' + value);
   }
 }
 
@@ -49,7 +50,7 @@ async function publishedVersion() {
   });
   assert.ok(response.ok, 'PyPI returned HTTP ' + response.status);
   const { info } = await response.json();
-  const launched = run('uvx', [tool + '@latest', '--version']);
+  const launched = run('uvx', ['--python', '>=3.10', tool + '@latest', '--version']);
   assert.equal(launched.split(/\s+/)[1], info.version, tool + ' PyPI ' + info.version + ', uvx reported ' + launched);
   return info.version;
 }
