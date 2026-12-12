@@ -2101,6 +2101,7 @@ dependencies = [
  "png",
  "regex",
  "rmcp",
+ "same-file",
  "schemars",
  "serde",
  "serde-saphyr",

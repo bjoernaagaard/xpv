@@ -126,12 +126,23 @@ fn render_target_and_save(
     width: u32,
     height: u32,
 ) -> Result<(DomMetrics, String)> {
-    let prepared = prepare_target(&request.target)?;
-    let rendered = render_and_probe(&prepared.url, width, height, request.theme)?;
     let shot_path = request
         .screenshot
         .clone()
         .unwrap_or_else(|| default_screenshot_path(&request.target));
+    if let Some(before) = &request.compare {
+        if !before.is_file() {
+            bail!("xpv look requires a prior PNG at {}", before.display());
+        }
+        if shot_path.try_exists()? && same_file::is_same_file(before, &shot_path)? {
+            bail!(
+                "xpv look comparison requires an unused screenshot path distinct from {}",
+                before.display()
+            );
+        }
+    }
+    let prepared = prepare_target(&request.target)?;
+    let rendered = render_and_probe(&prepared.url, width, height, request.theme)?;
     ensure_parent_dir(&shot_path)?;
     fs::write(&shot_path, &rendered.png_bytes).with_context(|| {
         format!(
@@ -196,5 +207,5 @@ fn default_screenshot_path(target: &str) -> PathBuf {
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("xpv-look");
-    std::env::temp_dir().join(format!("{stem}.xpv.png"))
+    crate::report::unique_temp_path(stem, ".xpv.png")
 }
