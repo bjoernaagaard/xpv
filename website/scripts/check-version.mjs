@@ -43,7 +43,7 @@ function checkPage(html, path, version) {
   }
 }
 
-if (import.meta.main) {
+async function main() {
   const { values } = parseArgs({ options: {
     source: { type: 'boolean' }, live: { type: 'boolean' }, release: { type: 'boolean' },
   } });
@@ -67,3 +67,5 @@ if (import.meta.main) {
     console.log(tool, version, values.live ? 'public pages verified' : 'built pages verified');
   }
 }
+
+if (import.meta.main) main();
