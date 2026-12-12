@@ -137,6 +137,14 @@ with tempfile.TemporaryDirectory() as tmp:
     write_png(png_before, (0, 114, 178))
     write_png(png_after, (213, 94, 0))
 
+    html=t/"chart.html"
+    html.write_text("<html><body>sample</body></html>")
+    baseline=png_before.read_bytes()
+    alias=t/"alias.png"
+    alias.hardlink_to(png_before)
+    for output in (png_before,alias):
+        collision=subprocess.run([bin_path,"look",str(html),"--compare",str(png_before),"--screenshot",str(output)],capture_output=True,text=True)
+        assert collision.returncode and "unused screenshot" in collision.stderr and png_before.read_bytes()==baseline, collision
     mcp_proc = subprocess.Popen(
         [bin_path, "mcp", "--root", str(t)],
         stdin=subprocess.PIPE,
@@ -189,6 +197,8 @@ with tempfile.TemporaryDirectory() as tmp:
         escape_res = call_2026(mcp_proc, 6, "tools/call", {"name": "look_inspect", "arguments": {"target": "../escape.py", "static_only": True}})
         assert escape_res["result"]["isError"] is True, escape_res
 
+        collision_mcp=call_2026(mcp_proc, 72, "tools/call", {"name":"look_inspect","arguments":{"target":"chart.html","compare":"before.png","screenshot":"before.png"}})
+        assert collision_mcp["result"]["isError"] and png_before.read_bytes()==baseline
         cmp_res = call_2026(mcp_proc, 7, "tools/call", {"name": "look_compare", "arguments": {"before": "before.png", "after": "after.png", "include_images": True}})
         assert cmp_res["result"]["structuredContent"]["changed_pixel_ratio"] == 1.0
         img_blocks = [c for c in cmp_res["result"]["content"] if c.get("type") == "image"]
