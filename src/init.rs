@@ -286,6 +286,8 @@ data = [
     {"segment": "Enterprise", "revenue_m": 42.8},
     {"segment": "Mid-Market", "revenue_m": 29.4},
     {"segment": "SMB", "revenue_m": 18.1},
+    {"segment": "Public sector", "revenue_m": 12.6},
+    {"segment": "Partners", "revenue_m": 7.3},
 ]
 
 fig = px.bar(
@@ -299,7 +301,7 @@ fig = px.bar(
 )
 fig.update_layout(
     template="simple_white",
-    margin={"l": 110, "r": 24, "t": 64, "b": 56},
+    margin={"l": 110, "r": 24, "t": 80, "b": 96},
     yaxis={"categoryorder": "total ascending"},
 )
 fig.update_xaxes(rangemode="tozero", showgrid=True, gridcolor="#e5e7eb")
@@ -308,9 +310,23 @@ fig.add_annotation(
     xref="paper",
     yref="paper",
     x=0,
-    y=-0.18,
+    y=0,
+    xanchor="left",
+    yanchor="top",
+    yshift=-60,
     showarrow=False,
     font={"size": 11, "color": "#57606a"},
+)
+fig.add_annotation(
+    text="Segment",
+    xref="paper",
+    yref="paper",
+    x=0,
+    y=1.02,
+    xanchor="right",
+    yanchor="bottom",
+    showarrow=False,
+    font={"size": 12, "color": "#333333"},
 )
 "##,
     },
@@ -326,6 +342,8 @@ df = pd.DataFrame(
         {"segment": "Enterprise", "revenue_m": 42.8},
         {"segment": "Mid-Market", "revenue_m": 29.4},
         {"segment": "SMB", "revenue_m": 18.1},
+        {"segment": "Public sector", "revenue_m": 12.6},
+        {"segment": "Partners", "revenue_m": 7.3},
     ]
 )
 
@@ -334,7 +352,12 @@ chart = (
     .mark_bar(color="#0072B2")
     .encode(
         x=alt.X("revenue_m:Q", title="Revenue ($M)", scale=alt.Scale(zero=True)),
-        y=alt.Y("segment:N", sort="-x", title=None),
+        y=alt.Y(
+            "segment:N",
+            sort="-x",
+            title="Segment",
+            axis=alt.Axis(titleAngle=0, titleAlign="right", titleX=0, titleY=-8),
+        ),
     )
     .properties(
         width=560,
@@ -344,6 +367,7 @@ chart = (
             subtitle="Source: Internal finance ledger, FY 2026.",
         ),
     )
+    .configure_view(strokeWidth=0)
 )
 "##,
     },
