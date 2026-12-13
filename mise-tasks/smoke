@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run real E2E CLI, starter, catalog, sidecar, MCP, and npm wrapper smoke checks"
+#MISE description="Run real E2E CLI, starter, catalog, sidecar, and MCP smoke checks"
 set -euo pipefail
 BIN="${XPV_BIN:-${CARGO_TARGET_DIR:-target}/debug/xpv}"
 if [ ! -x "$BIN" ]; then
@@ -251,4 +251,3 @@ with tempfile.TemporaryDirectory() as tmp:
         http_proc.terminate()
         http_proc.wait(timeout=5)
 PY
-XPV_BIN="$BIN" node npm/bin/xpv.mjs --version >/dev/null

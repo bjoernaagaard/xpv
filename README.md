@@ -15,7 +15,7 @@ Stateless, visual-first 19-book chart, table, and view inspector for Python, Typ
 
 Use the PyPI package for Python, JavaScript, and TypeScript projects. Run `uvx xpv@latest look chart.tsx` to use the latest release.
 
-The npm wrapper `@dynd/xpv` and its platform packages are **legacy**. Use `uvx xpv@latest` with the same arguments. Both distributions launch the Rust CLI.
+The npm wrapper `@dynd/xpv` is retired and receives no further releases. Replace it with `uvx xpv@latest` and keep your existing arguments.
 
 ## Development and documentation
 

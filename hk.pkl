@@ -14,7 +14,7 @@ steps {
     }
   }
   ["js_syntax"] {
-    glob = List("npm/**/*.mjs", "scripts/**/*.mjs", "src/probe*.js")
+    glob = List("scripts/**/*.mjs", "src/probe*.js")
     check = new CommandSpec {
       command = "for f in {{files}}; do node --check \"$f\"; done"
       effect = "read"
