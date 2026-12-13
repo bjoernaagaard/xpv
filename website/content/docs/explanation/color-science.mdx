@@ -3,9 +3,9 @@ title: Color science, WCAG 2.1, and CVD
 description: How xpv measures contrast ratios, OKLCH chroma saturation, and Machado 2009 color-vision-deficiency collisions.
 ---
 
-## WCAG 2.1 relative luminance
+## WCAG 2.1 relative luminance and CSS Color 4
 
-`xpv` computes sRGB relative luminance directly from computed foreground and effective background colors on rendered text and graphics, flagging text below `4.5:1` (normal) or `3.0:1` (large/UI) as `low-contrast`.
+`xpv` parses hex (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`), `rgb()`/`hsl()`, named colors, and CSS Color 4 (`oklch()`, `oklab()`, `lab()`, `lch()`, `color(...)`) with alpha compositing over the real backdrop—including SVG shapes behind text clipped by `clip-path`. It computes WCAG 2.1 relative luminance and flags rendered text below `4.5:1` (normal) or `3.0:1` (large scale: `>= 24px` regular or `>= 18.67px` bold) as `low-contrast`.
 
 ## OKLab and OKLCH perceptual space
 

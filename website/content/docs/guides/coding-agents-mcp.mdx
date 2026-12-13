@@ -22,7 +22,7 @@ Add `xpv` to your client's MCP configuration (mirrors `mcp.json`):
 
 ## Serve over Streamable HTTP
 
-Non-loopback hosts require a Bearer token via `XPV_MCP_AUTH_TOKEN` (checked with constant-time comparison; unauthenticated requests receive `401`):
+Non-loopback hosts require a Bearer token via `XPV_MCP_AUTH_TOKEN` (checked with constant-time comparison; unauthenticated requests receive `401`). HTTP transport enforces `Host` and `Origin` validation against DNS rebinding: loopback binds allow loopback hosts by default, and custom reverse-proxy hosts or browser origins can be allow-listed with comma-separated `XPV_MCP_ALLOWED_HOSTS` and `XPV_MCP_ALLOWED_ORIGINS` (non-loopback allowed hosts require `XPV_MCP_AUTH_TOKEN`):
 
 ```sh
 XPV_MCP_AUTH_TOKEN="replace-with-secret" xpv mcp --root . --transport http --host 0.0.0.0 --port 8000

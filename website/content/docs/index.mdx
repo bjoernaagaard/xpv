@@ -28,7 +28,7 @@ The npm wrapper `@dynd/xpv` is retired and receives no further releases. Replace
 3. Re-run `uvx xpv@latest look <target> --compare before.png --format json` to prove `summary.total == 0` and verify the visual delta.
 
 <Callout type="warn" title="CI exit code behavior">
-  `xpv look` exits `0` when rendering succeeds even if visual defects are present. In CI, assert `summary.wrong == 0` (or `summary.total == 0`) from `--format json`.
+  Without `--fail-on`, `xpv look` exits `0` when rendering succeeds even if defects are present. In CI, pass `--fail-on wrong` (or `bad`/`ugly`) to exit `1` on defects at or above that tier, or when `summary.evaluated` is `false` (`summary.applied == 0`).
 </Callout>
 
 ## Where to go next

@@ -17,7 +17,7 @@ uvx xpv@latest look chart.html --viewport 800x480 --theme light --screenshot bef
 - `screenshot_path`: path to the captured PNG.
 - `dom_metrics`: measured bounding boxes, contrast ratios, whitespace ratios, and detected chart/table backends.
 - `defects`: every triggered finding sorted worst-first (`wrong`, then `bad`, then `ugly`) with book citations and concrete fixes.
-- `summary`: counts for `wrong`, `bad`, `ugly`, and `total`.
+- `summary`: counts for `wrong`, `bad`, `ugly`, `total`, `applied` (catalog findings whose preconditions held), and `evaluated` (`true` when the target was actually evaluated).
 
 ## 2. Fix defects worst-first
 
