@@ -5,6 +5,12 @@ BIN="${XPV_BIN:-${CARGO_TARGET_DIR:-target}/debug/xpv}"
 if [ ! -x "$BIN" ]; then
   cargo build --quiet --bin xpv
 fi
+if [ -z "${XPV_CHROME:-}" ] && ! command -v chrome >/dev/null 2>&1; then
+  CHROME_CANDIDATE="${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs/http-chrome-for-testing/latest/chrome-linux64/chrome"
+  if [ -x "$CHROME_CANDIDATE" ]; then
+    export XPV_CHROME="$CHROME_CANDIDATE"
+  fi
+fi
 "$BIN" commands --format json >/dev/null
 "$BIN" book zero-baseline --format json >/dev/null
 for id in wasted-whitespace clipped-text low-contrast; do
@@ -12,7 +18,7 @@ for id in wasted-whitespace clipped-text low-contrast; do
 done
 sidecar_json="$("$BIN" sidecar)"
 python3 - "$BIN" "$sidecar_json" <<'PY'
-import json, pathlib, subprocess, sys, tempfile
+import json, os, pathlib, subprocess, sys, tempfile
 
 bin_path = sys.argv[1]
 sidecar = json.loads(sys.argv[2])
@@ -101,6 +107,33 @@ with tempfile.TemporaryDirectory() as tmp:
     for output in (png_before,alias):
         collision=subprocess.run([bin_path,"look",str(html),"--compare",str(png_before),"--screenshot",str(output)],capture_output=True,text=True)
         assert collision.returncode and "unused screenshot" in collision.stderr and png_before.read_bytes()==baseline, collision
+
+    # Real Chrome: special-character file URLs (#, ?, %, space, brackets), oklch/color() contrast, and navigation errorText
+    special_html = t / "chart #1?q=100% [v2].html"
+    special_html.write_text(
+        "<!doctype html><html><body style='background:oklch(1 0 0);margin:24px'>"
+        "<p style='color:oklch(0.872 0.01 258.338);font-size:14px'>Faint Tailwind 4 oklch caption</p>"
+        "<p style='color:color(display-p3 0.9 0.9 0.9);font-size:14px'>Faint display-p3 caption</p>"
+        "</body></html>"
+    )
+    special_rep = json.loads(subprocess.check_output([bin_path, "look", str(special_html), "--format", "json"], text=True))
+    special_ids = [d["rule_id"] for d in special_rep["defects"]]
+    assert special_ids.count("low-contrast") >= 2, special_rep
+
+    special_png = t / "shot #1?v=50% 'a'.png"
+    write_png(special_png, (240, 240, 240))
+    png_res = subprocess.run([bin_path, "look", str(special_png), "--format", "json"], capture_output=True, text=True)
+    assert png_res.returncode == 0, png_res.stderr
+
+    bad_nav = subprocess.run([bin_path, "look", "http://127.0.0.1:1/", "--format", "json"], capture_output=True, text=True)
+    assert bad_nav.returncode != 0 and "ERR_" in bad_nav.stderr, (bad_nav.returncode, bad_nav.stdout, bad_nav.stderr)
+
+    # Terminal ANSI reset check (CLICOLOR_FORCE=1)
+    color_env = dict(os.environ, CLICOLOR_FORCE="1")
+    for cmd_args in (["commands", "--format", "text"], ["book", "low-contrast", "--format", "text"]):
+        styled = subprocess.check_output([bin_path, *cmd_args], env=color_env, text=True)
+        first_line = styled.splitlines()[0]
+        assert "\x1b[" in first_line and "\x1b[0m" in first_line, (cmd_args, repr(first_line))
     mcp_proc = subprocess.Popen(
         [bin_path, "mcp", "--root", str(t)],
         stdin=subprocess.PIPE,
@@ -166,6 +199,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
         color_res = call_2026(mcp_proc, 9, "tools/call", {"name": "color_check", "arguments": {"colors": ["#d62728", "#2ca02c"], "background": "#ffffff"}})
         assert color_res["result"]["structuredContent"]["collision_count"] >= 1, color_res
+
+        color4_res = call_2026(mcp_proc, 91, "tools/call", {"name": "color_check", "arguments": {"colors": ["oklch(0.872 0.01 258.338)", "color(display-p3 0.2 0.3 0.7)"], "background": "oklch(1 0 0)"}})
+        assert not color4_res["result"].get("isError"), color4_res
+        swatches = color4_res["result"]["structuredContent"]["swatches"]
+        assert swatches[0]["contrast_ratio"] < 2.0 and swatches[1]["contrast_ratio"] > 7.0, swatches
 
         bg_look = call_2026(mcp_proc, 10, "tools/call", {"name": "look_inspect", "arguments": {"target": "bad.py", "static_only": True, "background": True}})
         assert bg_look["result"]["resultType"] == "task", bg_look
