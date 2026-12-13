@@ -214,39 +214,84 @@ with tempfile.TemporaryDirectory() as tmp:
     assert legacy_lines[0]["result"]["protocolVersion"] == "2025-11-25", legacy_lines
     assert len(legacy_lines[1]["result"]["tools"]) == 6
 
-    # Opt-in Streamable HTTP + Bearer auth check
+    # Opt-in Streamable HTTP + Bearer auth + Host/Origin DNS-rebinding matrix
     import os, socket, urllib.error, urllib.request
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    http_env = dict(os.environ, XPV_MCP_AUTH_TOKEN="smoke-secret")
-    http_proc = subprocess.Popen([bin_path, "mcp", "--root", str(t), "--transport", "http", "--host", "127.0.0.1", "--port", str(port)], env=http_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        url = f"http://127.0.0.1:{port}/mcp"
-        payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}}).encode()
-        ready = False
-        for _ in range(40):
+    def post_status(url, payload, headers):
+        req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode(errors="replace")
+
+    def free_port():
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def wait_http(host, port, proc):
+        connect_host = "127.0.0.1" if host == "0.0.0.0" else host
+        for _ in range(100):
+            assert proc.poll() is None, proc.stderr.read()
             try:
-                urllib.request.urlopen(urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}))
-                break
-            except urllib.error.HTTPError as e:
-                assert e.code == 401
-                ready = True
-                break
-            except Exception:
+                with socket.create_connection((connect_host, port), timeout=0.2):
+                    return
+            except OSError:
                 time.sleep(0.05)
-        assert ready, "HTTP server did not reject unauthenticated request with 401"
-        req = urllib.request.Request(url, data=payload, headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-            "Authorization": "Bearer smoke-secret",
-            "MCP-Protocol-Version": "2026-07-28",
-            "Mcp-Method": "server/discover",
-        })
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            assert resp.status == 200
-            body = resp.read().decode()
-            assert "2026-07-28" in body, body
+        raise AssertionError(f"HTTP server ({host}:{port}) did not become ready")
+
+    base_env = {k: v for k, v in os.environ.items() if k not in ("XPV_MCP_AUTH_TOKEN", "XPV_MCP_ALLOWED_HOSTS", "XPV_MCP_ALLOWED_ORIGINS")}
+    denied = subprocess.run([bin_path, "mcp", "--root", str(t), "--transport", "http", "--host", "198.51.100.1", "--port", "0"], env=base_env, capture_output=True, text=True)
+    assert denied.returncode != 0, "non-loopback bind without token must fail"
+    try:
+        denied_hosts = subprocess.run([bin_path, "mcp", "--root", str(t), "--transport", "http", "--host", "127.0.0.1", "--port", "0"], env=dict(base_env, XPV_MCP_ALLOWED_HOSTS="remote.example"), capture_output=True, text=True, timeout=2.0)
+        assert denied_hosts.returncode != 0, "non-loopback XPV_MCP_ALLOWED_HOSTS without token must fail"
+    except subprocess.TimeoutExpired:
+        raise AssertionError("non-loopback XPV_MCP_ALLOWED_HOSTS without token bound instead of refusing")
+
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}}).encode()
+    base_headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "server/discover",
+    }
+
+    lb_port = free_port()
+    lb_proc = subprocess.Popen([bin_path, "mcp", "--root", str(t), "--transport", "http", "--host", "127.0.0.1", "--port", str(lb_port)], env=base_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        wait_http("127.0.0.1", lb_port, lb_proc)
+        lb_url = f"http://127.0.0.1:{lb_port}/mcp"
+        code, body = post_status(lb_url, payload, base_headers)
+        assert code == 200 and "2026-07-28" in body, (code, body)
+        assert post_status(lb_url, payload, dict(base_headers, Host="evil.example"))[0] == 403
+        assert post_status(lb_url, payload, dict(base_headers, Origin="https://evil.example"))[0] == 403
+        assert post_status(lb_url, payload, dict(base_headers, Origin="null"))[0] == 403
+    finally:
+        lb_proc.terminate()
+        lb_proc.wait(timeout=5)
+
+    port = free_port()
+    http_env = dict(
+        base_env,
+        XPV_MCP_AUTH_TOKEN="smoke-secret",
+        XPV_MCP_ALLOWED_HOSTS="remote.example",
+        XPV_MCP_ALLOWED_ORIGINS="https://trusted.example:443",
+    )
+    http_proc = subprocess.Popen([bin_path, "mcp", "--root", str(t), "--transport", "http", "--host", "0.0.0.0", "--port", str(port)], env=http_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        wait_http("0.0.0.0", port, http_proc)
+        url = f"http://127.0.0.1:{port}/mcp"
+        auth_headers = dict(base_headers, Authorization="Bearer smoke-secret")
+        assert post_status(url, payload, base_headers)[0] == 401
+        code, body = post_status(url, payload, auth_headers)
+        assert code == 200 and "2026-07-28" in body, (code, body)
+        code, body = post_status(url, payload, dict(auth_headers, Host=f"remote.example:{port}"))
+        assert code == 200 and "2026-07-28" in body, (code, body)
+        assert post_status(url, payload, dict(auth_headers, Host="evil.example"))[0] == 403
+        assert post_status(url, payload, dict(auth_headers, Origin="https://evil.example"))[0] == 403
+        code, body = post_status(url, payload, dict(auth_headers, Host=f"remote.example:{port}", Origin="https://trusted.example"))
+        assert code == 200 and "2026-07-28" in body, (code, body)
     finally:
         http_proc.terminate()
         http_proc.wait(timeout=5)
