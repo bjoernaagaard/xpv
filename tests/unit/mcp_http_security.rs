@@ -3,9 +3,16 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 
 use super::{
-    HostPolicy, check_wildcard_host_header, is_loopback_authority, is_loopback_host,
+    AuthMode, HostPolicy, check_wildcard_host_header, is_loopback_authority, is_loopback_host,
     is_wildcard_host, parse_csv_env, resolve_http_security,
 };
+
+fn must_ok<T, E: std::fmt::Display>(res: Result<T, E>, context: &str) -> T {
+    match res {
+        Ok(value) => value,
+        Err(err) => panic!("{context}: {err}"),
+    }
+}
 
 #[test]
 fn loopback_host_boundary_table() {
@@ -59,7 +66,11 @@ fn wildcard_host_boundary_table() {
 #[test]
 fn csv_env_boundary_table() {
     assert_eq!(parse_csv_env(None), Vec::<String>::new(), "None csv");
-    assert_eq!(parse_csv_env(Some(" ,  , ")), Vec::<String>::new(), "blank csv");
+    assert_eq!(
+        parse_csv_env(Some(" ,  , ")),
+        Vec::<String>::new(),
+        "blank csv"
+    );
     assert_eq!(
         parse_csv_env(Some(" a.ts.net , , b.ts.net:8000 ")),
         vec!["a.ts.net".to_owned(), "b.ts.net:8000".to_owned()],
@@ -68,9 +79,11 @@ fn csv_env_boundary_table() {
 }
 
 #[test]
-fn resolve_http_security_boundary_table() {
-    let loopback_no_token = resolve_http_security("127.0.0.1", &[], &[], false)
-        .expect("loopback without token should succeed");
+fn resolve_http_security_no_token_table() {
+    let loopback_no_token = must_ok(
+        resolve_http_security("127.0.0.1", &[], &[], AuthMode::None),
+        "loopback without token should succeed",
+    );
     assert!(
         loopback_no_token.enforce_origin,
         "origin validation must be enforced on loopback without token"
@@ -86,17 +99,28 @@ fn resolve_http_security_boundary_table() {
     );
 
     assert!(
-        resolve_http_security("127.0.0.1", &["remote.example".to_owned()], &[], false).is_err(),
+        resolve_http_security(
+            "127.0.0.1",
+            &["remote.example".to_owned()],
+            &[],
+            AuthMode::None
+        )
+        .is_err(),
         "non-loopback allowed_hosts without auth token must be rejected"
     );
 
     assert!(
-        resolve_http_security("100.103.59.101", &[], &[], false).is_err(),
+        resolve_http_security("100.103.59.101", &[], &[], AuthMode::None).is_err(),
         "non-loopback bind without auth token must be rejected"
     );
+}
 
-    let specific_remote = resolve_http_security("100.103.59.101", &[], &[], true)
-        .expect("specific remote host with token should succeed");
+#[test]
+fn resolve_http_security_with_token_table() {
+    let specific_remote = must_ok(
+        resolve_http_security("100.103.59.101", &[], &[], AuthMode::BearerToken),
+        "specific remote host with token should succeed",
+    );
     assert!(
         specific_remote.enforce_origin,
         "origin validation must stay enabled with token"
@@ -112,8 +136,10 @@ fn resolve_http_security_boundary_table() {
         "specific non-loopback bind must add bind host to static allowlist"
     );
 
-    let ipv6_remote = resolve_http_security("[fd7a:115c:a1e0::1]", &[], &[], true)
-        .expect("ipv6 remote host with token should succeed");
+    let ipv6_remote = must_ok(
+        resolve_http_security("[fd7a:115c:a1e0::1]", &[], &[], AuthMode::BearerToken),
+        "ipv6 remote host with token should succeed",
+    );
     assert_eq!(
         ipv6_remote.host_policy,
         HostPolicy::Static(vec![
@@ -125,13 +151,15 @@ fn resolve_http_security_boundary_table() {
         "bracketed ipv6 bind host must normalize without brackets"
     );
 
-    let wildcard = resolve_http_security(
-        "0.0.0.0",
-        &["homelab.ts.net".to_owned()],
-        &["https://trusted.example:443".to_owned()],
-        true,
-    )
-    .expect("wildcard bind with token should succeed");
+    let wildcard = must_ok(
+        resolve_http_security(
+            "0.0.0.0",
+            &["homelab.ts.net".to_owned()],
+            &["https://trusted.example:443".to_owned()],
+            AuthMode::BearerToken,
+        ),
+        "wildcard bind with token should succeed",
+    );
     assert!(wildcard.enforce_origin, "wildcard must enforce origin");
     assert_eq!(
         wildcard.allowed_origins,
@@ -147,38 +175,83 @@ fn resolve_http_security_boundary_table() {
     );
 }
 
+type WildcardHostCase<'a> = (&'a str, Option<&'a str>, IpAddr, Result<(), StatusCode>);
+
 #[test]
 fn wildcard_host_header_boundary_table() {
     let tailnet_v4 = IpAddr::V4(Ipv4Addr::new(100, 103, 59, 101));
     let mapped_v6 = IpAddr::V6(Ipv4Addr::new(100, 103, 59, 101).to_ipv6_mapped());
-    let extra = vec![
-        "homelab.ts.net".to_owned(),
-        "pinned.ts.net:8443".to_owned(),
-    ];
+    let extra = vec!["homelab.ts.net".to_owned(), "pinned.ts.net:8443".to_owned()];
     let uri = Uri::from_static("/mcp");
 
-    let cases: [(&str, Option<&str>, IpAddr, Result<(), StatusCode>); 12] = [
-        ("tailnet ip with port", Some("100.103.59.101:8000"), tailnet_v4, Ok(())),
-        ("tailnet ip via ipv4-mapped ipv6", Some("100.103.59.101:8000"), mapped_v6, Ok(())),
+    let cases: [WildcardHostCase<'_>; 12] = [
+        (
+            "tailnet ip with port",
+            Some("100.103.59.101:8000"),
+            tailnet_v4,
+            Ok(()),
+        ),
+        (
+            "tailnet ip via ipv4-mapped ipv6",
+            Some("100.103.59.101:8000"),
+            mapped_v6,
+            Ok(()),
+        ),
         ("loopback ipv4", Some("127.0.0.1:8000"), tailnet_v4, Ok(())),
         ("loopback name", Some("localhost:8000"), tailnet_v4, Ok(())),
         ("loopback ipv6", Some("[::1]:8000"), tailnet_v4, Ok(())),
-        ("extra host any port", Some("homelab.ts.net:9999"), tailnet_v4, Ok(())),
-        ("extra host pinned port match", Some("pinned.ts.net:8443"), tailnet_v4, Ok(())),
-        ("extra host pinned port mismatch", Some("pinned.ts.net:9999"), tailnet_v4, Err(StatusCode::FORBIDDEN)),
-        ("spoofed dns rebinding domain", Some("evil.example:8000"), tailnet_v4, Err(StatusCode::FORBIDDEN)),
-        ("other tailnet ip", Some("100.103.59.102:8000"), tailnet_v4, Err(StatusCode::FORBIDDEN)),
-        ("missing host", None, tailnet_v4, Err(StatusCode::BAD_REQUEST)),
-        ("malformed host", Some("bad host!"), tailnet_v4, Err(StatusCode::BAD_REQUEST)),
+        (
+            "extra host any port",
+            Some("homelab.ts.net:9999"),
+            tailnet_v4,
+            Ok(()),
+        ),
+        (
+            "extra host pinned port match",
+            Some("pinned.ts.net:8443"),
+            tailnet_v4,
+            Ok(()),
+        ),
+        (
+            "extra host pinned port mismatch",
+            Some("pinned.ts.net:9999"),
+            tailnet_v4,
+            Err(StatusCode::FORBIDDEN),
+        ),
+        (
+            "spoofed dns rebinding domain",
+            Some("evil.example:8000"),
+            tailnet_v4,
+            Err(StatusCode::FORBIDDEN),
+        ),
+        (
+            "other tailnet ip",
+            Some("100.103.59.102:8000"),
+            tailnet_v4,
+            Err(StatusCode::FORBIDDEN),
+        ),
+        (
+            "missing host",
+            None,
+            tailnet_v4,
+            Err(StatusCode::BAD_REQUEST),
+        ),
+        (
+            "malformed host",
+            Some("bad host!"),
+            tailnet_v4,
+            Err(StatusCode::BAD_REQUEST),
+        ),
     ];
 
     for (label, host_header, local_ip, expected) in cases {
         let mut headers = HeaderMap::new();
         if let Some(raw) = host_header {
-            let val = HeaderValue::from_str(raw).expect("valid header bytes");
+            let val = must_ok(HeaderValue::from_str(raw), "valid header bytes");
             headers.insert(header::HOST, val);
         }
-        let actual = check_wildcard_host_header(&uri, &headers, local_ip, &extra).map_err(|(s, _)| s);
+        let actual =
+            check_wildcard_host_header(&uri, &headers, local_ip, &extra).map_err(|(s, _)| s);
         assert_eq!(actual, expected, "wildcard Host case {label:?}");
     }
 }
@@ -204,7 +277,7 @@ fn property_no_token_never_admits_non_loopback_host() {
     for bind in bind_hosts {
         for extra_slice in extras {
             let extra: Vec<String> = extra_slice.iter().map(|s| (*s).to_owned()).collect();
-            if let Ok(policy) = resolve_http_security(bind, &extra, &[], false) {
+            if let Ok(policy) = resolve_http_security(bind, &extra, &[], AuthMode::None) {
                 assert!(policy.enforce_origin, "enforce_origin must hold for {bind}");
                 match policy.host_policy {
                     HostPolicy::Static(hosts) => {
@@ -216,7 +289,9 @@ fn property_no_token_never_admits_non_loopback_host() {
                         }
                     }
                     HostPolicy::WildcardWithLocalIp { .. } => {
-                        panic!("WildcardWithLocalIp must never be granted without token (bind={bind:?})");
+                        panic!(
+                            "WildcardWithLocalIp must never be granted without token (bind={bind:?})"
+                        );
                     }
                 }
             }
@@ -247,7 +322,7 @@ fn property_wildcard_accepts_own_interface_and_refuses_foreign_domains() {
         let mut ok_headers = HeaderMap::new();
         ok_headers.insert(
             header::HOST,
-            HeaderValue::from_str(&host_value).expect("valid host header"),
+            must_ok(HeaderValue::from_str(&host_value), "valid host header"),
         );
         assert!(
             check_wildcard_host_header(&uri, &ok_headers, local_ip, &[]).is_ok(),
@@ -257,7 +332,7 @@ fn property_wildcard_accepts_own_interface_and_refuses_foreign_domains() {
             let mut bad_headers = HeaderMap::new();
             bad_headers.insert(
                 header::HOST,
-                HeaderValue::from_str(foreign).expect("valid foreign header"),
+                must_ok(HeaderValue::from_str(foreign), "valid foreign header"),
             );
             let res = check_wildcard_host_header(&uri, &bad_headers, local_ip, &[]);
             assert_eq!(
