@@ -62,6 +62,36 @@ pub(crate) fn parse_css_color_alpha(input: &str) -> Option<(SrgbColor, f64)> {
     if let Some(inner) = function(["hsl(", "hsla("]) {
         return parse_hsl_fn(inner).map(|color| (color, alpha_of(inner)));
     }
+    if let Some(inner) = trimmed
+        .strip_prefix("oklch(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        return parse_oklch_fn(inner).map(|color| (color, alpha_of(inner)));
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix("oklab(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        return parse_oklab_fn(inner).map(|color| (color, alpha_of(inner)));
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix("color(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        return parse_color_fn(inner).map(|color| (color, alpha_of(inner)));
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix("lab(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        return parse_lab_fn(inner).map(|color| (color, alpha_of(inner)));
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix("lch(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        return parse_lch_fn(inner).map(|color| (color, alpha_of(inner)));
+    }
     None
 }
 
@@ -212,11 +242,7 @@ fn parse_hsl_fn(inner: &str) -> Option<SrgbColor> {
     if raw.len() != 3 {
         return None;
     }
-    let hue = raw[0]
-        .trim_end_matches("deg")
-        .parse::<f64>()
-        .ok()?
-        .rem_euclid(360.0);
+    let hue = parse_css_angle(raw[0])?.rem_euclid(360.0);
     let sat = (raw[1].trim_end_matches('%').parse::<f64>().ok()? / 100.0).clamp(0.0, 1.0);
     let light = (raw[2].trim_end_matches('%').parse::<f64>().ok()? / 100.0).clamp(0.0, 1.0);
     let chroma = (1.0 - (2.0 * light - 1.0).abs()) * sat;
@@ -235,6 +261,256 @@ fn parse_hsl_fn(inner: &str) -> Option<SrgbColor> {
         g: (g1 + offset).clamp(0.0, 1.0),
         b: (b1 + offset).clamp(0.0, 1.0),
     })
+}
+
+fn parse_css_angle(token: &str) -> Option<f64> {
+    let trimmed = token.trim();
+    if trimmed == "none" {
+        return Some(0.0);
+    }
+    if let Some(v) = trimmed.strip_suffix("deg") {
+        return v.trim().parse::<f64>().ok();
+    }
+    if let Some(v) = trimmed.strip_suffix("grad") {
+        return v.trim().parse::<f64>().ok().map(|g| g * 0.9);
+    }
+    if let Some(v) = trimmed.strip_suffix("rad") {
+        return v.trim().parse::<f64>().ok().map(f64::to_degrees);
+    }
+    if let Some(v) = trimmed.strip_suffix("turn") {
+        return v.trim().parse::<f64>().ok().map(|t| t * 360.0);
+    }
+    trimmed.parse::<f64>().ok()
+}
+
+fn parse_channel(token: &str, pct_scale: f64) -> Option<f64> {
+    let trimmed = token.trim();
+    if trimmed == "none" {
+        return Some(0.0);
+    }
+    if let Some(pct) = trimmed.strip_suffix('%') {
+        return pct
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .map(|v| v * pct_scale / 100.0);
+    }
+    trimmed.parse::<f64>().ok()
+}
+
+fn oklab_to_srgb(light: f64, a_axis: f64, b_axis: f64) -> SrgbColor {
+    let l_ = light + 0.396_337_777_4 * a_axis + 0.215_803_757_3 * b_axis;
+    let m_ = light - 0.105_561_345_8 * a_axis - 0.063_854_172_8 * b_axis;
+    let s_ = light - 0.089_484_177_5 * a_axis - 1.291_485_548_0 * b_axis;
+    let l3 = l_ * l_ * l_;
+    let m3 = m_ * m_ * m_;
+    let s3 = s_ * s_ * s_;
+    let red = 4.076_741_662_1 * l3 - 3.307_711_591_3 * m3 + 0.230_969_929_2 * s3;
+    let green = -1.268_438_004_6 * l3 + 2.609_757_401_1 * m3 - 0.341_319_396_5 * s3;
+    let blue = -0.004_196_086_3 * l3 - 0.703_418_614_7 * m3 + 1.707_614_701_0 * s3;
+    SrgbColor {
+        r: linear_to_srgb(red),
+        g: linear_to_srgb(green),
+        b: linear_to_srgb(blue),
+    }
+}
+
+fn parse_oklch_fn(inner: &str) -> Option<SrgbColor> {
+    let body = inner.split_once('/').map_or(inner, |(color, _)| color);
+    let tokens: Vec<&str> = body.split_whitespace().collect();
+    if tokens.len() != 3 {
+        return None;
+    }
+    let l = parse_channel(tokens[0], 1.0)?.clamp(0.0, 1.0);
+    let c = parse_channel(tokens[1], 0.4)?.max(0.0);
+    let h_rad = parse_css_angle(tokens[2])?.to_radians();
+    Some(oklab_to_srgb(l, c * h_rad.cos(), c * h_rad.sin()))
+}
+
+fn parse_oklab_fn(inner: &str) -> Option<SrgbColor> {
+    let body = inner.split_once('/').map_or(inner, |(color, _)| color);
+    let tokens: Vec<&str> = body.split_whitespace().collect();
+    if tokens.len() != 3 {
+        return None;
+    }
+    let l = parse_channel(tokens[0], 1.0)?.clamp(0.0, 1.0);
+    let a = parse_channel(tokens[1], 0.4)?;
+    let b = parse_channel(tokens[2], 0.4)?;
+    Some(oklab_to_srgb(l, a, b))
+}
+
+fn mat3_to_srgb(m: [[f64; 3]; 3], v: [f64; 3]) -> SrgbColor {
+    SrgbColor {
+        r: linear_to_srgb(m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2]),
+        g: linear_to_srgb(m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2]),
+        b: linear_to_srgb(m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]),
+    }
+}
+
+fn signed_srgb_to_linear(c: f64) -> f64 {
+    c.signum() * srgb_to_linear(c.abs())
+}
+
+fn a98_to_linear(c: f64) -> f64 {
+    c.signum() * c.abs().powf(563.0 / 256.0)
+}
+
+fn prophoto_to_linear(c: f64) -> f64 {
+    let a = c.abs();
+    let lin = if a <= 16.0 / 512.0 {
+        a / 16.0
+    } else {
+        a.powf(1.8)
+    };
+    c.signum() * lin
+}
+
+fn rec2020_to_linear(c: f64) -> f64 {
+    let a = c.abs();
+    let alpha = 1.099_296_826_809_44;
+    let beta = 0.018_053_968_510_807;
+    let lin = if a < beta * 4.5 {
+        a / 4.5
+    } else {
+        ((a + alpha - 1.0) / alpha).powf(1.0 / 0.45)
+    };
+    c.signum() * lin
+}
+
+fn parse_color_fn(inner: &str) -> Option<SrgbColor> {
+    let body = inner.split_once('/').map_or(inner, |(color, _)| color);
+    let tokens: Vec<&str> = body.split_whitespace().collect();
+    if tokens.len() != 4 {
+        return None;
+    }
+    let c0 = parse_channel(tokens[1], 1.0)?;
+    let c1 = parse_channel(tokens[2], 1.0)?;
+    let c2 = parse_channel(tokens[3], 1.0)?;
+    match tokens[0] {
+        "srgb" => Some(SrgbColor {
+            r: c0.clamp(0.0, 1.0),
+            g: c1.clamp(0.0, 1.0),
+            b: c2.clamp(0.0, 1.0),
+        }),
+        "srgb-linear" => Some(SrgbColor {
+            r: linear_to_srgb(c0),
+            g: linear_to_srgb(c1),
+            b: linear_to_srgb(c2),
+        }),
+        "display-p3" => Some(mat3_to_srgb(
+            [
+                [1.224_940_176_3, -0.224_940_176_3, 0.0],
+                [-0.042_056_954_7, 1.042_056_954_7, 0.0],
+                [-0.019_637_554_6, -0.078_636_045_6, 1.098_273_600_1],
+            ],
+            [
+                signed_srgb_to_linear(c0),
+                signed_srgb_to_linear(c1),
+                signed_srgb_to_linear(c2),
+            ],
+        )),
+        "a98-rgb" => Some(mat3_to_srgb(
+            [
+                [1.398_355_744_0, -0.398_355_744_0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, -0.042_928_989_3, 1.042_928_989_3],
+            ],
+            [a98_to_linear(c0), a98_to_linear(c1), a98_to_linear(c2)],
+        )),
+        "prophoto-rgb" => Some(mat3_to_srgb(
+            [
+                [2.034_380_836_3, -0.727_636_013_7, -0.306_744_832_0],
+                [-0.228_825_698_0, 1.231_742_672_8, -0.002_916_927_7],
+                [-0.008_558_858_1, -0.153_266_751_3, 1.161_825_549_7],
+            ],
+            [
+                prophoto_to_linear(c0),
+                prophoto_to_linear(c1),
+                prophoto_to_linear(c2),
+            ],
+        )),
+        "rec2020" => Some(mat3_to_srgb(
+            [
+                [1.660_491_002_1, -0.587_641_138_8, -0.072_849_863_3],
+                [-0.124_550_474_5, 1.132_899_897_1, -0.008_349_422_6],
+                [-0.018_150_763_4, -0.100_578_898_0, 1.118_729_661_4],
+            ],
+            [
+                rec2020_to_linear(c0),
+                rec2020_to_linear(c1),
+                rec2020_to_linear(c2),
+            ],
+        )),
+        "xyz" | "xyz-d65" => Some(mat3_to_srgb(
+            [
+                [3.240_969_941_9, -1.537_383_177_6, -0.498_610_760_3],
+                [-0.969_243_636_3, 1.875_967_501_5, 0.041_555_057_4],
+                [0.055_630_079_7, -0.203_976_958_9, 1.056_971_514_2],
+            ],
+            [c0, c1, c2],
+        )),
+        "xyz-d50" => Some(xyz_d50_to_srgb(c0, c1, c2)),
+        _ => None,
+    }
+}
+
+fn xyz_d50_to_srgb(x: f64, y: f64, z: f64) -> SrgbColor {
+    mat3_to_srgb(
+        [
+            [3.134_135_957_0, -1.617_386_332_2, -0.490_661_946_0],
+            [-0.978_795_502_9, 1.916_254_567_3, 0.033_442_731_2],
+            [0.071_955_379_9, -0.228_976_826_4, 1.405_386_058_3],
+        ],
+        [x, y, z],
+    )
+}
+
+fn cie_lab_to_srgb(l: f64, a: f64, b: f64) -> SrgbColor {
+    let kappa = 24_389.0 / 27.0;
+    let epsilon = 216.0 / 24_389.0;
+    let fy = (l + 16.0) / 116.0;
+    let fx = a / 500.0 + fy;
+    let fz = fy - b / 200.0;
+    let inv = |f: f64| {
+        let f3 = f * f * f;
+        if f3 > epsilon {
+            f3
+        } else {
+            (116.0 * f - 16.0) / kappa
+        }
+    };
+    let xr = inv(fx);
+    let yr = if l > kappa * epsilon {
+        ((l + 16.0) / 116.0).powi(3)
+    } else {
+        l / kappa
+    };
+    let zr = inv(fz);
+    xyz_d50_to_srgb(xr * 0.964_295_676_4, yr, zr * 0.825_104_602_5)
+}
+
+fn parse_lab_fn(inner: &str) -> Option<SrgbColor> {
+    let body = inner.split_once('/').map_or(inner, |(color, _)| color);
+    let tokens: Vec<&str> = body.split_whitespace().collect();
+    if tokens.len() != 3 {
+        return None;
+    }
+    let l = parse_channel(tokens[0], 100.0)?.clamp(0.0, 100.0);
+    let a = parse_channel(tokens[1], 125.0)?;
+    let b = parse_channel(tokens[2], 125.0)?;
+    Some(cie_lab_to_srgb(l, a, b))
+}
+
+fn parse_lch_fn(inner: &str) -> Option<SrgbColor> {
+    let body = inner.split_once('/').map_or(inner, |(color, _)| color);
+    let tokens: Vec<&str> = body.split_whitespace().collect();
+    if tokens.len() != 3 {
+        return None;
+    }
+    let l = parse_channel(tokens[0], 100.0)?.clamp(0.0, 100.0);
+    let c = parse_channel(tokens[1], 150.0)?.max(0.0);
+    let h_rad = parse_css_angle(tokens[2])?.to_radians();
+    Some(cie_lab_to_srgb(l, c * h_rad.cos(), c * h_rad.sin()))
 }
 
 fn srgb_to_linear(channel: f64) -> f64 {

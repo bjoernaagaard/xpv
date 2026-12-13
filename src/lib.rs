@@ -30,3 +30,7 @@ use anyhow::Result;
 pub fn run_cli() -> Result<std::process::ExitCode> {
     cli::run()
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/file_url_and_color.rs"]
+mod file_url_and_color_tests;

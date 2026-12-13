@@ -184,7 +184,8 @@ fn configure_and_navigate(
         "Page.addScriptToEvaluateOnNewDocument",
         &json!({ "source": HOOK_JS }),
     )?;
-    cdp.call("Page.navigate", &json!({ "url": url }))?;
+    let nav = cdp.call("Page.navigate", &json!({ "url": url }))?;
+    check_navigate_result(url, &nav)?;
     cdp.wait_for_event("Page.loadEventFired", Duration::from_secs(15))?;
     cdp.call(
         "Runtime.evaluate",
@@ -194,6 +195,18 @@ fn configure_and_navigate(
             "awaitPromise": true,
         }),
     )?;
+    Ok(())
+}
+
+/// Validates a CDP `Page.navigate` response, rejecting Chrome error pages (`errorText`).
+pub(crate) fn check_navigate_result(url: &str, nav: &Value) -> Result<()> {
+    if let Some(error_text) = nav
+        .get("errorText")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        bail!("xpv cdp navigation to {url} failed: {error_text}");
+    }
     Ok(())
 }
 

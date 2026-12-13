@@ -298,10 +298,9 @@ fn emit_look_report(report: &LookReport, format: OutputFormat) -> Result<()> {
         }
         OutputFormat::Text => {
             let header = Style::new().bold().fg_color(Some(AnsiColor::Cyan.into()));
-            let reset = Style::new();
             writeln!(
                 out,
-                "{header}xpv look{reset} {} ({}, {}) — {} wrong, {} bad, {} ugly",
+                "{header}xpv look{header:#} {} ({}, {}) — {} wrong, {} bad, {} ugly",
                 report.target,
                 report.viewport,
                 report.theme.as_str(),
@@ -333,7 +332,7 @@ fn emit_look_report(report: &LookReport, format: OutputFormat) -> Result<()> {
                 let badge = Style::new().bold().fg_color(Some(color.into()));
                 writeln!(
                     out,
-                    "  {badge}[{:5}]{reset} {} ({}) — {} [{}]",
+                    "  {badge}[{:5}]{badge:#} {} ({}) — {} [{}]",
                     defect.tier.as_str(),
                     defect.rule_id,
                     defect.location,
@@ -361,10 +360,9 @@ fn handle_commands(args: &CommandsArgs) -> Result<()> {
         }
         OutputFormat::Text => {
             let bold = Style::new().bold().fg_color(Some(AnsiColor::Cyan.into()));
-            let reset = Style::new();
             writeln!(
                 out,
-                "{bold}xpv {}{reset} — visual-first 19-book presentation inspector",
+                "{bold}xpv {}{bold:#} — visual-first 19-book presentation inspector",
                 env!("CARGO_PKG_VERSION")
             )?;
             for spec in command_specs() {
@@ -415,10 +413,9 @@ fn emit_single_rule(
         OutputFormat::Json => writeln!(out, "{}", serde_json::to_string_pretty(rule)?)?,
         OutputFormat::Text => {
             let bold = Style::new().bold();
-            let reset = Style::new();
             writeln!(
                 out,
-                "{bold}{}{reset} [{}] — {}",
+                "{bold}{}{bold:#} [{}] — {}",
                 rule.id,
                 rule.tier.as_str(),
                 rule.principle

@@ -6,8 +6,43 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
 use crate::report::{is_http_url, unique_temp_path};
+
+/// WHATWG / Node `url.pathToFileURL` path percent-encode set (excluding `/`).
+const FILE_URL_PATH_ENCODE_SET: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}')
+    .add(b'~');
+
+/// Encodes an absolute filesystem path as a WHATWG `file://` URL.
+pub(crate) fn path_to_file_url(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let encoded: String = raw
+        .split('/')
+        .map(|segment| utf8_percent_encode(segment, FILE_URL_PATH_ENCODE_SET).to_string())
+        .collect::<Vec<_>>()
+        .join("/");
+    if encoded.starts_with('/') {
+        format!("file://{encoded}")
+    } else {
+        format!("file:///{encoded}")
+    }
+}
 
 /// Resolved render target, cleaning up any temporary generated HTML on drop.
 #[derive(Debug)]
@@ -86,9 +121,9 @@ pub(crate) fn prepare_target(target: &str) -> Result<PreparedTarget> {
 
     match ext.as_deref() {
         Some("png" | "jpg" | "jpeg" | "webp") => {
+            let img_url = path_to_file_url(&abs);
             let html = format!(
-                "<!doctype html><html><body style='margin:0;background:#fff'><img src='file://{}' style='display:block;max-width:100%'/></body></html>",
-                abs.display()
+                "<!doctype html><html><body style='margin:0;background:#fff'><img src=\"{img_url}\" style='display:block;max-width:100%'/></body></html>",
             );
             write_temp_html("img", &html)
         }
@@ -96,7 +131,7 @@ pub(crate) fn prepare_target(target: &str) -> Result<PreparedTarget> {
         Some("js" | "mjs" | "ts") => render_node(&abs),
         Some("tsx" | "jsx") => render_tsx_preview(&abs),
         _ => Ok(PreparedTarget {
-            url: format!("file://{}", abs.display()),
+            url: path_to_file_url(&abs),
             temp_file: None,
         }),
     }
@@ -175,7 +210,7 @@ fn write_temp_html(prefix: &str, html: &str) -> Result<PreparedTarget> {
     fs::write(&path, html)
         .with_context(|| format!("failed to write temporary HTML {}", path.display()))?;
     Ok(PreparedTarget {
-        url: format!("file://{}", path.display()),
+        url: path_to_file_url(&path),
         temp_file: Some(path),
     })
 }
