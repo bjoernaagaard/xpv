@@ -19,7 +19,7 @@ export default async function Page(props: {
   const page = source.getPage(params.slug);
   if (!page) notFound();
 
-  const MDX = page.data.body;
+  const { body: MDX, toc } = await page.data.load();
   const markdownUrl = pageMarkdownUrl(page.slugs);
   const customEdit =
     typeof (page.data as Record<string, unknown>).editUrl === 'string'
@@ -27,7 +27,7 @@ export default async function Page(props: {
       : undefined;
 
   return (
-    <DocsPage toc={page.data.toc} full={page.data.full}>
+    <DocsPage toc={toc} full={page.data.full}>
       <DocsTitle>{page.data.title}</DocsTitle>
       <DocsDescription className="mb-0">{page.data.description}</DocsDescription>
       <PageActions
