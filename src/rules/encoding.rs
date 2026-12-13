@@ -247,9 +247,9 @@ pub(crate) fn smoothed_data(ctx: &ChartContext<'_>) -> Outcome {
     )
 }
 
-/// Cleveland (1994) p.39: "From 3 to 10 tick marks are generally sufficient".
-const MAX_SCALE_TICKS: f64 = 10.0;
-const MAX_CATEGORY_TICKS: f64 = 30.0;
+/// Cleveland (1994) p.39 finds "3 to 10 tick marks are generally sufficient", but library
+/// default time axes reach 11-23 on clean charts, so only clutter well past that fails.
+const MAX_TICKS: f64 = 30.0;
 
 pub(crate) fn excess_ticks(ctx: &ChartContext<'_>) -> Outcome {
     if ctx.facts.axes.is_empty() {
@@ -269,12 +269,7 @@ pub(crate) fn excess_ticks(ctx: &ChartContext<'_>) -> Outcome {
         } else {
             0.0
         };
-        // Cleveland's 3 to 10 tick marks concern scales; category bands keep a looser bound.
-        let max_ticks = match axis.scale {
-            ScaleKind::Linear | ScaleKind::Log | ScaleKind::Time => MAX_SCALE_TICKS,
-            ScaleKind::Band | ScaleKind::Unknown => MAX_CATEGORY_TICKS,
-        };
-        if ticks > max_ticks || per_100 > 6.0 {
+        if ticks > MAX_TICKS || per_100 > 6.0 {
             return Outcome::Fail(vec![Violation::measured(format!(
                 "{} ticks on the {} axis ({per_100:.1} per 100px)",
                 axis.ticks, axis.dim
