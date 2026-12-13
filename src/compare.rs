@@ -35,7 +35,10 @@ fn decode_png(path: &Path) -> Result<DecodedImage> {
     let mut reader = decoder
         .read_info()
         .with_context(|| format!("failed to decode PNG header {}", path.display()))?;
-    let mut buf = vec![0; reader.output_buffer_size()];
+    let size = reader
+        .output_buffer_size()
+        .with_context(|| format!("PNG frame too large to buffer {}", path.display()))?;
+    let mut buf = vec![0; size];
     let info = reader
         .next_frame(&mut buf)
         .with_context(|| format!("failed to decode PNG frame {}", path.display()))?;
