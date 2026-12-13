@@ -768,6 +768,15 @@
   const contentH = Math.max(0, Math.min(vh, contentBox.maxY) - contentBox.minY);
   const contentAreaRatio = vw * vh > 0 ? (contentW * contentH) / (vw * vh) : 0;
 
+  // Chart-sized drawing surfaces; layered surfaces at one position (Plotly) count once.
+  const viewRects = new Set();
+  for (const el of document.querySelectorAll("svg, canvas")) {
+    if (el.parentElement && el.parentElement.closest("svg")) continue;
+    const r = el.getBoundingClientRect();
+    if (r.right + scrollX <= 0 || r.bottom + scrollY <= 0) continue;
+    if (r.width >= 120 && r.height >= 80) viewRects.add([r.left, r.top, r.width, r.height].map(Math.round).join(","));
+  }
+
   return {
     viewport_width: vw,
     viewport_height: vh,
@@ -775,6 +784,7 @@
     scroll_height: document.documentElement.scrollHeight,
     svg_count: document.querySelectorAll("svg").length,
     canvas_count: document.querySelectorAll("canvas").length,
+    view_count: viewRects.size,
     table_count: tables.length,
     mark_count: markCount,
     content_area_ratio: contentAreaRatio,

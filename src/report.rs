@@ -349,6 +349,9 @@ pub(crate) struct DomMetrics {
     pub(crate) scroll_height: u32,
     pub(crate) svg_count: usize,
     pub(crate) canvas_count: usize,
+    /// Chart-sized SVG or canvas surfaces, with layered surfaces at one position counted once.
+    #[serde(default)]
+    pub(crate) view_count: usize,
     pub(crate) table_count: usize,
     pub(crate) mark_count: usize,
     pub(crate) content_area_ratio: Ratio,

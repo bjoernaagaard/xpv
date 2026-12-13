@@ -22,4 +22,4 @@ When you pass a `.py` file to `xpv look`, `xpv` runs both its Python tree-sitter
 uvx xpv@latest look table_report.py --viewport 1000x600 --screenshot table.png --format json
 ```
 
-Use `--checklist` to include up to 12 `judgment` and `hybrid` principles from the 19-book catalog alongside mechanical findings for human or agent review.
+Use `--checklist` to list the `judgment` and `hybrid` principles from the 19-book catalog that a person or agent still has to check by eye, most severe first. Every `wrong`-tier principle is always listed; `bad` and `ugly` ones fill the list up to 12. Pages with two or more charts also get the multi-view principles.

@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result, bail};
 
 use crate::ast_py::lower_python_source;
 use crate::ast_ts::lower_typescript_source;
-use crate::catalog::BookCatalog;
+use crate::catalog::{BookCatalog, Tier};
 use crate::cdp::render_and_probe;
 use crate::compare::compare_pngs;
 use crate::harness::prepare_target;
@@ -159,6 +159,11 @@ fn render_target_and_save(
     Ok((rendered.metrics, shot_path.display().to_string()))
 }
 
+/// Judgment questions a reviewer should still answer by eye, most severe first.
+///
+/// Every wrong-tier question is kept; bad and ugly ones fill the list up to
+/// [`CHECKLIST_LEN`]. A page with two or more figures or chart-sized surfaces also gets
+/// the `views` workflow.
 fn build_checklist(dom_metrics: Option<&DomMetrics>, catalog: &BookCatalog) -> Vec<ChecklistItem> {
     let wf = dom_metrics.map_or("charts", |m| {
         if m.table_count > 0 && m.svg_count == 0 && m.canvas_count == 0 {
@@ -167,11 +172,18 @@ fn build_checklist(dom_metrics: Option<&DomMetrics>, catalog: &BookCatalog) -> V
             "charts"
         }
     });
-    catalog
-        .filter_rules(Some(wf), None, None)
+    let multi_view = dom_metrics.is_some_and(|m| m.figures.len().max(m.view_count) >= 2);
+    let mut seen = BTreeSet::new();
+    let mut rules: Vec<_> = std::iter::once(wf)
+        .chain(multi_view.then_some("views"))
+        .flat_map(|w| catalog.filter_rules(Some(w), None, None))
+        .filter(|r| (r.mode == "judgment" || r.mode == "hybrid") && seen.insert(r.id.as_str()))
+        .collect();
+    rules.sort_by_key(|r| r.tier);
+    let wrong = rules.iter().filter(|r| r.tier == Tier::Wrong).count();
+    rules
         .into_iter()
-        .filter(|r| r.mode == "judgment" || r.mode == "hybrid")
-        .take(12)
+        .take(CHECKLIST_LEN.max(wrong))
         .map(|r| ChecklistItem {
             id: r.id.clone(),
             tier: r.tier,
@@ -182,6 +194,8 @@ fn build_checklist(dom_metrics: Option<&DomMetrics>, catalog: &BookCatalog) -> V
         })
         .collect()
 }
+
+const CHECKLIST_LEN: usize = 12;
 
 fn append_session_entry(path: &Path, report: &LookReport) -> Result<()> {
     ensure_parent_dir(path)?;
