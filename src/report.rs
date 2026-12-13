@@ -29,6 +29,10 @@ pub(crate) struct PageRect {
     pub(crate) height: f64,
 }
 
+const fn regular_weight() -> f64 {
+    400.0
+}
+
 /// Text element measured directly from the rendered DOM/SVG tree, in page coordinates.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct MeasuredText {
@@ -48,6 +52,9 @@ pub(crate) struct MeasuredText {
     #[serde(default)]
     pub(crate) visible: Option<PageRect>,
     pub(crate) font_size_px: Px,
+    /// CSS font weight (400 regular, 700 bold); decides WCAG large-scale text.
+    #[serde(default = "regular_weight")]
+    pub(crate) font_weight: f64,
     pub(crate) color: String,
     pub(crate) background: String,
     pub(crate) rotation_deg: Deg,

@@ -968,7 +968,9 @@ const xpvColorCache = new Map();
 let xpvColorCtx = null;
 function xpvNormalizeCssColor(color) {
   if (!color || typeof color !== "string") return color;
-  if (!/^(?:ok)?(?:lab|lch)\(|^color\(/i.test(color.trim())) return color;
+  // Chrome already serialises sRGB colours as rgb()/rgba(); convert everything else
+  // (oklch(), lab(), color(), hex with alpha, names from options) through a canvas pixel.
+  if (/^rgba?\(/i.test(color.trim()) || /^(?:none|transparent|currentcolor)$/i.test(color.trim()) || color.startsWith("url(")) return color;
   if (xpvColorCache.has(color)) return xpvColorCache.get(color);
   try {
     if (!xpvColorCtx) {

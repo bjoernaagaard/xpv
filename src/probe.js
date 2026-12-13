@@ -98,6 +98,75 @@
     return `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`;
   }
 
+  // Product of `opacity` over the element and its ancestors: what the reader sees of it.
+  function opacityChain(el) {
+    let alpha = 1;
+    for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+      const o = parseFloat(getComputedStyle(cur).opacity);
+      if (Number.isFinite(o)) alpha *= o;
+    }
+    return alpha;
+  }
+
+  // Opaque colour the reader sees: `color` (any CSS syntax, normalised by the browser)
+  // at `alpha` times its own alpha, painted over the opaque `bg` colour.
+  function seenColor(color, alpha, bg) {
+    const fg = parseRgba(xpvNormalizeCssColor(color));
+    const base = parseRgba(xpvNormalizeCssColor(bg));
+    if (!fg || !base) return xpvNormalizeCssColor(color);
+    const a = Math.max(0, Math.min(1, fg[3] * alpha));
+    const mix = (i) => Math.round(fg[i] * a + base[i] * (1 - a));
+    return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
+  }
+
+  // Filled SVG shapes per <svg>, in paint (document) order, for backdrop lookups.
+  const svgShapeCache = new Map();
+  function svgShapes(svg) {
+    if (svgShapeCache.has(svg)) return svgShapeCache.get(svg);
+    const shapes = [];
+    for (const el of svg.querySelectorAll("rect, path, circle, ellipse, polygon")) {
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden") continue;
+      const fill = cs.fill;
+      if (!fill || fill === "none" || fill.startsWith("url(") || isTransparent(fill)) continue;
+      const alpha = (parseFloat(cs.fillOpacity) || 0) * opacityChain(el);
+      if (alpha <= 0.05) continue;
+      shapes.push({ el, rect: el.getBoundingClientRect(), fill, alpha });
+    }
+    svgShapeCache.set(svg, shapes);
+    return shapes;
+  }
+
+  // Background behind an SVG text: the topmost filled shape painted before the text that
+  // covers the text's centre, blended over the CSS background; else the CSS background.
+  function svgBackdrop(text) {
+    const svg = text.ownerSVGElement;
+    const cssBg = effectiveBg(svg || text);
+    if (!svg) return cssBg;
+    const r = text.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    let hit = null;
+    for (const shape of svgShapes(svg)) {
+      if (!(text.compareDocumentPosition(shape.el) & Node.DOCUMENT_POSITION_PRECEDING)) continue;
+      const b = shape.rect;
+      if (cx < b.left || cx > b.right || cy < b.top || cy > b.bottom) continue;
+      if (shape.el.isPointInFill && shape.el.tagName.toLowerCase() !== "rect") {
+        const ctm = shape.el.getScreenCTM();
+        if (ctm) {
+          const pt = new DOMPoint(cx, cy).matrixTransform(ctm.inverse());
+          try {
+            if (!shape.el.isPointInFill(pt)) continue;
+          } catch (_) {
+            /* keep the bounding-box hit */
+          }
+        }
+      }
+      hit = shape;
+    }
+    return hit ? seenColor(hit.fill, hit.alpha, cssBg) : cssBg;
+  }
+
   function parseRotationDeg(el) {
     let cur = el;
     for (let depth = 0; cur && cur.nodeType === 1 && depth < 3; depth++) {
@@ -346,6 +415,7 @@
     const cs = getComputedStyle(svgText);
     const fill = cs.fill && cs.fill !== "none" ? cs.fill : cs.color;
     if (isTransparent(fill) || parseFloat(cs.fillOpacity) === 0) continue;
+    const backdrop = svgBackdrop(svgText);
     textItems.push({
       selector: selectorOf(svgText),
       text: txt.slice(0, 80),
@@ -356,8 +426,9 @@
       lines: [[r.x, r.y, r.width, r.height]],
       clip: clipBoxOf(svgText.parentElement),
       font_size_px: parseFloat(cs.fontSize) || 12,
-      color: fill || "rgb(0, 0, 0)",
-      background: effectiveBg(svgText),
+      font_weight: parseFloat(cs.fontWeight) || 400,
+      color: seenColor(fill || "rgb(0, 0, 0)", (parseFloat(cs.fillOpacity) || 1) * opacityChain(svgText), backdrop),
+      background: backdrop,
       rotation_deg: parseRotationDeg(svgText),
       is_svg: true,
       is_code: false,
@@ -389,7 +460,8 @@
         lines: [[r.x, r.y, r.width, r.height]],
         clip: clipBoxOf(root),
         font_size_px: m ? parseFloat(m[1]) * 100 * unit : 12,
-        color: fill,
+        font_weight: 400,
+        color: seenColor(fill, opacityChain(use || g), effectiveBg(root)),
         background: effectiveBg(root),
         rotation_deg: parseRotationDeg(inner || g),
         is_svg: true,
@@ -434,7 +506,8 @@
       clip,
       visible: visibleBoxOf(el),
       font_size_px: parseFloat(cs.fontSize) || 12,
-      color: cs.color || "rgb(0, 0, 0)",
+      font_weight: parseFloat(cs.fontWeight) || 400,
+      color: seenColor(cs.color || "rgb(0, 0, 0)", opacityChain(el), effectiveBg(el)),
       background: effectiveBg(el),
       rotation_deg: parseRotationDeg(el),
       is_svg: false,
@@ -464,12 +537,12 @@
         if (isTransparent(raw) || raw === "none" || raw.startsWith("url(")) continue;
         const key = `${fi}|${raw}`;
         if (seenColors.has(key)) {
-          const prev = paletteColors.find((p) => p.figure === fi && p.color === raw);
+          const prev = paletteColors.find((p) => p.figure === fi && p.color === xpvNormalizeCssColor(raw));
           if (prev) prev.area += Math.max(0, r.width * r.height);
           continue;
         }
         seenColors.add(key);
-        paletteColors.push({ color: raw, selector: selectorOf(el), area: Math.max(0, r.width * r.height), figure: fi });
+        paletteColors.push({ color: xpvNormalizeCssColor(raw), selector: selectorOf(el), area: Math.max(0, r.width * r.height), figure: fi });
       }
     }
   });

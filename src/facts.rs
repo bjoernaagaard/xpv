@@ -160,6 +160,7 @@ fn lower_texts_with_canvas(metrics: &DomMetrics) -> Vec<MeasuredText> {
                     height: figure.height,
                 }),
                 font_size_px: vt.font_size_px,
+                font_weight: 400.0,
                 color: vt.color.clone(),
                 background: facts
                     .background

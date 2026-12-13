@@ -5,7 +5,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::color::{contrast_ratio, oklab_distance, parse_css_color};
+use crate::color::{
+    blend_over, contrast_ratio, oklab_distance, parse_css_color, parse_css_color_alpha,
+};
 use crate::facts::DomView;
 use crate::ir::{AxisDim, Contrast, Deg, FigureKind, MarkKind, Px, Ratio, RuleSource, ScaleKind};
 use crate::primitives::{
@@ -405,16 +407,21 @@ fn clipped_overflow_px(item: &MeasuredText) -> Option<f64> {
     (hidden > (item.font_size_px.value() * 0.35).max(2.0)).then_some(hidden)
 }
 
+/// WCAG 2.1 "large scale" text: at least 18 point (24 CSS px), or 14 point (18.66 px) bold.
+fn is_large_scale_text(size: Px, weight: f64) -> bool {
+    size >= Px(24.0) || (weight >= 700.0 && size >= Px(18.66))
+}
+
 pub(crate) fn low_contrast(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
     for item in &dom.texts {
-        let (Some(fg), Some(bg)) = (
-            parse_css_color(&item.color),
+        let (Some((fg, alpha)), Some(bg)) = (
+            parse_css_color_alpha(&item.color),
             parse_css_color(&item.background),
         ) else {
             continue;
         };
-        let ratio = Contrast(contrast_ratio(fg, bg));
-        let min_ratio = if item.font_size_px >= Px(18.0) {
+        let ratio = Contrast(contrast_ratio(blend_over(fg, alpha, bg), bg));
+        let min_ratio = if is_large_scale_text(item.font_size_px, item.font_weight) {
             Contrast(3.0)
         } else {
             Contrast(4.5)

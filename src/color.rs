@@ -34,31 +34,62 @@ const MIN_NORMAL_DELTA: f64 = 0.12;
 const CVD_COLLISION_DELTA: f64 = 0.075;
 const OVERSATURATED_CHROMA: f64 = 0.22;
 
-/// Parses a CSS color string (`#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`, `hsla()`,
-/// or common named CSS colors) into normalized sRGB (`0.0..=1.0`).
+/// Parses a CSS color string (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`,
+/// `hsl()`, `hsla()`, or common named CSS colors) into normalized sRGB (`0.0..=1.0`),
+/// ignoring alpha. Use [`parse_css_color_alpha`] when transparency matters.
 pub(crate) fn parse_css_color(input: &str) -> Option<SrgbColor> {
+    parse_css_color_alpha(input).map(|(color, _)| color)
+}
+
+/// Parses a CSS color string into normalized sRGB plus its alpha (`0.0..=1.0`).
+pub(crate) fn parse_css_color_alpha(input: &str) -> Option<(SrgbColor, f64)> {
     let trimmed = input.trim().to_ascii_lowercase();
     if let Some(named) = named_css_color(&trimmed) {
-        return Some(named);
+        return Some((named, 1.0));
     }
     if let Some(hex) = trimmed.strip_prefix('#') {
         return parse_hex(hex);
     }
-    if let Some(inner) = trimmed
-        .strip_prefix("rgb(")
-        .or_else(|| trimmed.strip_prefix("rgba("))
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        return parse_rgb_fn(inner);
+    let function = |names: [&str; 2]| {
+        names
+            .iter()
+            .find_map(|name| trimmed.strip_prefix(name))
+            .and_then(|s| s.strip_suffix(')'))
+    };
+    if let Some(inner) = function(["rgb(", "rgba("]) {
+        return parse_rgb_fn(inner).map(|color| (color, alpha_of(inner)));
     }
-    if let Some(inner) = trimmed
-        .strip_prefix("hsl(")
-        .or_else(|| trimmed.strip_prefix("hsla("))
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        return parse_hsl_fn(inner);
+    if let Some(inner) = function(["hsl(", "hsla("]) {
+        return parse_hsl_fn(inner).map(|color| (color, alpha_of(inner)));
     }
     None
+}
+
+/// Alpha of a functional colour body: the 4th comma value or the value after `/`.
+fn alpha_of(inner: &str) -> f64 {
+    let token = inner.split_once('/').map_or_else(
+        || inner.split(',').nth(3).unwrap_or("1"),
+        |(_, after)| after,
+    );
+    let token = token.trim();
+    token
+        .strip_suffix('%')
+        .map_or_else(
+            || token.parse::<f64>().ok(),
+            |pct| pct.trim().parse::<f64>().ok().map(|v| v / 100.0),
+        )
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0)
+}
+
+/// Paints `fg` at `alpha` over the opaque `bg` (sRGB channel blending, as browsers do).
+pub(crate) fn blend_over(fg: SrgbColor, alpha: f64, bg: SrgbColor) -> SrgbColor {
+    let mix = |f: f64, b: f64| f.mul_add(alpha, b * (1.0 - alpha));
+    SrgbColor {
+        r: mix(fg.r, bg.r),
+        g: mix(fg.g, bg.g),
+        b: mix(fg.b, bg.b),
+    }
 }
 
 fn named_css_color(name: &str) -> Option<SrgbColor> {
@@ -102,31 +133,38 @@ fn named_css_color(name: &str) -> Option<SrgbColor> {
     })
 }
 
-fn parse_hex(hex: &str) -> Option<SrgbColor> {
+/// Parses `rgb`, `rgba`, `rrggbb` or `rrggbbaa` hex digits into sRGB plus alpha.
+fn parse_hex(hex: &str) -> Option<(SrgbColor, f64)> {
     if !hex.is_ascii() {
         return None;
     }
-    if hex.len() == 6 || hex.len() == 8 {
-        let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
-        let green = u8::from_str_radix(&hex[2..4], 16).ok()?;
-        let blue = u8::from_str_radix(&hex[4..6], 16).ok()?;
-        return Some(SrgbColor {
-            r: f64::from(red) / 255.0,
-            g: f64::from(green) / 255.0,
-            b: f64::from(blue) / 255.0,
-        });
-    }
-    if hex.len() == 3 {
-        let red = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
-        let green = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
-        let blue = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
-        return Some(SrgbColor {
-            r: f64::from(red) / 255.0,
-            g: f64::from(green) / 255.0,
-            b: f64::from(blue) / 255.0,
-        });
-    }
-    None
+    let channel = |i: usize, width: usize| -> Option<f64> {
+        let digits = hex.get(i * width..(i + 1) * width)?;
+        let value = u8::from_str_radix(digits, 16).ok()?;
+        Some(if width == 1 {
+            f64::from(value * 17) / 255.0
+        } else {
+            f64::from(value) / 255.0
+        })
+    };
+    let width = match hex.len() {
+        3 | 4 => 1,
+        6 | 8 => 2,
+        _ => return None,
+    };
+    let alpha = if hex.len() == 4 || hex.len() == 8 {
+        channel(3, width)?
+    } else {
+        1.0
+    };
+    Some((
+        SrgbColor {
+            r: channel(0, width)?,
+            g: channel(1, width)?,
+            b: channel(2, width)?,
+        },
+        alpha,
+    ))
 }
 
 fn parse_rgb_fn(inner: &str) -> Option<SrgbColor> {
@@ -165,7 +203,12 @@ fn parse_rgb_fn(inner: &str) -> Option<SrgbColor> {
 }
 
 fn parse_hsl_fn(inner: &str) -> Option<SrgbColor> {
-    let raw: Vec<&str> = inner.split(',').take(3).map(str::trim).collect();
+    let body = inner.split_once('/').map_or(inner, |(color, _)| color);
+    let raw: Vec<&str> = if body.contains(',') {
+        body.split(',').take(3).map(str::trim).collect()
+    } else {
+        body.split_whitespace().take(3).collect()
+    };
     if raw.len() != 3 {
         return None;
     }
