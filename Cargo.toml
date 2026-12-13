@@ -2,7 +2,7 @@
 name = "xpv"
 version = "0.8.1"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 description = "Stateless, visual-first 19-book chart, table, and view inspector for Python, TypeScript, and coding agents"
 license = "MIT"
 repository = "https://git.cafe/dynd/xpv"
