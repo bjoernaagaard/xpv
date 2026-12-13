@@ -121,6 +121,33 @@
     return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
   }
 
+  // Page box that clip-path references on `el` and its ancestors (within `svg`) leave
+  // visible, or null when nothing clips it. Plotly clips bars that run past the axis range.
+  function clipBox(el, svg) {
+    let box = null;
+    for (let cur = el; cur && cur !== svg.parentElement; cur = cur.parentElement) {
+      const m = /url\(["']?#([^"')]+)/.exec(getComputedStyle(cur).clipPath || "");
+      const clip = m && document.getElementById(m[1]);
+      const ctm = clip && cur.getScreenCTM();
+      if (!ctm) continue;
+      let u = null;
+      for (const child of clip.children) {
+        if (typeof child.getBBox !== "function") continue;
+        const bb = child.getBBox();
+        const pts = [[bb.x, bb.y], [bb.x + bb.width, bb.y], [bb.x, bb.y + bb.height], [bb.x + bb.width, bb.y + bb.height]]
+          .map(([x, y]) => new DOMPoint(x, y).matrixTransform(ctm));
+        const r = {
+          left: Math.min(...pts.map((p) => p.x)), right: Math.max(...pts.map((p) => p.x)),
+          top: Math.min(...pts.map((p) => p.y)), bottom: Math.max(...pts.map((p) => p.y)),
+        };
+        u = u ? { left: Math.min(u.left, r.left), right: Math.max(u.right, r.right), top: Math.min(u.top, r.top), bottom: Math.max(u.bottom, r.bottom) } : r;
+      }
+      if (!u) continue;
+      box = box ? { left: Math.max(box.left, u.left), right: Math.min(box.right, u.right), top: Math.max(box.top, u.top), bottom: Math.min(box.bottom, u.bottom) } : u;
+    }
+    return box;
+  }
+
   // Filled SVG shapes per <svg>, in paint (document) order, for backdrop lookups.
   const svgShapeCache = new Map();
   function svgShapes(svg) {
@@ -133,7 +160,7 @@
       if (!fill || fill === "none" || fill.startsWith("url(") || isTransparent(fill)) continue;
       const alpha = (parseFloat(cs.fillOpacity) || 0) * opacityChain(el);
       if (alpha <= 0.05) continue;
-      shapes.push({ el, rect: el.getBoundingClientRect(), fill, alpha });
+      shapes.push({ el, rect: el.getBoundingClientRect(), clip: clipBox(el, svg), fill, alpha });
     }
     svgShapeCache.set(svg, shapes);
     return shapes;
@@ -153,6 +180,8 @@
       if (!(text.compareDocumentPosition(shape.el) & Node.DOCUMENT_POSITION_PRECEDING)) continue;
       const b = shape.rect;
       if (cx < b.left || cx > b.right || cy < b.top || cy > b.bottom) continue;
+      const c = shape.clip;
+      if (c && (cx < c.left || cx > c.right || cy < c.top || cy > c.bottom)) continue;
       if (shape.el.isPointInFill && shape.el.tagName.toLowerCase() !== "rect") {
         const ctm = shape.el.getScreenCTM();
         if (ctm) {
