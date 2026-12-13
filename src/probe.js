@@ -102,6 +102,8 @@
   function opacityChain(el) {
     let alpha = 1;
     for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+      // xpv's own near-invisible SVG twin of a Vega canvas stands in for the drawn canvas.
+      if (cur.hasAttribute("data-xpv-twin")) break;
       const o = parseFloat(getComputedStyle(cur).opacity);
       if (Number.isFinite(o)) alpha *= o;
     }
