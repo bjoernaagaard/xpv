@@ -87,6 +87,15 @@ steps {
       effect = "write"
     }
   }
+  ["fidelity"] {
+    profiles = List("ci")
+    depends = "build"
+    clean_git_env = true
+    check = new CommandSpec {
+      command = "mise run fidelity"
+      effect = "write"
+    }
+  }
   ["smoke"] {
     profiles = List("ci")
     depends = "build"

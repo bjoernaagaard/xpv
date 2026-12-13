@@ -35,6 +35,10 @@ npm ci
 npm run build
 """
 
+[tasks.fidelity]
+description = "Falsify book-to-enforcement fidelity with boundary tables of real xpv look runs (needs Chrome)"
+run = 'cargo build --quiet --bin xpv && uv run --script scripts/fidelity.py "$@"'
+
 [tasks.lab]
 description = "Score xpv look against the served scikit-power docs and its /lab/ cases (XPV_LAB_BASE overrides the site)"
 run = """
