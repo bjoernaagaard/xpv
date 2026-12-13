@@ -53,6 +53,23 @@ pub(crate) enum AstSignalKind {
     TableZebraStriping,
 }
 
+/// Whether lowercase text holds a `Source:`, `Data:` or `Note:` label followed by
+/// whitespace, so `data:image/png` URIs and `metadata:` keys do not count as source notes.
+pub(crate) fn is_source_label(lower: &str) -> bool {
+    ["source:", "sources:", "data:", "note:", "notes:"]
+        .iter()
+        .any(|label| {
+            lower.match_indices(label).any(|(at, _)| {
+                let starts_word = lower[..at]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric());
+                let rest = &lower[at + label.len()..];
+                starts_word && rest.chars().next().is_none_or(char::is_whitespace)
+            })
+        })
+}
+
 /// One line-anchored AST observation produced by a thin language frontend.
 #[derive(Debug, Clone)]
 pub(crate) struct AstSignal {
