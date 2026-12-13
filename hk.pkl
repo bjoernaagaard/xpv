@@ -24,18 +24,18 @@ steps {
     glob = py_sources
     check = new CommandSpec {
       command = new Command {
-        argv = List("uvx", "ruff@latest", "check", "--force-exclude", "{{files}}")
+        argv = List("ruff", "check", "--force-exclude", "{{files}}")
       }
-      effect = "write"
+      effect = "read"
     }
     check_diff = new CommandSpec {
       command =
-        "uvx ruff@latest check --force-exclude --diff --exit-non-zero-on-fix {{ files }} && uvx ruff@latest check --force-exclude {{ files }}"
-      effect = "write"
+        "ruff check --force-exclude --diff --exit-non-zero-on-fix {{ files }} && ruff check --force-exclude {{ files }}"
+      effect = "read"
     }
     fix = new CommandSpec {
       command = new Command {
-        argv = List("uvx", "ruff@latest", "check", "--force-exclude", "--fix", "{{files}}")
+        argv = List("ruff", "check", "--force-exclude", "--fix", "{{files}}")
       }
       effect = "write"
     }
@@ -45,14 +45,14 @@ steps {
     depends = "ruff_check"
     check = new CommandSpec {
       command = new Command {
-        argv = List("uvx", "ruff@latest", "format", "--quiet", "--force-exclude", "--check", "--diff", "{{files}}")
+        argv = List("ruff", "format", "--quiet", "--force-exclude", "--check", "--diff", "{{files}}")
       }
       effect = "read"
     }
     check_diff = null
     fix = new CommandSpec {
       command = new Command {
-        argv = List("uvx", "ruff@latest", "format", "--quiet", "--force-exclude", "{{files}}")
+        argv = List("ruff", "format", "--quiet", "--force-exclude", "{{files}}")
       }
       effect = "write"
     }
@@ -60,8 +60,8 @@ steps {
   ["ty_check"] = (Builtins.ty) {
     glob = py_sources
     check = new CommandSpec {
-      command = new Command { argv = List("uvx", "ty@latest", "check", "scripts") }
-      effect = "write"
+      command = new Command { argv = List("ty", "check", "scripts") }
+      effect = "read"
     }
   }
   ["cargo_clippy"] = (Builtins.cargo_clippy) {
