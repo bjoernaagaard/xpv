@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::catalog::{BookCatalog, Tier};
+use crate::catalog::BookCatalog;
 use crate::color::{SrgbColor, looks_sequential, parse_css_color};
 use crate::facts::DomView;
 use crate::ir::{AreaPx, AxisDim, AxisSide, FindingId, MarkKind, Px, Ratio, RuleSource, ScaleKind};
@@ -105,7 +105,6 @@ impl Outcome {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RuleMeta {
     pub(crate) id: FindingId,
-    pub(crate) tier: Tier,
     pub(crate) source: RuleSource,
     pub(crate) fix: &'static str,
 }
@@ -165,7 +164,6 @@ impl OutcomeSink<'_> {
                         self.catalog,
                         DefectRule {
                             rule_id: meta.id,
-                            tier: meta.tier,
                             source,
                             fix,
                         },
@@ -212,7 +210,6 @@ impl PageCollector<'_> {
                         self.catalog,
                         DefectRule {
                             rule_id: self.meta.id,
-                            tier: self.meta.tier,
                             source,
                             fix,
                         },

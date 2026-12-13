@@ -121,7 +121,7 @@ facts:
   - id: axes
     text: "Resolved axis ranges, secondary axes, grid lines, box frames, and tick counts compared with plotted data points."
   - id: banking
-    text: "Median absolute slope angle of line segments in pixels, checking whether a time-series aspect ratio banks near 45 degrees."
+    text: "Median absolute slope angle of line segments in pixels, checking whether a time-series aspect ratio banks near 45 degrees. A median below 4 or above 80 degrees, or a panel squashed flat, is named."
   - id: table-borders
     text: "Table cell borders, vertical gridlines, alternating row striping, and cell padding in Plotly go.Table, AG Grid, and rendered great-tables or pandas Styler HTML."
   - id: table-numbers
@@ -4079,8 +4079,9 @@ findings:
     group: encoding-and-form
     rules: [spline-line, heatmap-smoothing]
   - id: excess-ticks
-    questions: [multifunction]
+    questions: [data-ink]
     group: encoding-and-form
+    cite: { book: cleveland, page: 39, chapter: "2.2 Clear Vision", quote: "From 3 to 10 tick marks are generally sufficient" }
   - id: alphabetical-order
     questions: [meaningful-id-order]
     group: encoding-and-form
@@ -4106,7 +4107,7 @@ findings:
     questions: [foreground-contrast]
     group: words-and-layout
   - id: wasted-whitespace
-    questions: [horizontal-shape]
+    questions: [many-numbers]
     group: words-and-layout
   - id: data-on-axis-line
     questions: [data-on-axis-line]

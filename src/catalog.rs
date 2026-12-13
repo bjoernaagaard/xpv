@@ -168,10 +168,32 @@ impl BookCatalog {
                         id.as_str()
                     ));
                 }
+                if catalog.question_tier(id).is_none() {
+                    return Err(format!(
+                        "xpv catalog/present.yml finding '{}' links no known question",
+                        id.as_str()
+                    ));
+                }
             }
             Ok(catalog)
         });
         cached.as_ref().map_err(|msg| anyhow!("{msg}"))
+    }
+
+    /// Severity of a finding: the most severe tier among the questions it answers.
+    pub(crate) fn tier_for(&self, id: FindingId) -> Tier {
+        // load_embedded rejects a catalog where any compiled finding lacks a known question.
+        self.question_tier(id).unwrap_or(Tier::Wrong)
+    }
+
+    fn question_tier(&self, id: FindingId) -> Option<Tier> {
+        let finding = self.findings.iter().find(|f| f.id == id.as_str())?;
+        finding
+            .questions
+            .iter()
+            .filter_map(|q| self.rules.iter().find(|r| r.id == *q))
+            .map(|r| r.tier)
+            .min()
     }
 
     /// Resolves the canonical 19-book citation for a typed [`FindingId`].

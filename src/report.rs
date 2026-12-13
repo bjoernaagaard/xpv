@@ -163,8 +163,6 @@ pub(crate) struct PointFacts {
     /// `diameter` or `area` when a size channel is mapped.
     pub(crate) size_mode: Option<SizeMode>,
     pub(crate) sizes_vary: bool,
-    /// Slope of log radius against log value: about 0.5 keeps area true, 1 scales diameter.
-    pub(crate) size_exponent: Option<f64>,
 }
 
 /// One drawn line series.
@@ -432,7 +430,6 @@ pub(crate) struct VisualDefect {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DefectRule<'a> {
     pub(crate) rule_id: FindingId,
-    pub(crate) tier: Tier,
     pub(crate) source: RuleSource,
     pub(crate) fix: &'a str,
 }
@@ -447,7 +444,7 @@ impl VisualDefect {
     ) -> Self {
         Self {
             rule_id: rule.rule_id,
-            tier: rule.tier,
+            tier: catalog.tier_for(rule.rule_id),
             source: rule.source,
             location: location.into(),
             measured: measured.into(),

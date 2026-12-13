@@ -13,7 +13,7 @@ mod table;
 
 use std::collections::BTreeSet;
 
-use crate::catalog::{BookCatalog, Tier};
+use crate::catalog::BookCatalog;
 use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, DomView, FactView};
 use crate::ir::{FigureKind, FindingId, RuleSource};
 use crate::primitives::{
@@ -53,14 +53,12 @@ pub(crate) struct RuleSpec {
 
 const fn chart_rule(
     id: FindingId,
-    tier: Tier,
     fix: &'static str,
     f: fn(&ChartContext<'_>) -> Outcome,
 ) -> RuleSpec {
     RuleSpec {
         meta: RuleMeta {
             id,
-            tier,
             source: RuleSource::Figure,
             fix,
         },
@@ -70,14 +68,12 @@ const fn chart_rule(
 
 const fn fig_table_rule(
     id: FindingId,
-    tier: Tier,
     fix: &'static str,
     f: fn(&TableContext<'_>) -> Outcome,
 ) -> RuleSpec {
     RuleSpec {
         meta: RuleMeta {
             id,
-            tier,
             source: RuleSource::Figure,
             fix,
         },
@@ -87,14 +83,12 @@ const fn fig_table_rule(
 
 const fn dom_table_rule(
     id: FindingId,
-    tier: Tier,
     fix: &'static str,
     f: fn(&MeasuredTable) -> Outcome,
 ) -> RuleSpec {
     RuleSpec {
         meta: RuleMeta {
             id,
-            tier,
             source: RuleSource::Dom,
             fix,
         },
@@ -104,14 +98,12 @@ const fn dom_table_rule(
 
 const fn palette_rule(
     id: FindingId,
-    tier: Tier,
     fix: &'static str,
     f: fn(&[ChromaticEntry<'_>]) -> Outcome,
 ) -> RuleSpec {
     RuleSpec {
         meta: RuleMeta {
             id,
-            tier,
             source: RuleSource::Dom,
             fix,
         },
@@ -121,14 +113,12 @@ const fn palette_rule(
 
 const fn page_rule(
     id: FindingId,
-    tier: Tier,
     fix: &'static str,
     f: fn(&DomView<'_>, &mut PageCollector<'_>),
 ) -> RuleSpec {
     RuleSpec {
         meta: RuleMeta {
             id,
-            tier,
             source: RuleSource::Dom,
             fix,
         },
@@ -210,7 +200,6 @@ pub(crate) const fn rule_for(id: FindingId) -> RuleSpec {
 const fn spec_non_zero_baseline() -> RuleSpec {
     chart_rule(
         FindingId::NonZeroBaseline,
-        Tier::Wrong,
         "Start the bar axis at zero, or show the values as dots.",
         integrity::non_zero_baseline,
     )
@@ -218,7 +207,6 @@ const fn spec_non_zero_baseline() -> RuleSpec {
 const fn spec_dual_axis() -> RuleSpec {
     chart_rule(
         FindingId::DualAxis,
-        Tier::Wrong,
         "Split the two measures into aligned panels with their own axes.",
         integrity::dual_axis,
     )
@@ -226,7 +214,6 @@ const fn spec_dual_axis() -> RuleSpec {
 const fn spec_extra_dimensions() -> RuleSpec {
     chart_rule(
         FindingId::ExtraDimensions,
-        Tier::Bad,
         "Draw the data in two dimensions; drop perspective and depth.",
         integrity::extra_dimensions,
     )
@@ -234,7 +221,6 @@ const fn spec_extra_dimensions() -> RuleSpec {
 const fn spec_distorted_size() -> RuleSpec {
     chart_rule(
         FindingId::DistortedSize,
-        Tier::Wrong,
         "Scale marker area, not diameter, with the value (sizemode area or sqrt scale).",
         integrity::distorted_size,
     )
@@ -242,7 +228,6 @@ const fn spec_distorted_size() -> RuleSpec {
 const fn spec_undeflated_money() -> RuleSpec {
     chart_rule(
         FindingId::UndeflatedMoney,
-        Tier::Wrong,
         "Deflate money to constant prices and say so in the axis title (for example \"2025 euros\").",
         integrity::undeflated_money,
     )
@@ -250,7 +235,6 @@ const fn spec_undeflated_money() -> RuleSpec {
 const fn spec_missing_context() -> RuleSpec {
     chart_rule(
         FindingId::MissingContext,
-        Tier::Wrong,
         "Show the years before and after, so the change has a baseline.",
         integrity::missing_context,
     )
@@ -258,7 +242,6 @@ const fn spec_missing_context() -> RuleSpec {
 const fn spec_log_scale_bars() -> RuleSpec {
     chart_rule(
         FindingId::LogScaleBars,
-        Tier::Bad,
         "Draw bars on a linear axis from zero, or switch to dots on the log scale.",
         integrity::log_scale_bars,
     )
@@ -266,7 +249,6 @@ const fn spec_log_scale_bars() -> RuleSpec {
 const fn spec_non_equal_area_choropleth() -> RuleSpec {
     chart_rule(
         FindingId::NonEqualAreaChoropleth,
-        Tier::Wrong,
         "Use an equal-area projection (Equal Earth, Albers) for shaded regions.",
         integrity::non_equal_area_choropleth,
     )
@@ -274,7 +256,6 @@ const fn spec_non_equal_area_choropleth() -> RuleSpec {
 const fn spec_unlabeled_error_bars() -> RuleSpec {
     chart_rule(
         FindingId::UnlabeledErrorBars,
-        Tier::Bad,
         "State what the bars show (95% confidence interval, standard error, standard deviation).",
         distributions::unlabeled_error_bars,
     )
@@ -282,7 +263,6 @@ const fn spec_unlabeled_error_bars() -> RuleSpec {
 const fn spec_dynamite_plot() -> RuleSpec {
     chart_rule(
         FindingId::DynamitePlot,
-        Tier::Bad,
         "Show the estimate as a dot with its interval, or show the observations.",
         distributions::dynamite_plot,
     )
@@ -290,7 +270,6 @@ const fn spec_dynamite_plot() -> RuleSpec {
 const fn spec_stacked_histogram() -> RuleSpec {
     chart_rule(
         FindingId::StackedOrOverlappingHistogram,
-        Tier::Bad,
         "Compare distributions with density lines, small multiples, or mirrored histograms.",
         distributions::stacked_or_overlapping_histogram,
     )
@@ -298,7 +277,6 @@ const fn spec_stacked_histogram() -> RuleSpec {
 const fn spec_kde_boundary_leak() -> RuleSpec {
     chart_rule(
         FindingId::KdeBoundaryLeak,
-        Tier::Wrong,
         "Bound the density at the physical limit (reflect or truncate at zero).",
         distributions::kde_boundary_leak,
     )
@@ -306,7 +284,6 @@ const fn spec_kde_boundary_leak() -> RuleSpec {
 const fn spec_sparse_violin() -> RuleSpec {
     chart_rule(
         FindingId::SparseViolin,
-        Tier::Bad,
         "Show the points (strip or beeswarm) when a group has fewer than 15 observations.",
         distributions::sparse_violin,
     )
@@ -314,7 +291,6 @@ const fn spec_sparse_violin() -> RuleSpec {
 const fn spec_overplotted_scatter() -> RuleSpec {
     chart_rule(
         FindingId::OverplottedScatter,
-        Tier::Bad,
         "Use transparency, smaller points, binning, or a 2D density for dense scatter plots.",
         distributions::overplotted_scatter,
     )
@@ -322,7 +298,6 @@ const fn spec_overplotted_scatter() -> RuleSpec {
 const fn spec_default_template() -> RuleSpec {
     chart_rule(
         FindingId::DefaultTemplate,
-        Tier::Ugly,
         "Use a white plot background and drop the software's default styling.",
         ink::default_template,
     )
@@ -330,7 +305,6 @@ const fn spec_default_template() -> RuleSpec {
 const fn spec_boxed_frame() -> RuleSpec {
     chart_rule(
         FindingId::BoxedFrame,
-        Tier::Ugly,
         "Remove the box around the plot; keep only the axis lines that carry scales.",
         ink::boxed_frame,
     )
@@ -338,7 +312,6 @@ const fn spec_boxed_frame() -> RuleSpec {
 const fn spec_heavy_grid() -> RuleSpec {
     chart_rule(
         FindingId::HeavyGrid,
-        Tier::Ugly,
         "Keep only faint grid lines in the direction the reader compares.",
         ink::heavy_grid,
     )
@@ -346,7 +319,6 @@ const fn spec_heavy_grid() -> RuleSpec {
 const fn spec_redundant_color() -> RuleSpec {
     chart_rule(
         FindingId::RedundantColor,
-        Tier::Ugly,
         "Use one colour for all bars; the axis already names each category.",
         ink::redundant_color,
     )
@@ -354,7 +326,6 @@ const fn spec_redundant_color() -> RuleSpec {
 const fn spec_pattern_fill() -> RuleSpec {
     chart_rule(
         FindingId::PatternFill,
-        Tier::Ugly,
         "Use flat fills told apart by colour or direct labels, not hatching.",
         ink::pattern_fill,
     )
@@ -362,7 +333,6 @@ const fn spec_pattern_fill() -> RuleSpec {
 const fn spec_decorative_gauge() -> RuleSpec {
     chart_rule(
         FindingId::DecorativeGauge,
-        Tier::Ugly,
         "Show the number with a reference value or a bullet bar instead of a gauge.",
         ink::decorative_gauge,
     )
@@ -370,7 +340,6 @@ const fn spec_decorative_gauge() -> RuleSpec {
 const fn spec_heavy_box_plot() -> RuleSpec {
     chart_rule(
         FindingId::HeavyBoxPlot,
-        Tier::Ugly,
         "Draw a quartile plot: whisker lines with a gap or dot for the middle half.",
         ink::heavy_box_plot,
     )
@@ -378,7 +347,6 @@ const fn spec_heavy_box_plot() -> RuleSpec {
 const fn spec_thick_line() -> RuleSpec {
     chart_rule(
         FindingId::ThickLine,
-        Tier::Ugly,
         "Thin the data lines to 1.5-2.5px.",
         ink::thick_line,
     )
@@ -386,7 +354,6 @@ const fn spec_thick_line() -> RuleSpec {
 const fn spec_inconsistent_compound_colors() -> RuleSpec {
     chart_rule(
         FindingId::InconsistentCompoundColors,
-        Tier::Bad,
         "Keep each category's colour identical across all panels.",
         ink::inconsistent_compound_colors,
     )
@@ -394,7 +361,6 @@ const fn spec_inconsistent_compound_colors() -> RuleSpec {
 const fn spec_pie_chart() -> RuleSpec {
     chart_rule(
         FindingId::PieChart,
-        Tier::Bad,
         "Show the shares as sorted bars or a table.",
         encoding::pie_chart,
     )
@@ -402,7 +368,6 @@ const fn spec_pie_chart() -> RuleSpec {
 const fn spec_small_data_chart() -> RuleSpec {
     chart_rule(
         FindingId::SmallDataChart,
-        Tier::Ugly,
         "Write four or fewer numbers as text or a small table.",
         encoding::small_data_chart,
     )
@@ -410,7 +375,6 @@ const fn spec_small_data_chart() -> RuleSpec {
 const fn spec_animation() -> RuleSpec {
     chart_rule(
         FindingId::AnimationInsteadOfMultiples,
-        Tier::Bad,
         "Show the frames side by side as small multiples on shared scales.",
         encoding::animation_instead_of_multiples,
     )
@@ -418,7 +382,6 @@ const fn spec_animation() -> RuleSpec {
 const fn spec_free_facet_scales() -> RuleSpec {
     chart_rule(
         FindingId::FreeFacetScales,
-        Tier::Bad,
         "Share the value scale across panels so equal heights mean equal values.",
         encoding::free_facet_scales,
     )
@@ -426,7 +389,6 @@ const fn spec_free_facet_scales() -> RuleSpec {
 const fn spec_rainbow_colorscale() -> RuleSpec {
     chart_rule(
         FindingId::RainbowColorscale,
-        Tier::Bad,
         "Use a perceptually ordered scale such as viridis or a single-hue ramp.",
         encoding::rainbow_colorscale,
     )
@@ -434,7 +396,6 @@ const fn spec_rainbow_colorscale() -> RuleSpec {
 const fn spec_cvd_collision() -> RuleSpec {
     palette_rule(
         FindingId::CvdCollision,
-        Tier::Bad,
         "Use a CVD-safe palette (Okabe-Ito or viridis) and pair color with labels or line styles.",
         encoding::cvd_collision,
     )
@@ -442,7 +403,6 @@ const fn spec_cvd_collision() -> RuleSpec {
 const fn spec_too_many_colors() -> RuleSpec {
     palette_rule(
         FindingId::TooManyColors,
-        Tier::Bad,
         "Limit categorical color encodings to 6–8 distinct hues and group minor series.",
         encoding::too_many_colors,
     )
@@ -450,7 +410,6 @@ const fn spec_too_many_colors() -> RuleSpec {
 const fn spec_oversaturated_fill() -> RuleSpec {
     palette_rule(
         FindingId::OversaturatedFill,
-        Tier::Ugly,
         "Desaturate large filled areas to lower visual vibration.",
         encoding::oversaturated_fill,
     )
@@ -458,7 +417,6 @@ const fn spec_oversaturated_fill() -> RuleSpec {
 const fn spec_smoothed_data() -> RuleSpec {
     chart_rule(
         FindingId::SmoothedData,
-        Tier::Bad,
         "Connect observations with straight segments and show the points.",
         encoding::smoothed_data,
     )
@@ -466,7 +424,6 @@ const fn spec_smoothed_data() -> RuleSpec {
 const fn spec_excess_ticks() -> RuleSpec {
     chart_rule(
         FindingId::ExcessTicks,
-        Tier::Ugly,
         "Label fewer ticks (5-10 per axis) at round values.",
         encoding::excess_ticks,
     )
@@ -474,7 +431,6 @@ const fn spec_excess_ticks() -> RuleSpec {
 const fn spec_alphabetical_order() -> RuleSpec {
     chart_rule(
         FindingId::AlphabeticalOrder,
-        Tier::Bad,
         "Sort the bars by value unless the categories have a natural order.",
         encoding::alphabetical_order,
     )
@@ -482,7 +438,6 @@ const fn spec_alphabetical_order() -> RuleSpec {
 const fn spec_zero_missing_ambiguity() -> RuleSpec {
     chart_rule(
         FindingId::ZeroMissingAmbiguity,
-        Tier::Wrong,
         "Mark missing values explicitly (n/a) so they differ from a zero bar.",
         encoding::zero_missing_ambiguity,
     )
@@ -490,7 +445,6 @@ const fn spec_zero_missing_ambiguity() -> RuleSpec {
 const fn spec_legend_instead_of_labels() -> RuleSpec {
     chart_rule(
         FindingId::LegendInsteadOfLabels,
-        Tier::Bad,
         "Label each line at its end instead of using a legend.",
         layout::legend_instead_of_labels,
     )
@@ -498,7 +452,6 @@ const fn spec_legend_instead_of_labels() -> RuleSpec {
 const fn spec_legend_order_mismatch() -> RuleSpec {
     chart_rule(
         FindingId::LegendOrderMismatch,
-        Tier::Bad,
         "Order legend entries like the lines' end values, top to bottom.",
         layout::legend_order_mismatch,
     )
@@ -506,7 +459,6 @@ const fn spec_legend_order_mismatch() -> RuleSpec {
 const fn spec_legend_inside_plot() -> RuleSpec {
     chart_rule(
         FindingId::LegendInsidePlot,
-        Tier::Bad,
         "Move the legend outside the data region or label the data directly.",
         layout::legend_inside_plot,
     )
@@ -514,7 +466,6 @@ const fn spec_legend_inside_plot() -> RuleSpec {
 const fn spec_label_collision() -> RuleSpec {
     page_rule(
         FindingId::LabelCollision,
-        Tier::Bad,
         "Reposition, stagger, or shorten labels so bounding boxes do not collide.",
         layout::label_collision,
     )
@@ -522,7 +473,6 @@ const fn spec_label_collision() -> RuleSpec {
 const fn spec_clipped_text() -> RuleSpec {
     page_rule(
         FindingId::ClippedText,
-        Tier::Bad,
         "Increase container padding or shorten label so it fits inside its box.",
         layout::clipped_text,
     )
@@ -530,7 +480,6 @@ const fn spec_clipped_text() -> RuleSpec {
 const fn spec_low_contrast() -> RuleSpec {
     page_rule(
         FindingId::LowContrast,
-        Tier::Bad,
         "Darken or lighten text color to reach at least 4.5:1 contrast.",
         layout::low_contrast,
     )
@@ -538,7 +487,6 @@ const fn spec_low_contrast() -> RuleSpec {
 const fn spec_wasted_whitespace() -> RuleSpec {
     page_rule(
         FindingId::WastedWhitespace,
-        Tier::Ugly,
         "Tighten outer margins or resize figure container to fill the viewport cleanly.",
         layout::wasted_whitespace,
     )
@@ -546,7 +494,6 @@ const fn spec_wasted_whitespace() -> RuleSpec {
 const fn spec_data_on_axis_line() -> RuleSpec {
     chart_rule(
         FindingId::DataOnAxisLine,
-        Tier::Bad,
         "Pad the axis ranges so points do not sit on the axis lines.",
         layout::data_on_axis_line,
     )
@@ -554,7 +501,6 @@ const fn spec_data_on_axis_line() -> RuleSpec {
 const fn spec_column_name_label() -> RuleSpec {
     chart_rule(
         FindingId::ColumnNameLabel,
-        Tier::Ugly,
         "Spell out axis titles in words with units.",
         layout::column_name_label,
     )
@@ -562,7 +508,6 @@ const fn spec_column_name_label() -> RuleSpec {
 const fn spec_rotated_ticks() -> RuleSpec {
     page_rule(
         FindingId::RotatedTicks,
-        Tier::Bad,
         "Switch to horizontal bars or abbreviate labels so text reads horizontally.",
         layout::rotated_ticks,
     )
@@ -570,7 +515,6 @@ const fn spec_rotated_ticks() -> RuleSpec {
 const fn spec_all_caps_text() -> RuleSpec {
     page_rule(
         FindingId::AllCapsText,
-        Tier::Ugly,
         "Use sentence case instead of all-caps for faster reading.",
         layout::all_caps_text,
     )
@@ -578,15 +522,13 @@ const fn spec_all_caps_text() -> RuleSpec {
 const fn spec_tiny_axis_labels() -> RuleSpec {
     page_rule(
         FindingId::TinyAxisLabels,
-        Tier::Bad,
-        "Raise label font size to at least 11px for legibility.",
+        "Raise label font size to at least 9px (11-13px reads best).",
         layout::tiny_axis_labels,
     )
 }
 const fn spec_vertical_aspect_ratio() -> RuleSpec {
     chart_rule(
         FindingId::VerticalAspectRatio,
-        Tier::Bad,
         "Make the plot wider than tall (about 1.5:1) unless the data need height.",
         layout::vertical_aspect_ratio,
     )
@@ -594,7 +536,6 @@ const fn spec_vertical_aspect_ratio() -> RuleSpec {
 const fn spec_poor_banking() -> RuleSpec {
     chart_rule(
         FindingId::PoorBanking,
-        Tier::Bad,
         "Choose an aspect ratio that banks line segments towards 45 degrees.",
         layout::poor_banking,
     )
@@ -602,7 +543,6 @@ const fn spec_poor_banking() -> RuleSpec {
 const fn spec_missing_labels() -> RuleSpec {
     chart_rule(
         FindingId::MissingLabels,
-        Tier::Bad,
         "Title every axis with the quantity and its unit.",
         layout::missing_labels,
     )
@@ -610,7 +550,6 @@ const fn spec_missing_labels() -> RuleSpec {
 const fn spec_missing_title() -> RuleSpec {
     chart_rule(
         FindingId::MissingTitle,
-        Tier::Bad,
         "Add a title that states what the chart shows.",
         layout::missing_title,
     )
@@ -618,7 +557,6 @@ const fn spec_missing_title() -> RuleSpec {
 const fn spec_missing_source() -> RuleSpec {
     chart_rule(
         FindingId::MissingSource,
-        Tier::Bad,
         "Add a source note under the chart.",
         layout::missing_source,
     )
@@ -626,7 +564,6 @@ const fn spec_missing_source() -> RuleSpec {
 const fn spec_table_vertical_rules() -> RuleSpec {
     dom_table_rule(
         FindingId::TableVerticalRules,
-        Tier::Ugly,
         "Remove vertical table gridlines and separate columns with whitespace.",
         table::table_vertical_rules,
     )
@@ -634,7 +571,6 @@ const fn spec_table_vertical_rules() -> RuleSpec {
 const fn spec_table_zebra_striping() -> RuleSpec {
     dom_table_rule(
         FindingId::TableZebraStriping,
-        Tier::Ugly,
         "Drop zebra striping and use whitespace or subtle horizontal row dividers.",
         table::table_zebra_striping,
     )
@@ -642,7 +578,6 @@ const fn spec_table_zebra_striping() -> RuleSpec {
 const fn spec_table_number_alignment() -> RuleSpec {
     dom_table_rule(
         FindingId::TableNumberAlignment,
-        Tier::Bad,
         "Right-align numeric columns with tabular-nums so decimal places line up.",
         table::table_number_alignment,
     )
@@ -650,15 +585,13 @@ const fn spec_table_number_alignment() -> RuleSpec {
 const fn spec_table_cramped_cells() -> RuleSpec {
     dom_table_rule(
         FindingId::TableCrampedCells,
-        Tier::Ugly,
-        "Add at least 6px vertical and 8px horizontal cell padding.",
+        "Add at least 4px vertical and 8px horizontal cell padding.",
         table::table_cramped_cells,
     )
 }
 const fn spec_table_raw_header() -> RuleSpec {
     dom_table_rule(
         FindingId::TableRawHeader,
-        Tier::Ugly,
         "Replace snake_case column names with human-readable labels and units.",
         table::table_raw_header,
     )
@@ -666,7 +599,6 @@ const fn spec_table_raw_header() -> RuleSpec {
 const fn spec_table_missing_title() -> RuleSpec {
     fig_table_rule(
         FindingId::TableMissingTitle,
-        Tier::Bad,
         "Give the table a title (caption) stating what, where, and when.",
         table::table_missing_title,
     )
@@ -674,7 +606,6 @@ const fn spec_table_missing_title() -> RuleSpec {
 const fn spec_table_missing_source() -> RuleSpec {
     fig_table_rule(
         FindingId::TableMissingSource,
-        Tier::Bad,
         "Add a source note under the table.",
         table::table_missing_source,
     )
@@ -682,7 +613,6 @@ const fn spec_table_missing_source() -> RuleSpec {
 const fn spec_table_alphabetical_order() -> RuleSpec {
     fig_table_rule(
         FindingId::TableAlphabeticalOrder,
-        Tier::Bad,
         "Order rows by a meaningful value or grouping, not alphabetically.",
         table::table_alphabetical_order,
     )
@@ -690,7 +620,6 @@ const fn spec_table_alphabetical_order() -> RuleSpec {
 const fn spec_table_ungrouped_rows() -> RuleSpec {
     fig_table_rule(
         FindingId::TableUngroupedRows,
-        Tier::Ugly,
         "Group long tables into topical blocks with group headings.",
         table::table_ungrouped_rows,
     )
@@ -698,7 +627,6 @@ const fn spec_table_ungrouped_rows() -> RuleSpec {
 const fn spec_table_unformatted_numbers() -> RuleSpec {
     fig_table_rule(
         FindingId::TableUnformattedNumbers,
-        Tier::Bad,
         "Round each numeric column to one consistent number of decimals.",
         table::table_unformatted_numbers,
     )
@@ -706,7 +634,6 @@ const fn spec_table_unformatted_numbers() -> RuleSpec {
 const fn spec_table_missing_zero_ambiguity() -> RuleSpec {
     fig_table_rule(
         FindingId::TableMissingZeroAmbiguity,
-        Tier::Wrong,
         "Write n/a (or a dash with a note) for missing values; keep 0 for zero.",
         table::table_missing_zero_ambiguity,
     )
@@ -714,7 +641,6 @@ const fn spec_table_missing_zero_ambiguity() -> RuleSpec {
 const fn spec_table_flattened_heading() -> RuleSpec {
     fig_table_rule(
         FindingId::TableFlattenedHeadingHierarchy,
-        Tier::Bad,
         "Group related columns under a spanner heading instead of repeating a prefix.",
         table::table_flattened_heading_hierarchy,
     )
@@ -722,7 +648,6 @@ const fn spec_table_flattened_heading() -> RuleSpec {
 const fn spec_table_total_not_set_apart() -> RuleSpec {
     fig_table_rule(
         FindingId::TableTotalNotSetApart,
-        Tier::Bad,
         "Set the total row apart with a rule above it or bold type.",
         table::table_total_not_set_apart,
     )
@@ -925,7 +850,6 @@ pub(crate) fn evaluate_ast_facts(
         sink.record(
             RuleMeta {
                 id: FindingId::MissingSource,
-                tier: Tier::Ugly,
                 source,
                 fix: "Add a source note under the chart.",
             },
@@ -937,63 +861,45 @@ pub(crate) fn evaluate_ast_facts(
 }
 
 fn lower_ast_signal(signal: &AstSignal, loc: &str, source: RuleSource) -> (RuleMeta, Violation) {
-    let make = |id, tier, fix, measured: String| {
+    let make = |id, fix, measured: String| {
         (
-            RuleMeta {
-                id,
-                tier,
-                source,
-                fix,
-            },
+            RuleMeta { id, source, fix },
             Violation::measured(measured).at(loc),
         )
     };
     match &signal.kind {
-        AstSignalKind::NonZeroBaseline { measured, fix } => make(
-            FindingId::NonZeroBaseline,
-            Tier::Wrong,
-            fix,
-            measured.clone(),
-        ),
-        AstSignalKind::LogScaleBars { measured, fix } => make(
-            FindingId::LogScaleBars,
-            Tier::Wrong,
-            fix,
-            (*measured).to_string(),
-        ),
-        AstSignalKind::DualAxis { measured, fix } => {
-            make(FindingId::DualAxis, Tier::Wrong, fix, measured.clone())
+        AstSignalKind::NonZeroBaseline { measured, fix } => {
+            make(FindingId::NonZeroBaseline, fix, measured.clone())
         }
-        AstSignalKind::ExtraDimensions { measured, fix } => make(
-            FindingId::ExtraDimensions,
-            Tier::Wrong,
-            fix,
-            (*measured).to_string(),
-        ),
+        AstSignalKind::LogScaleBars { measured, fix } => {
+            make(FindingId::LogScaleBars, fix, (*measured).to_string())
+        }
+        AstSignalKind::DualAxis { measured, fix } => {
+            make(FindingId::DualAxis, fix, measured.clone())
+        }
+        AstSignalKind::ExtraDimensions { measured, fix } => {
+            make(FindingId::ExtraDimensions, fix, (*measured).to_string())
+        }
         AstSignalKind::PieChart { measured, fix } => {
-            make(FindingId::PieChart, Tier::Bad, fix, (*measured).to_string())
+            make(FindingId::PieChart, fix, (*measured).to_string())
         }
         AstSignalKind::DynamitePlot => make(
             FindingId::DynamitePlot,
-            Tier::Bad,
             "Show raw points with a point-interval or violin/strip summary instead of a dynamite plot.",
             "bar chart with error bars hides distribution shape".to_string(),
         ),
         AstSignalKind::RainbowColorscale { token, fix } => make(
             FindingId::RainbowColorscale,
-            Tier::Bad,
             fix,
             format!("non-monotonic rainbow scale {token}"),
         ),
         AstSignalKind::TableVerticalRules => make(
             FindingId::TableVerticalRules,
-            Tier::Ugly,
             "Remove vertical table gridlines and separate columns with horizontal padding.",
             "vertical cell border class/style in table".to_string(),
         ),
         AstSignalKind::TableZebraStriping => make(
             FindingId::TableZebraStriping,
-            Tier::Ugly,
             "Drop zebra striping and use clean row spacing or subtle horizontal hairlines.",
             "zebra/alternating row striping in table".to_string(),
         ),

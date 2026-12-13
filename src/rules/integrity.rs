@@ -90,10 +90,8 @@ pub(crate) fn distorted_size(ctx: &ChartContext<'_>) -> Outcome {
     EvalChain::on(ctx.facts)
         .require(&|f: &&crate::report::ChartFacts| f.points.sizes_vary)
         .deny(
-            &|f: &&crate::report::ChartFacts| {
-                f.points.size_mode == Some(SizeMode::Diameter)
-                    || f.points.size_exponent.is_some_and(|e| e > 0.75)
-            },
+            // Only a size scale the library states; pixels cannot tell which variable sets size.
+            &|f: &&crate::report::ChartFacts| f.points.size_mode == Some(SizeMode::Diameter),
             |_| "marker diameter grows with the value".to_string(),
         )
 }

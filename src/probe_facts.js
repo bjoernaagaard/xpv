@@ -9,7 +9,7 @@ function xpvEmptyFacts() {
     axes: [],
     marks: {},
     bars: [],
-    points: { count: 0, min_opacity: 1, edge_touching: 0, size_mode: null, sizes_vary: false, size_exponent: null },
+    points: { count: 0, min_opacity: 1, edge_touching: 0, size_mode: null, sizes_vary: false },
     overlaid_bar_groups: 0,
     lines: [],
     legend: null,
@@ -223,21 +223,6 @@ function xpvFinishPoints(facts) {
   const lo = Math.min(...sizes);
   const hi = Math.max(...sizes);
   facts.points.sizes_vary = hi - lo > 2;
-  // How marker radius grows with the y value: 0.5 keeps area true, 1 scales the diameter.
-  const yAxis = facts.axes.find((a) => a.dim === "y" && a.label_positions && a.label_positions.filter((l) => Number.isFinite(xpvNum(l.text))).length >= 2);
-  if (facts.points.sizes_vary && yAxis) {
-    const ticks = yAxis.label_positions.map((l) => [l.y, xpvNum(l.text)]).filter((t) => Number.isFinite(t[1]));
-    const [a, b] = [ticks[0], ticks[ticks.length - 1]];
-    const toValue = (py) => a[1] + ((py - a[0]) * (b[1] - a[1])) / (b[0] - a[0] || 1);
-    const pairs = rects.map((r) => [Math.log(r.width / 2), Math.log(toValue(r.y + r.height / 2))]).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]));
-    if (pairs.length >= 5) {
-      const mx = pairs.reduce((s, p) => s + p[1], 0) / pairs.length;
-      const my = pairs.reduce((s, p) => s + p[0], 0) / pairs.length;
-      const sxy = pairs.reduce((s, p) => s + (p[1] - mx) * (p[0] - my), 0);
-      const sxx = pairs.reduce((s, p) => s + (p[1] - mx) ** 2, 0);
-      if (sxx > 0) facts.points.size_exponent = sxy / sxx;
-    }
-  }
 }
 
 // Labels bars with the category tick label nearest their centre on the band axis.
@@ -803,6 +788,10 @@ function xpvPlotFacts(root) {
     });
   }
   if (svg.querySelector(':scope > [aria-label="frame"]')) facts.frame = true;
+  // Plot attaches scale(name) to the element it returns; r is sqrt (area-true) by default.
+  const owner = [root, svg, svg.closest("figure")].find((e) => e && typeof e.scale === "function");
+  const r = owner ? owner.scale("r") : null;
+  if (r) facts.points.size_mode = r.type === "sqrt" || (r.type === "pow" && r.exponent <= 0.5) ? "area" : "diameter";
   const rules = [];
   for (const g of svg.querySelectorAll(":scope > g[aria-label]")) {
     const label = g.getAttribute("aria-label");
