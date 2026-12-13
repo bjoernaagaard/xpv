@@ -33,8 +33,8 @@ jobs:
           mise install --yes
           mise bin-paths >> "$GITHUB_PATH"
           mise env --dotenv >> "$GITHUB_ENV"
-      - name: Run lefthook CI suite
-        run: lefthook run ci --all-files --force --no-auto-install
+      - name: Run hk CI suite
+        run: hk check --all --profile ci --no-fail-fast --github-annotations
       - name: Build and smoke-test release binary
         run: |
           cargo build --release --bin xpv

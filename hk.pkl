@@ -1,0 +1,129 @@
+amends "hk:/Config.pkl"
+import "hk:/Builtins.pkl"
+
+local py_sources = List("scripts/**/*.py")
+local rust_inputs = List("**/*.rs", "Cargo.toml", "clippy.toml", "catalog/**")
+
+steps {
+  ["cargo_fmt"] = Builtins.cargo_fmt
+  ["jactionlint"] {
+    glob = ".github/**/*.yml"
+    check = new CommandSpec {
+      command = new Command { argv = List("jactionlint", "{{files}}") }
+      effect = "read"
+    }
+  }
+  ["js_syntax"] {
+    glob = List("npm/**/*.mjs", "scripts/**/*.mjs", "src/probe*.js")
+    check = new CommandSpec {
+      command = "for f in {{files}}; do node --check \"$f\"; done"
+      effect = "read"
+    }
+  }
+  ["ruff_check"] = (Builtins.ruff) {
+    glob = py_sources
+    check = new CommandSpec {
+      command = new Command {
+        argv = List("uvx", "ruff@latest", "check", "--force-exclude", "{{files}}")
+      }
+      effect = "write"
+    }
+    check_diff = new CommandSpec {
+      command =
+        "uvx ruff@latest check --force-exclude --diff --exit-non-zero-on-fix {{ files }} && uvx ruff@latest check --force-exclude {{ files }}"
+      effect = "write"
+    }
+    fix = new CommandSpec {
+      command = new Command {
+        argv = List("uvx", "ruff@latest", "check", "--force-exclude", "--fix", "{{files}}")
+      }
+      effect = "write"
+    }
+  }
+  ["ruff_format"] = (Builtins.ruff_format) {
+    glob = py_sources
+    depends = "ruff_check"
+    check = new CommandSpec {
+      command = new Command {
+        argv = List("uvx", "ruff@latest", "format", "--quiet", "--force-exclude", "--check", "--diff", "{{files}}")
+      }
+      effect = "read"
+    }
+    check_diff = null
+    fix = new CommandSpec {
+      command = new Command {
+        argv = List("uvx", "ruff@latest", "format", "--quiet", "--force-exclude", "{{files}}")
+      }
+      effect = "write"
+    }
+  }
+  ["ty_check"] = (Builtins.ty) {
+    glob = py_sources
+    check = new CommandSpec {
+      command = new Command { argv = List("uvx", "ty@latest", "check", "scripts") }
+      effect = "write"
+    }
+  }
+  ["cargo_clippy"] = (Builtins.cargo_clippy) {
+    glob = rust_inputs
+    check = new CommandSpec {
+      command = "cargo clippy --all-targets --all-features -- -D warnings"
+      effect = "write"
+    }
+    fix = null
+  }
+  ["cargo_deny"] {
+    profiles = List("ci")
+    check = new CommandSpec {
+      command = "cargo deny --offline check"
+      effect = "read"
+    }
+  }
+  ["build"] {
+    profiles = List("ci")
+    depends = "cargo_clippy"
+    check = new CommandSpec {
+      command = "cargo build --quiet --bin xpv"
+      effect = "write"
+    }
+  }
+  ["smoke"] {
+    profiles = List("ci")
+    depends = "build"
+    clean_git_env = true
+    check = new CommandSpec {
+      command = "mise run smoke"
+      effect = "write"
+    }
+  }
+}
+
+hooks {
+  ["pre-push"] {
+    steps {
+      ["cargo_deny"] {
+        glob = List("Cargo.toml", "Cargo.lock", "deny.toml")
+        check = new CommandSpec {
+          command = "cargo deny --offline check"
+          effect = "read"
+        }
+      }
+      ["smoke"] {
+        glob = rust_inputs
+        clean_git_env = true
+        check = new CommandSpec {
+          command = "mise run smoke"
+          effect = "write"
+        }
+      }
+      ["xpd_audit"] {
+        glob = py_sources
+        clean_git_env = true
+        check = new CommandSpec {
+          command = "xpd audit scripts --since origin/main"
+          effect = "read"
+        }
+      }
+    }
+  }
+}
