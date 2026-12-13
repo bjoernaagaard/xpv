@@ -453,6 +453,8 @@ TIER_FILES = {
     "fig.update_xaxes(dtick=1)\nfig.update_yaxes(dtick=5)\n" + TITLES + SOURCE,
     "ticks8.py": "import plotly.express as px\nfig = px.scatter(x=[0, 7], y=[0, 7])\n"
     "fig.update_xaxes(dtick=1)\nfig.update_yaxes(dtick=5)\n" + TITLES + SOURCE,
+    "ticks40.py": "import plotly.express as px\nfig = px.scatter(x=[0, 39], y=[0, 39])\n"
+    "fig.update_xaxes(dtick=1)\nfig.update_yaxes(dtick=5)\n" + TITLES + SOURCE,
     "bubble_diameter.py": "import plotly.graph_objects as go\nfig = go.Figure(go.Scatter("
     "x=[1, 2, 3, 4, 5, 6], y=[5, 1, 4, 2, 6, 3], mode='markers',"
     " marker={'size': [10, 20, 30, 40, 50, 60], 'sizemode': 'diameter'}))\n" + TITLES + SOURCE,
@@ -476,8 +478,11 @@ TIER_FILES = {
     + SOURCE,
 }
 TIER_COUNT_ROWS = [
-    ("12 labeled x ticks exceed Cleveland's 10", "ticks12.py", "excess-ticks", 1),
+    # Library-default time axes reach 11-23 ticks on clean lab and docs charts (lab run
+    # 20261213T220340), so the count bound stays at 30 and Cleveland's 10 is guidance.
+    ("12 labeled x ticks stay under the 30-tick bound", "ticks12.py", "excess-ticks", 0),
     ("8 labeled ticks stay within Cleveland's 10", "ticks8.py", "excess-ticks", 0),
+    ("40 labeled x ticks exceed the 30-tick bound", "ticks40.py", "excess-ticks", 1),
     ("diameter-scaled bubbles (Lie Factor 2)", "bubble_diameter.py", "distorted-size", 1),
     ("area-scaled bubbles (Lie Factor 1)", "bubble_area.py", "distorted-size", 0),
     ("area-true matplotlib bubbles whose y tracks size", "mpl_bubble.py", "distorted-size", 0),
