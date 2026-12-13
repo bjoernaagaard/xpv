@@ -1,19 +1,17 @@
 ---
 title: Visual regression gating in CI
-description: Gate pull requests on summary.wrong and summary.total, compare baseline PNGs, and record JSONL inspection sessions.
+description: Gate pull requests with --fail-on, compare baseline PNGs, and record JSONL inspection sessions.
 ---
 
-## Gate on JSON summary counts
+## Gate with `--fail-on`
 
-`xpv look` returns exit code `0` whenever rendering succeeds, even when defects are found. Parse `--format json` in CI to enforce your tier policy:
+Without `--fail-on`, `xpv look` exits `0` whenever inspection succeeds. With `--fail-on <tier>` it exits `1` when any defect is at or above that tier (`wrong` > `bad` > `ugly`), or when no rule applied to the inspected surface (`summary.evaluated` is `false`), such as a `.tsx` component that renders as a placeholder:
 
 ```sh title="Fail CI on any wrong defect"
-uvx xpv@latest look report.html --viewport 1280x720 --format json | python3 -c '
-import json, sys
-rep = json.load(sys.stdin)
-assert rep["summary"]["wrong"] == 0, rep["defects"]
-'
+uvx xpv@latest look report.html --viewport 1280x720 --fail-on wrong
 ```
+
+`summary.applied` counts the catalog findings whose preconditions held, so a clean report with `applied: 0` is not a pass.
 
 ## Track regressions across commits
 

@@ -465,6 +465,11 @@ pub(crate) struct LookSummary {
     pub(crate) bad: usize,
     pub(crate) ugly: usize,
     pub(crate) total: usize,
+    /// Number of catalog findings whose preconditions held; 0 means the target was not evaluated.
+    pub(crate) applied: usize,
+    /// Whether any rule applied to the inspected surface: the rendered page when rendering ran,
+    /// otherwise the static source.
+    pub(crate) evaluated: bool,
 }
 
 /// One 19-book judgment checklist question included when `--checklist` is enabled.
@@ -517,7 +522,8 @@ pub(crate) fn sort_defects(defects: &mut [VisualDefect]) {
 }
 
 /// Summarizes defect counts across Wilke severity tiers.
-pub(crate) fn summarize_defects(defects: &[VisualDefect]) -> LookSummary {
+/// `evaluated` defaults to `applied > 0`; callers that rendered a page narrow it to the page.
+pub(crate) fn summarize_defects(defects: &[VisualDefect], applied: usize) -> LookSummary {
     let wrong = defects.iter().filter(|d| d.tier == Tier::Wrong).count();
     let bad = defects.iter().filter(|d| d.tier == Tier::Bad).count();
     let ugly = defects.iter().filter(|d| d.tier == Tier::Ugly).count();
@@ -526,6 +532,8 @@ pub(crate) fn summarize_defects(defects: &[VisualDefect]) -> LookSummary {
         bad,
         ugly,
         total: defects.len(),
+        applied,
+        evaluated: applied > 0,
     }
 }
 

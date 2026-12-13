@@ -4,7 +4,7 @@ Stateless, visual-first 19-book chart, table, and view inspector for Python, Typ
 
 ## Commands
 
-- `uvx xpv@latest look <target>`: Render `.html`, `.py`, `.ts`/`.tsx`/`.js`/`.jsx`, `.png`, or `http(s)://` URLs via headless Chrome CDP, write a PNG screenshot, measure real DOM/SVG/table/WCAG/CVD metrics, and run Python + TypeScript AST data-integrity checks. Supports `--viewport WxH`, `--theme light|dark`, `--screenshot`, `--compare <before.png>`, `--session <file.jsonl>`, `--checklist`, `--static-only`, and `--format json`.
+- `uvx xpv@latest look <target>`: Render `.html`, `.py`, `.ts`/`.tsx`/`.js`/`.jsx`, `.png`, or `http(s)://` URLs via headless Chrome CDP, write a PNG screenshot, measure real DOM/SVG/table/WCAG/CVD metrics, and run Python + TypeScript AST data-integrity checks. Supports `--viewport WxH`, `--theme light|dark`, `--screenshot`, `--compare <before.png>`, `--session <file.jsonl>`, `--checklist`, `--static-only`, `--format json`, and `--fail-on wrong|bad|ugly` (exit 1 on defects at or above the tier, or when no rule applied to the inspected surface).
 - `uvx xpv@latest book [id]`: Browse or query the embedded 19-book catalog (`Tufte`, `Cleveland`, `Wilke`, `Knaflic`, `Few`, `Jenkinson`, `Munzner`, `Miller`, `Aigner`, `Wexler`, `Ware`, `Butterick`, `Brewer`, `Monmonier`, `Lanum`, `Slocum`).
 - `uvx xpv@latest init --lang py|ts --lib <lib>`: Generate clean, zero-wrong-defect starters for `recharts`, `observable-plot`, `echarts`, `uplot`, `plotly`, `tanstack-table`, `ag-grid`, `altair`, and `great-tables`.
 - `uvx xpv@latest commands --format json`: Machine-readable CLI manifest for coding agents.

@@ -875,10 +875,14 @@ fn dispatch_figure_table(
 }
 
 /// Evaluates lowered static AST facts through typed [`Outcome`] and [`OutcomeSink`].
-pub(crate) fn evaluate_ast_facts(facts: &AstFacts, catalog: &BookCatalog) -> Vec<VisualDefect> {
+/// Evaluates static AST facts, returning defects and every finding whose preconditions held.
+pub(crate) fn evaluate_ast_facts(
+    facts: &AstFacts,
+    catalog: &BookCatalog,
+) -> (Vec<VisualDefect>, BTreeSet<FindingId>) {
     let view = FactView::from_ast(facts);
     let FactView::Ast(ast) = view else {
-        return Vec::new();
+        return (Vec::new(), BTreeSet::new());
     };
     let mut defects = Vec::new();
     let mut applied = AppliedTracker::new(0);
@@ -929,7 +933,7 @@ pub(crate) fn evaluate_ast_facts(facts: &AstFacts, catalog: &BookCatalog) -> Vec
         );
     }
 
-    dedup_defects(defects)
+    (dedup_defects(defects), applied.page)
 }
 
 fn lower_ast_signal(signal: &AstSignal, loc: &str, source: RuleSource) -> (RuleMeta, Violation) {

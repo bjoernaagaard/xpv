@@ -27,6 +27,6 @@ use anyhow::Result;
 ///
 /// Returns an error if input files are missing, Chrome CDP probing fails, PNG decoding fails,
 /// or serialization/IO fails.
-pub fn run_cli() -> Result<()> {
+pub fn run_cli() -> Result<std::process::ExitCode> {
     cli::run()
 }

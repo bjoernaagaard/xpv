@@ -4,10 +4,11 @@
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use anstyle::{AnsiColor, Style};
 use anyhow::{Result, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use crate::catalog::{BookCatalog, Rule, Tier};
@@ -139,6 +140,9 @@ struct LookArgs {
     /// Output format (`text` or `json`).
     #[arg(long, value_enum, default_value_t = CliFormat::Text)]
     format: CliFormat,
+    /// Exit 1 when any defect is at or above this tier, or when no rule could be evaluated.
+    #[arg(long, value_enum)]
+    fail_on: Option<CliTier>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -189,73 +193,59 @@ struct SidecarArgs {
     out: Option<PathBuf>,
 }
 
+/// One machine-readable command entry, derived from the clap definition so flags never drift.
 #[derive(Debug, Serialize)]
 struct CommandSpec {
-    name: &'static str,
-    summary: &'static str,
-    flags: &'static [&'static str],
+    name: String,
+    summary: String,
+    flags: Vec<String>,
     example: &'static str,
 }
 
-const COMMAND_SPECS: &[CommandSpec] = &[
-    CommandSpec {
-        name: "look",
-        summary: "Inspect rendered chart/table/view via headless Chrome CDP and Python/TS AST rules",
-        flags: &[
-            "--viewport",
-            "--theme",
-            "--screenshot",
-            "--compare",
-            "--session",
-            "--checklist",
-            "--static-only",
-            "--format",
-        ],
-        example: "uvx xpv@latest look chart.py --viewport 1280x720 --format json",
-    },
-    CommandSpec {
-        name: "book",
-        summary: "Inspect the embedded 19-book visualization and typography rule catalog",
-        flags: &["--search", "--tier", "--workflow", "--format"],
-        example: "uvx xpv@latest book zero-baseline --format json",
-    },
-    CommandSpec {
-        name: "init",
-        summary: "Generate a clean, passing starter for Python or TypeScript visualization libraries",
-        flags: &["--lang", "--lib", "--out", "--list"],
-        example: "uvx xpv@latest init --lang ts --lib recharts --out Chart.tsx",
-    },
-    CommandSpec {
-        name: "commands",
-        summary: "Emit machine-readable CLI capability manifest for coding agents",
-        flags: &["--format"],
-        example: "uvx xpv@latest commands --format json",
-    },
-    CommandSpec {
-        name: "sidecar",
-        summary: "Export schema_version 2 sidecar index JSON for xpd find --index",
-        flags: &["--out"],
-        example: "uvx xpv@latest sidecar --out ~/.local/share/xpd/indexes.d/xpv.json",
-    },
-    CommandSpec {
-        name: "mcp",
-        summary: "Run MCP 2026-07-28 server (6 tools with inline PNG, resources, prompts, completions, SEP-2663 tasks, stdio/HTTP)",
-        flags: &["--root", "--transport", "--host", "--port"],
-        example: "uvx xpv@latest mcp --root .",
-    },
-];
+const fn command_example(name: &str) -> &'static str {
+    match name.as_bytes() {
+        b"look" => "uvx xpv@latest look chart.py --viewport 1280x720 --format json",
+        b"book" => "uvx xpv@latest book zero-baseline --format json",
+        b"init" => "uvx xpv@latest init --lang ts --lib recharts --out Chart.tsx",
+        b"commands" => "uvx xpv@latest commands --format json",
+        b"sidecar" => "uvx xpv@latest sidecar --out ~/.local/share/xpd/indexes.d/xpv.json",
+        b"mcp" => "uvx xpv@latest mcp --root .",
+        _ => "uvx xpv@latest --help",
+    }
+}
+
+fn command_specs() -> Vec<CommandSpec> {
+    Cli::command()
+        .get_subcommands()
+        .filter(|sub| sub.get_name() != "help")
+        .map(|sub| CommandSpec {
+            name: sub.get_name().to_owned(),
+            summary: sub
+                .get_about()
+                .map_or_default(|about| about.to_string().trim_end_matches('.').to_owned()),
+            flags: sub
+                .get_arguments()
+                .filter_map(clap::Arg::get_long)
+                .filter(|long| !matches!(*long, "help" | "version"))
+                .map(|long| format!("--{long}"))
+                .collect(),
+            example: command_example(sub.get_name()),
+        })
+        .collect()
+}
 
 /// Parses CLI arguments and dispatches the selected `xpv` subcommand.
-pub(crate) fn run() -> Result<()> {
+pub(crate) fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     match &cli.command {
-        Command::Look(args) => handle_look(args),
+        Command::Look(args) => return handle_look(args),
         Command::Book(args) => handle_book(args),
         Command::Init(args) => handle_init(args),
         Command::Commands(args) => handle_commands(args),
         Command::Sidecar(args) => handle_sidecar(args),
         Command::Mcp(args) => handle_mcp(args),
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn handle_mcp(args: &McpArgs) -> Result<()> {
@@ -268,7 +258,7 @@ fn handle_mcp(args: &McpArgs) -> Result<()> {
     run_mcp_server(policy, options)
 }
 
-fn handle_look(args: &LookArgs) -> Result<()> {
+fn handle_look(args: &LookArgs) -> Result<ExitCode> {
     let request = LookRequest {
         target: args.target.clone(),
         viewport: args.viewport.clone(),
@@ -280,7 +270,24 @@ fn handle_look(args: &LookArgs) -> Result<()> {
         static_only: args.static_only,
     };
     let report = inspect_visual_target(&request)?;
-    emit_look_report(&report, args.format.into())
+    emit_look_report(&report, args.format.into())?;
+    let Some(threshold) = args.fail_on.map(Tier::from) else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let failing = report
+        .defects
+        .iter()
+        .filter(|d| d.tier <= threshold)
+        .count();
+    let reason = if report.summary.evaluated {
+        (failing > 0).then(|| format!("{failing} defect(s) at or above `{}`", threshold.as_str()))
+    } else {
+        Some("target not evaluated (no rule applied to the inspected surface)".to_owned())
+    };
+    Ok(reason.map_or(ExitCode::SUCCESS, |reason| {
+        let _ = writeln!(anstream::stderr(), "xpv look: gate failed: {reason}");
+        ExitCode::FAILURE
+    }))
 }
 
 fn emit_look_report(report: &LookReport, format: OutputFormat) -> Result<()> {
@@ -304,6 +311,18 @@ fn emit_look_report(report: &LookReport, format: OutputFormat) -> Result<()> {
             )?;
             if let Some(shot) = &report.screenshot_path {
                 writeln!(out, "  screenshot: {shot}")?;
+            }
+            if !report.summary.evaluated {
+                writeln!(
+                    out,
+                    "  not evaluated: no rule applied to the {} (static rules applied: {})",
+                    if report.dom_metrics.is_some() {
+                        "rendered page"
+                    } else {
+                        "source"
+                    },
+                    report.summary.applied
+                )?;
             }
             for defect in &report.defects {
                 let color = match defect.tier {
@@ -336,7 +355,7 @@ fn handle_commands(args: &CommandsArgs) -> Result<()> {
                 "schema_version": 1,
                 "name": "xpv",
                 "version": env!("CARGO_PKG_VERSION"),
-                "commands": COMMAND_SPECS,
+                "commands": command_specs(),
             });
             writeln!(out, "{}", serde_json::to_string_pretty(&payload)?)?;
         }
@@ -348,7 +367,7 @@ fn handle_commands(args: &CommandsArgs) -> Result<()> {
                 "{bold}xpv {}{reset} — visual-first 19-book presentation inspector",
                 env!("CARGO_PKG_VERSION")
             )?;
-            for spec in COMMAND_SPECS {
+            for spec in command_specs() {
                 writeln!(out, "  {:10} {}", spec.name, spec.summary)?;
             }
         }

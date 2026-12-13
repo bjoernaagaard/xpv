@@ -46,16 +46,17 @@ pub(crate) fn inspect_visual_target(request: &LookRequest) -> Result<LookReport>
     let catalog = BookCatalog::load_embedded()?;
     let (width, height) = parse_viewport(&request.viewport)?;
 
-    let mut defects = collect_static_defects(&request.target, catalog)?;
-    let mut applied_set: BTreeSet<FindingId> = defects.iter().map(|d| d.rule_id).collect();
-    let (dom_metrics, screenshot_path) = if request.static_only {
-        (None, None)
+    let (mut defects, mut applied_set) = collect_static_defects(&request.target, catalog)?;
+    let static_applied = !applied_set.is_empty();
+    let (dom_metrics, screenshot_path, evaluated) = if request.static_only {
+        (None, None, static_applied)
     } else {
         let (mut metrics, shot_path) = render_target_and_save(request, width, height)?;
         let (dom_defects, dom_applied) = evaluate_dom(&mut metrics, catalog);
         defects.extend(dom_defects);
+        let rendered_applied = !dom_applied.is_empty();
         applied_set.extend(dom_applied);
-        (Some(metrics), Some(shot_path))
+        (Some(metrics), Some(shot_path), rendered_applied)
     };
 
     let compare = match (&request.compare, &screenshot_path) {
@@ -68,7 +69,8 @@ pub(crate) fn inspect_visual_target(request: &LookRequest) -> Result<LookReport>
         .then(|| build_checklist(dom_metrics.as_ref(), catalog));
 
     sort_defects(&mut defects);
-    let summary = summarize_defects(&defects);
+    let mut summary = summarize_defects(&defects, applied_set.len());
+    summary.evaluated = evaluated;
     let report = LookReport {
         schema_version: 1,
         target: request.target.clone(),
@@ -90,13 +92,17 @@ pub(crate) fn inspect_visual_target(request: &LookRequest) -> Result<LookReport>
     Ok(report)
 }
 
-fn collect_static_defects(target: &str, catalog: &BookCatalog) -> Result<Vec<VisualDefect>> {
+/// Runs static AST rules, returning defects and the findings whose preconditions held.
+fn collect_static_defects(
+    target: &str,
+    catalog: &BookCatalog,
+) -> Result<(Vec<VisualDefect>, BTreeSet<FindingId>)> {
     if is_http_url(target) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), BTreeSet::new()));
     }
     let path = Path::new(target);
     if !path.is_file() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), BTreeSet::new()));
     }
     let ext = path
         .extension()
@@ -117,7 +123,7 @@ fn collect_static_defects(target: &str, catalog: &BookCatalog) -> Result<Vec<Vis
             let facts = lower_typescript_source(path, &source);
             Ok(evaluate_ast_facts(&facts, catalog))
         }
-        _ => Ok(Vec::new()),
+        _ => Ok((Vec::new(), BTreeSet::new())),
     }
 }
 
