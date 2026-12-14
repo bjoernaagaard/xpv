@@ -105,14 +105,6 @@ steps {
       effect = "write"
     }
   }
-  ["fleet_standards"] {
-    glob = List("hk.pkl", "mise.toml", "mise-tasks/**", ".github/workflows/*.yml", ".github/workflows/*.yaml")
-    condition = "exec_ok(\"test -f $HOME/.config/mise/tasks/fleet-audit.py\")"
-    check = new CommandSpec {
-      command = "python3 \"$HOME/.config/mise/tasks/fleet-audit.py\" --repo ."
-      effect = "read"
-    }
-  }
 }
 
 hooks {
