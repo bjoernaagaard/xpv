@@ -22,11 +22,9 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+from collections import defaultdict
 from dataclasses import dataclass, field
 
-XPV = os.environ.get("XPV_BIN") or str(
-    pathlib.Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug" / "xpv"
-)
 TIER_RANK = {"ugly": 0, "bad": 1, "wrong": 2}
 
 
@@ -38,11 +36,11 @@ class Run:
     report: dict = field(default_factory=dict)
 
 
-def look(target: pathlib.Path, *args: str) -> Run:
+def look(xpv: str, target: pathlib.Path, *args: str) -> Run:
     env = dict(os.environ)
     env["PATH"] = f"{pathlib.Path(sys.executable).parent}{os.pathsep}{env.get('PATH', '')}"
     proc = subprocess.run(
-        [XPV, "look", str(target), *args],
+        [xpv, "look", str(target), *args],
         capture_output=True,
         text=True,
         timeout=240,
@@ -60,8 +58,9 @@ def count(run: Run, rule: str) -> int:
 
 
 class Section:
-    def __init__(self, name: str, tmp: pathlib.Path) -> None:
+    def __init__(self, name: str, tmp: pathlib.Path, xpv: str) -> None:
         self.name = name
+        self.xpv = xpv
         self.tmp = tmp
         self.failures: list[str] = []
         self.rows = 0
@@ -128,13 +127,13 @@ GATE_ROWS = [
 def section_gate(s: Section) -> None:
     files = {name: s.write(name, text) for name, text in GATE_FILES.items()}
     for row, name, args, rc, text in GATE_ROWS:
-        run = look(files[name], *args)
+        run = look(s.xpv, files[name], *args)
         s.expect(
             row,
             run.rc == rc and text in run.stdout + run.stderr,
             (run.rc, run.stdout[-200:], run.stderr[-200:]),
         )
-    clean = look(files["clean_line.py"], "--static-only", "--format", "json")
+    clean = look(s.xpv, files["clean_line.py"], "--static-only", "--format", "json")
     applied = clean.report.get("applied_rules", [])
     s.expect(
         "static pass is recorded in applied_rules",
@@ -148,9 +147,9 @@ def section_gate(s: Section) -> None:
     )
     tsx = s.write(
         "starter.tsx",
-        subprocess.check_output([XPV, "init", "--lang", "ts", "--lib", "recharts"], text=True),
+        subprocess.check_output([s.xpv, "init", "--lang", "ts", "--lib", "recharts"], text=True),
     )
-    run = look(tsx, "--fail-on", "ugly")
+    run = look(s.xpv, tsx, "--fail-on", "ugly")
     s.expect(
         "rendered tsx placeholder is not evaluated",
         run.rc == 1 and "not evaluated" in run.stdout + run.stderr,
@@ -323,7 +322,7 @@ def section_ast(s: Section) -> None:
     for row, name, source, rule, want in AST_ROWS:
         if source is not None:
             files[name] = s.write(name, source)
-        run = look(files[name], "--static-only", "--format", "json")
+        run = look(s.xpv, files[name], "--static-only", "--format", "json")
         got = count(run, rule)
         s.expect(row, got == want, f"{rule}: got {got}, want {want}; {run.report.get('defects')}")
 
@@ -405,23 +404,23 @@ def section_color(s: Section) -> None:
         f"<svg width='600' height='300' viewBox='0 0 600 300'>{body}</svg>"
         "<figcaption>Source: fixture.</figcaption></figure></body></html>",
     )
-    run = look(page, "--format", "json")
-    flagged = " ".join(
-        d["measured"] for d in run.report.get("defects", []) if d["rule_id"] == "low-contrast"
-    )
+    run = look(s.xpv, page, "--format", "json")
+    defects = run.report.get("defects", [])
+    flagged = " ".join(d["measured"] for d in defects if d["rule_id"] == "low-contrast")
     for row, svg, want in COLOR_ROWS:
         label = svg.rsplit(">", 2)[-2].split("<")[0]
         s.expect(row, (label in flagged) == want, f"flagged={want}? low-contrast: {flagged[:240]}")
 
 
 # ---------------------------------------------------------------------------- tiers
-def catalog_tiers() -> dict[str, str]:
-    data = json.loads(subprocess.check_output([XPV, "book", "--format", "json"], text=True))
+def catalog_tiers(xpv: str) -> dict[str, str]:
+    data = json.loads(subprocess.check_output([xpv, "book", "--format", "json"], text=True))
     q_tier = {r["id"]: r["tier"] for r in data["rules"]}
-    return {
-        f["id"]: max((q_tier[q] for q in f["questions"]), key=TIER_RANK.__getitem__)
-        for f in data["findings"]
-    }
+    tiers = {}
+    for f in data["findings"]:
+        question_tiers = [q_tier[q] for q in f["questions"]]
+        tiers[f["id"]] = max(question_tiers, key=TIER_RANK.__getitem__)
+    return tiers
 
 
 SOURCE = (
@@ -431,6 +430,15 @@ SOURCE = (
 TITLES = "fig.update_layout(title='T', xaxis_title='x', yaxis_title='y')\n"
 # (row, file, source, rule, expected count) rendered. Oracles: Cleveland (1994), "From 3
 # to 10 tick marks are generally sufficient"; Tufte (2001) Lie Factor 0.95 to 1.05.
+
+
+def cramped_row(i: int) -> str:
+    return (
+        f"<tr><td style='padding:0'>{2000 + i}</td><td style='padding:0;text-align:right'>"
+        f"{100 + i}</td></tr>"
+    )
+
+
 TIER_FILES = {
     "log_bar.py": (
         "import plotly.express as px\nfig = px.bar(x=['a', 'b'], y=[1, 1000], log_y=True)\n"
@@ -443,11 +451,7 @@ TIER_FILES = {
     "fig.update_xaxes(tickangle=-90)\n",
     "cramped.html": "<!doctype html><html><body><table style='border-collapse:collapse'>"
     "<caption>Revenue by year</caption><thead><tr><th>Year</th><th>Revenue</th></tr></thead><tbody>"
-    + "".join(
-        f"<tr><td style='padding:0'>{2000 + i}</td><td style='padding:0;text-align:right'>"
-        f"{100 + i}</td></tr>"
-        for i in range(6)
-    )
+    + "".join(map(cramped_row, range(6)))
     + "</tbody></table><p>Source: fixture.</p></body></html>",
     "ticks12.py": "import plotly.express as px\nfig = px.scatter(x=[0, 11], y=[0, 11])\n"
     "fig.update_xaxes(dtick=1)\nfig.update_yaxes(dtick=5)\n" + TITLES + SOURCE,
@@ -499,25 +503,30 @@ MAPPING_ROWS = [
 ]
 
 
+def tier_defects(s: Section, files: dict[str, pathlib.Path]) -> list[dict]:
+    defects = []
+    for path in files.values():
+        modes = (["--static-only"], []) if path.suffix == ".py" else ([],)
+        for mode in modes:
+            run = look(s.xpv, path, *mode, "--format", "json")
+            defects.extend(run.report.get("defects", []))
+    return defects
+
+
 def section_tiers(s: Section) -> None:
-    want = catalog_tiers()
+    want = catalog_tiers(s.xpv)
     files = {name: s.write(name, text) for name, text in TIER_FILES.items()}
-    runs = [
-        look(path, *mode, "--format", "json")
-        for path in files.values()
-        for mode in (["--static-only"], [])
-        if not mode or path.suffix == ".py"
-    ]
-    seen: dict[str, set[str]] = {}
-    for run in runs:
-        for d in run.report.get("defects", []):
-            seen.setdefault(d["rule_id"], set()).add(d["tier"])
+    defects = tier_defects(s, files)
+    seen: defaultdict[str, set[str]] = defaultdict(set)
+    for d in defects:
+        seen[d["rule_id"]].add(d["tier"])
     for rule, tiers in sorted(seen.items()):
         s.expect(
             f"{rule} reported at its catalog tier",
             tiers == {want[rule]},
             f"reported {sorted(tiers)}, catalog {want[rule]}",
         )
+    seen_rules = sorted(seen)
     for rule in (
         "log-scale-bars",
         "extra-dimensions",
@@ -525,8 +534,8 @@ def section_tiers(s: Section) -> None:
         "table-cramped-cells",
         "rotated-ticks",
     ):
-        s.expect(f"{rule} fixture fired", rule in seen, sorted(seen))
-    fixes = {d["rule_id"]: d["fix"] for run in runs for d in run.report.get("defects", [])}
+        s.expect(f"{rule} fixture fired", rule in seen, seen_rules)
+    fixes = {d["rule_id"]: d["fix"] for d in defects}
     for rule, number, stale in FIX_TEXT_ROWS:
         fix = fixes.get(rule, "")
         s.expect(
@@ -534,7 +543,7 @@ def section_tiers(s: Section) -> None:
             number in fix and stale not in fix,
             fix or "rule did not fire",
         )
-    data = json.loads(subprocess.check_output([XPV, "book", "--format", "json"], text=True))
+    data = json.loads(subprocess.check_output([s.xpv, "book", "--format", "json"], text=True))
     findings = {f["id"]: f for f in data["findings"]}
     for rule, questions, quote in MAPPING_ROWS:
         f = findings[rule]
@@ -546,7 +555,7 @@ def section_tiers(s: Section) -> None:
                 f.get("cite"),
             )
     for row, name, rule, n in TIER_COUNT_ROWS:
-        run = look(files[name], "--format", "json")
+        run = look(s.xpv, files[name], "--format", "json")
         got = count(run, rule)
         s.expect(row, got == n, f"{rule}: got {got}, want {n}; {run.report.get('defects')}")
 
@@ -559,11 +568,11 @@ def section_starters(s: Section) -> None:
     for lang, lib, ext in STARTERS:
         path = s.tmp / f"{lib}.{ext}"
         subprocess.run(
-            [XPV, "init", "--lang", lang, "--lib", lib, "--out", str(path)],
+            [s.xpv, "init", "--lang", lang, "--lib", lib, "--out", str(path)],
             check=True,
             stdout=subprocess.DEVNULL,
         )
-        run = look(path, "--format", "json")
+        run = look(s.xpv, path, "--format", "json")
         summary = run.report.get("summary", {})
         s.expect(
             f"{lang}/{lib} starter is clean when rendered",
@@ -574,7 +583,7 @@ def section_starters(s: Section) -> None:
 
 # ------------------------------------------------------------------------ checklist
 def section_checklist(s: Section) -> None:
-    data = json.loads(subprocess.check_output([XPV, "book", "--format", "json"], text=True))
+    data = json.loads(subprocess.check_output([s.xpv, "book", "--format", "json"], text=True))
     judged = [r for r in data["rules"] if r["mode"] in ("judgment", "hybrid")]
     page = s.write(
         "two.html",
@@ -594,11 +603,13 @@ def section_checklist(s: Section) -> None:
     clean = s.write("clean_line.py", GATE_FILES["clean_line.py"])
     for row, name, args, workflows in rows:
         target = clean if name == "clean_line.py" else page
-        items = look(target, *args, "--checklist", "--format", "json").report.get("checklist") or []
+        run = look(s.xpv, target, *args, "--checklist", "--format", "json")
+        items = run.report.get("checklist") or []
         ids = [i["id"] for i in items]
-        wanted = {
-            r["id"] for r in judged if r["tier"] == "wrong" and set(r["workflows"]) & workflows
-        }
+        wanted = set()
+        for r in judged:
+            if r["tier"] == "wrong" and set(r["workflows"]) & workflows:
+                wanted.add(r["id"])
         s.expect(row, wanted <= set(ids), sorted(wanted - set(ids)))
         ranks = [TIER_RANK[i["tier"]] for i in items]
         s.expect(f"{row}: sorted wrong first", ranks == sorted(ranks, reverse=True), ranks)
@@ -615,6 +626,9 @@ SECTIONS = {
 
 
 def main() -> int:
+    xpv = os.environ.get("XPV_BIN") or str(
+        pathlib.Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug" / "xpv"
+    )
     names = sys.argv[1:] or list(SECTIONS)
     unknown = [n for n in names if n not in SECTIONS]
     if unknown:
@@ -623,7 +637,7 @@ def main() -> int:
     failed = False
     for name in names:
         with tempfile.TemporaryDirectory() as tmp:
-            section = Section(name, pathlib.Path(tmp))
+            section = Section(name, pathlib.Path(tmp), xpv)
             SECTIONS[name](section)
         for line in section.failures:
             print(line)
