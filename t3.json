@@ -1,0 +1,15 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "name": "Quick lint",
+      "command": "mise run lint",
+      "icon": "lint"
+    },
+    {
+      "name": "Full CI",
+      "command": "hk check --all --profile ci",
+      "icon": "test"
+    }
+  ]
+}
