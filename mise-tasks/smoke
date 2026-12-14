@@ -149,7 +149,9 @@ with tempfile.TemporaryDirectory() as tmp:
         instr = disc["result"].get("instructions", "")
         assert "skill://" not in instr and "SKILL.md" not in instr, instr
 
-        tools_res = call_2026(mcp_proc, 2, "tools/list")["result"]["tools"]
+        tools_list_res = call_2026(mcp_proc, 2, "tools/list")["result"]
+        assert tools_list_res.get("ttlMs") == 3_600_000 and tools_list_res.get("cacheScope") == "public", tools_list_res
+        tools_res = tools_list_res["tools"]
         tool_names = {tool["name"] for tool in tools_res}
 
         # CLI-to-MCP parity gate: every CLI command needs its MCP tool(s).
@@ -173,6 +175,17 @@ with tempfile.TemporaryDirectory() as tmp:
         assert not missing_tools, f"xpv-smoke: CLI commands without MCP tools: {missing_tools}"
         assert tool_names == {"look_inspect", "look_compare", "book_rule", "starter_init", "color_check", "sidecar"}, tool_names
         assert all("outputSchema" in tool for tool in tools_res)
+        assert all(
+            tool["inputSchema"].get("type") == "object" and "title" not in tool["inputSchema"]
+            for tool in tools_res
+        ), tools_res
+
+        for idx, list_method in enumerate(
+            ("tools/list", "resources/list", "resources/templates/list", "prompts/list"),
+            start=800,
+        ):
+            bad_cursor = call_2026(mcp_proc, idx, list_method, {"cursor": "unexpected-cursor"})
+            assert bad_cursor.get("error", {}).get("code") == -32602, (list_method, bad_cursor)
 
         book_res = call_2026(mcp_proc, 3, "tools/call", {"name": "book_rule", "arguments": {"id": "low-contrast"}})
         assert book_res["result"]["structuredContent"]["rule"]["id"]
