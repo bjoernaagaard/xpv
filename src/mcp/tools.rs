@@ -4,17 +4,18 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use rmcp::ErrorData as McpError;
 use rmcp::RoleServer;
-use rmcp::handler::server::tool::schema_for_type;
+use rmcp::handler::server::tool::schema_for_input;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CreateTaskResult,
-    InputRequiredResult, InputResponses, ListToolsResult, Tool, ToolAnnotations,
+    CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+    CreateTaskResult, InputRequiredResult, InputResponses, JsonObject, ListToolsResult, Tool,
+    ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::task_manager::{TaskExit, TaskManager, TaskOptions};
@@ -256,59 +257,80 @@ fn sidecar_annotations() -> ToolAnnotations {
         .open_world(false)
 }
 
+fn input_schema<T: JsonSchema + 'static>() -> Arc<JsonObject> {
+    match schema_for_input::<T>() {
+        Ok(schema) => schema,
+        Err(err) => panic!("invalid MCP tool input schema: {err}"),
+    }
+}
+
+fn all_tools() -> &'static [Tool] {
+    static TOOLS: OnceLock<Vec<Tool>> = OnceLock::new();
+    TOOLS.get_or_init(|| {
+        vec![
+            Tool::new(
+                "look_inspect",
+                "Inspect a chart, table, HTML page, Python/TypeScript file, URL, or PNG against 19 visualization books using headless Chrome DOM/SVG/pixel checks and AST rules. Returns structured defects plus an inline PNG image block and supports SEP-2663 background tasks.",
+                input_schema::<LookInspectInput>(),
+            )
+            .with_title("Inspect Visual Target")
+            .with_output_schema::<LookReport>()
+            .with_annotations(look_annotations()),
+            Tool::new(
+                "look_compare",
+                "Compare two PNG screenshots pixel-by-pixel and return changed pixel ratio, mean diff, and optional inline images.",
+                input_schema::<LookCompareInput>(),
+            )
+            .with_title("Compare Screenshots")
+            .with_output_schema::<CompareReport>()
+            .with_annotations(closed_read_annotations("Compare Screenshots")),
+            Tool::new(
+                "book_rule",
+                "Look up a 19-book visualization or table rule, finding id, or reference book key, or filter rules by tier, workflow, and search query.",
+                input_schema::<BookRuleInput>(),
+            )
+            .with_title("Query 19-Book Catalog")
+            .with_output_schema::<BookRuleOutput>()
+            .with_annotations(closed_read_annotations("Query 19-Book Catalog")),
+            Tool::new(
+                "starter_init",
+                "List, inspect, or scaffold a clean 19-book-compliant Python or TypeScript chart/table starter.",
+                input_schema::<StarterInitInput>(),
+            )
+            .with_title("Scaffold Visualization Starter")
+            .with_output_schema::<StarterInitOutput>()
+            .with_annotations(starter_annotations()),
+            Tool::new(
+                "color_check",
+                "Evaluate CSS/hex chart colors for WCAG 2.1 contrast, OKLCH saturation, pairwise OKLab distance, and Machado (2009) deuteranomaly/protanomaly/tritanomaly CVD collisions.",
+                input_schema::<ColorCheckInput>(),
+            )
+            .with_title("Check Palette Contrast & CVD")
+            .with_output_schema::<ColorCheckOutput>()
+            .with_annotations(closed_read_annotations("Check Palette Contrast & CVD")),
+            Tool::new(
+                "sidecar",
+                "Write the schema_version 2 xpv sidecar index (default `.xpd/indexes/xpv.json`) so xpd `find` can search the 19-book xpv rules.",
+                input_schema::<SidecarInput>(),
+            )
+            .with_title("Write xpd Sidecar Index")
+            .with_output_schema::<SidecarOutput>()
+            .with_annotations(sidecar_annotations()),
+        ]
+    })
+}
+
 /// Builds the full `tools/list` catalog with JSON Schema 2020-12 input and output schemas.
 pub(crate) fn list_tools() -> ListToolsResult {
-    let tools = vec![
-        Tool::new(
-            "look_inspect",
-            "Inspect a chart, table, HTML page, Python/TypeScript file, URL, or PNG against 19 visualization books using headless Chrome DOM/SVG/pixel checks and AST rules. Returns structured defects plus an inline PNG image block and supports SEP-2663 background tasks.",
-            schema_for_type::<LookInspectInput>(),
-        )
-        .with_title("Inspect Visual Target")
-        .with_output_schema::<LookReport>()
-        .with_annotations(look_annotations()),
-        Tool::new(
-            "look_compare",
-            "Compare two PNG screenshots pixel-by-pixel and return changed pixel ratio, mean diff, and optional inline images.",
-            schema_for_type::<LookCompareInput>(),
-        )
-        .with_title("Compare Screenshots")
-        .with_output_schema::<CompareReport>()
-        .with_annotations(closed_read_annotations("Compare Screenshots")),
-        Tool::new(
-            "book_rule",
-            "Look up a 19-book visualization or table rule, finding id, or reference book key, or filter rules by tier, workflow, and search query.",
-            schema_for_type::<BookRuleInput>(),
-        )
-        .with_title("Query 19-Book Catalog")
-        .with_output_schema::<BookRuleOutput>()
-        .with_annotations(closed_read_annotations("Query 19-Book Catalog")),
-        Tool::new(
-            "starter_init",
-            "List, inspect, or scaffold a clean 19-book-compliant Python or TypeScript chart/table starter.",
-            schema_for_type::<StarterInitInput>(),
-        )
-        .with_title("Scaffold Visualization Starter")
-        .with_output_schema::<StarterInitOutput>()
-        .with_annotations(starter_annotations()),
-        Tool::new(
-            "color_check",
-            "Evaluate CSS/hex chart colors for WCAG 2.1 contrast, OKLCH saturation, pairwise OKLab distance, and Machado (2009) deuteranomaly/protanomaly/tritanomaly CVD collisions.",
-            schema_for_type::<ColorCheckInput>(),
-        )
-        .with_title("Check Palette Contrast & CVD")
-        .with_output_schema::<ColorCheckOutput>()
-        .with_annotations(closed_read_annotations("Check Palette Contrast & CVD")),
-        Tool::new(
-            "sidecar",
-            "Write the schema_version 2 xpv sidecar index (default `.xpd/indexes/xpv.json`) so xpd `find` can search the 19-book xpv rules.",
-            schema_for_type::<SidecarInput>(),
-        )
-        .with_title("Write xpd Sidecar Index")
-        .with_output_schema::<SidecarOutput>()
-        .with_annotations(sidecar_annotations()),
-    ];
-    ListToolsResult::with_all_items(tools)
+    let mut result = ListToolsResult::with_all_items(all_tools().to_vec());
+    result.ttl_ms = Some(super::STATIC_CACHE_TTL_MS);
+    result.cache_scope = Some(CacheScope::Public);
+    result
+}
+
+/// Looks up one static tool definition by name for `ServerHandler::get_tool`.
+pub(crate) fn get_tool(name: &str) -> Option<Tool> {
+    all_tools().iter().find(|tool| tool.name == name).cloned()
 }
 
 /// Dispatches a `tools/call` request with root sandboxing, inline PNG output, and tasks.

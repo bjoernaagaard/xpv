@@ -26,12 +26,13 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use rmcp::ErrorData as McpError;
+use rmcp::handler::server::common::reject_cursor;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CancelTaskParams, CompleteRequestParams,
     CompleteResult, GetPromptRequestParams, GetPromptResponse, GetTaskParams, GetTaskResult,
     Implementation, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
     ListToolsResult, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams,
-    ReadResourceResponse, ServerCapabilities, ServerConfig, UpdateTaskParams,
+    ReadResourceResponse, ServerCapabilities, ServerConfig, Tool, UpdateTaskParams,
 };
 use rmcp::service::{RequestContext, RoleServer, ServerInitializeError};
 use rmcp::task_manager::TaskManager;
@@ -45,6 +46,7 @@ use tower_service::Service as _;
 use self::root::{ProjectPolicy, ProjectRoot};
 
 const WEBSITE_URL: &str = "https://xpv.dynd.ai/";
+pub(super) const STATIC_CACHE_TTL_MS: u64 = 3_600_000;
 
 /// Wire transport for `xpv mcp`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -164,22 +166,25 @@ impl ServerHandler for XpvMcpServer {
             .enable_completions()
             .enable_tasks()
             .build();
-        let mut info = Implementation::new("xpv", env!("CARGO_PKG_VERSION"));
-        info.title = Some("xpv — Visual-First 19-Book Presentation Inspector".to_string());
-        info.website_url = Some(WEBSITE_URL.to_string());
-        let mut config = ServerConfig::new(capabilities)
+        let info = Implementation::new("xpv", env!("CARGO_PKG_VERSION"))
+            .with_title("xpv — Visual-First 19-Book Presentation Inspector")
+            .with_website_url(WEBSITE_URL);
+        ServerConfig::new(capabilities)
             .with_server_info(info)
-            .with_instructions(server_instructions());
-        config.protocol_version = ProtocolVersion::LATEST;
-        config
+            .with_instructions(server_instructions())
+            .with_protocol_version(ProtocolVersion::LATEST)
     }
 
     fn list_tools(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, McpError>> + Send + '_ {
-        std::future::ready(Ok(tools::list_tools()))
+        std::future::ready(reject_cursor(request.as_ref()).map(|()| tools::list_tools()))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        tools::get_tool(name)
     }
 
     async fn call_tool(
@@ -192,18 +197,20 @@ impl ServerHandler for XpvMcpServer {
 
     fn list_resources(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListResourcesResult, McpError>> + Send + '_ {
-        std::future::ready(Ok(surfaces::list_resources()))
+        std::future::ready(reject_cursor(request.as_ref()).map(|()| surfaces::list_resources()))
     }
 
     fn list_resource_templates(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListResourceTemplatesResult, McpError>> + Send + '_ {
-        std::future::ready(Ok(surfaces::list_resource_templates()))
+        std::future::ready(
+            reject_cursor(request.as_ref()).map(|()| surfaces::list_resource_templates()),
+        )
     }
 
     fn read_resource(
@@ -216,10 +223,10 @@ impl ServerHandler for XpvMcpServer {
 
     fn list_prompts(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListPromptsResult, McpError>> + Send + '_ {
-        std::future::ready(Ok(surfaces::list_prompts()))
+        std::future::ready(reject_cursor(request.as_ref()).map(|()| surfaces::list_prompts()))
     }
 
     fn get_prompt(

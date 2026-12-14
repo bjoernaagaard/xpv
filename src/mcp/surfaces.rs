@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::catalog::BookCatalog;
 use crate::init::{bundled_starters, find_starter};
 
-const STATIC_CACHE_TTL_MS: u64 = 3_600_000;
+use super::STATIC_CACHE_TTL_MS;
 
 const VERSION_URI: &str = "xpv://version";
 const BOOKS_URI: &str = "xpv://books";
