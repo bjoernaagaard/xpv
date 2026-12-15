@@ -192,7 +192,7 @@ pub(crate) fn prepare_target(target: &str) -> Result<PreparedTarget> {
             write_temp_html("img", &html)
         }
         Some("py") => render_script(&abs, PYTHON_HARNESS),
-        Some("js" | "mjs" | "ts") => render_script(&abs, NODE_HARNESS),
+        Some("js" | "mjs" | "cjs" | "ts" | "mts" | "cts") => render_script(&abs, NODE_HARNESS),
         Some("tsx" | "jsx") => render_tsx_preview(&abs),
         _ => Ok(PreparedTarget {
             url: path_to_file_url(&abs),

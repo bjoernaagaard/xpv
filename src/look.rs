@@ -118,7 +118,9 @@ fn collect_static_defects(
         .map(str::to_ascii_lowercase);
     let lower = match ext.as_deref() {
         Some("py") => lower_python_source,
-        Some("ts" | "tsx" | "js" | "jsx" | "mjs") => lower_typescript_source,
+        Some("ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs") => {
+            lower_typescript_source
+        }
         _ => return Ok((Vec::new(), BTreeSet::new())),
     };
     let source = fs::read_to_string(path)
