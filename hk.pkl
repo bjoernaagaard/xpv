@@ -75,7 +75,7 @@ steps {
   ["cargo_deny"] {
     profiles = List("ci")
     check = new CommandSpec {
-      command = "cargo deny --offline check"
+      command = "cargo deny check"
       effect = "read"
     }
   }
@@ -113,7 +113,7 @@ hooks {
       ["cargo_deny"] {
         glob = List("Cargo.toml", "Cargo.lock", "deny.toml")
         check = new CommandSpec {
-          command = "cargo deny --offline check"
+          command = "cargo deny check"
           effect = "read"
         }
       }

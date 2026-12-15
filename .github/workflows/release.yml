@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   plan:
-    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.read.outputs.rust }}
@@ -26,6 +26,8 @@ jobs:
       publish: ${{ steps.read.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - id: read
         env:
           DRY_RUN: ${{ inputs.dry_run }}
@@ -82,6 +84,15 @@ jobs:
           print(f"tag={tag}")
           print(f"publish={'true' if publish else 'false'}")
           PYTHON
+      - name: Create or resume GitCafe draft release
+        if: steps.read.outputs.publish == 'true'
+        uses: ./.github/actions/gitcafe-release
+        with:
+          mode: ensure-draft
+          tag: ${{ steps.read.outputs.tag }}
+        env:
+          CAFE_REPO: ${{ github.repository }}
+          CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
 
   wheels:
     name: ${{ matrix.name }}
@@ -89,38 +100,37 @@ jobs:
     runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 15
     env:
-      MBX_DISABLE: "1"
       RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: linux (x86_64)
-            runner: '["self-hosted", "homelab"]'
+            runner: '["self-hosted", "Linux", "X64"]'
             rust_target: x86_64-unknown-linux-gnu
             manylinux: "2014"
             artifact: wheels-linux-x86_64
             smoke: true
           - name: linux (aarch64)
-            runner: '["self-hosted", "homelab"]'
+            runner: '["self-hosted", "Linux", "X64"]'
             rust_target: aarch64-unknown-linux-gnu
             manylinux: "2014"
             artifact: wheels-linux-aarch64
             smoke: false
           - name: musllinux (x86_64)
-            runner: '["self-hosted", "homelab"]'
+            runner: '["self-hosted", "Linux", "X64"]'
             rust_target: x86_64-unknown-linux-musl
             manylinux: musllinux_1_2
             artifact: wheels-musllinux-x86_64
             smoke: false
           - name: musllinux (aarch64)
-            runner: '["self-hosted", "homelab"]'
+            runner: '["self-hosted", "Linux", "X64"]'
             rust_target: aarch64-unknown-linux-musl
             manylinux: musllinux_1_2
             artifact: wheels-musllinux-aarch64
             smoke: false
           - name: macos (aarch64)
-            runner: '["self-hosted", "mini"]'
+            runner: '["self-hosted", "macOS", "ARM64"]'
             rust_target: ""
             manylinux: ""
             artifact: wheels-macos-aarch64
@@ -182,22 +192,21 @@ jobs:
           grep -q '2026-07-28' <<< "$mcp_out"
           grep -q 'look_inspect' <<< "$mcp_out"
           grep -q 'color_check' <<< "$mcp_out"
-      - name: Upload artifacts to R2
-        shell: bash
+      - name: Stage wheels on GitCafe draft release
+        if: needs.plan.outputs.publish == 'true'
+        uses: ./.github/actions/gitcafe-release
+        with:
+          mode: upload
+          tag: ${{ needs.plan.outputs.tag }}
+          files: "dist/*"
         env:
-          ARTIFACT_NAME: ${{ matrix.artifact }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_CI_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          mise trust --quiet
-          mise run ci:r2-put "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$ARTIFACT_NAME" dist/*
+          CAFE_REPO: ${{ github.repository }}
+          CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
 
   sdist:
     needs: [plan]
-    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
-    env:
-      MBX_DISABLE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up uv
@@ -209,32 +218,40 @@ jobs:
         run: |
           export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
           uvx --from maturin==1.16.0 maturin sdist --out dist
-      - name: Upload sdist to R2
+      - name: Stage sdist on GitCafe draft release
+        if: needs.plan.outputs.publish == 'true'
+        uses: ./.github/actions/gitcafe-release
+        with:
+          mode: upload
+          tag: ${{ needs.plan.outputs.tag }}
+          files: "dist/*"
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_CI_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          mise trust --quiet
-          mise run ci:r2-put "$GITHUB_REPOSITORY" "$GITHUB_SHA" wheels-sdist dist/*
+          CAFE_REPO: ${{ github.repository }}
+          CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
 
   publish:
     name: Publish to PyPI
-    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
     if: ${{ needs.plan.outputs.publish == 'true' }}
     needs: [plan, wheels, sdist]
     steps:
-      - name: Download build artifacts from R2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download build artifacts from GitCafe draft release
+        uses: ./.github/actions/gitcafe-release
+        with:
+          mode: download
+          tag: ${{ needs.plan.outputs.tag }}
+          output-dir: dist-all
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_CI_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: mise run ci:r2-get "$GITHUB_REPOSITORY" "$GITHUB_SHA" .
+          CAFE_REPO: ${{ github.repository }}
+          CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
       - name: Check release version matches sdist
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          expected="wheels-sdist/xpv-${RELEASE_VERSION}.tar.gz"
-          test -f "$expected" || { echo "version $RELEASE_VERSION does not match $(ls wheels-sdist)"; exit 1; }
+          expected="dist-all/xpv-${RELEASE_VERSION}.tar.gz"
+          test -f "$expected" || { echo "version $RELEASE_VERSION does not match $(ls dist-all)"; exit 1; }
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
@@ -243,7 +260,7 @@ jobs:
           UV_PUBLISH_TOKEN: ${{ secrets.UV_PUBLISH_TOKEN }}
         run: |
           set -o pipefail
-          uv publish 'wheels-*/*' 2>&1 | tee publish.log || {
+          uv publish 'dist-all/*' 2>&1 | tee publish.log || {
             echo "::error title=uv publish failed::$(grep -v '^Uploading\|^Publishing' publish.log | tail -n 6 | tr '\n' ' ')"
             exit 1
           }
@@ -253,15 +270,13 @@ jobs:
   # rerun Release to repair it; dispatch Documentation at this revision, then tag.
   promote-docs:
     name: Promote release docs
-    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 20
     if: ${{ needs.plan.outputs.publish == 'true' }}
     needs: [plan, publish]
     concurrency:
       group: docs-production
       cancel-in-progress: false
-    env:
-      MBX_DISABLE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Configure a cache-free docs build
@@ -280,30 +295,22 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_CI_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CAFE_REPO: ${{ github.repository }}
+          CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
           PLANNED_VERSION: ${{ needs.plan.outputs.version }}
 
   gitcafe-release:
     name: GitCafe Release
-    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
     if: ${{ needs.plan.outputs.publish == 'true' }}
     needs: [plan, wheels, sdist, publish, promote-docs]
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Download build artifacts from R2
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_CI_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          mise trust --quiet
-          mise run ci:r2-get "$GITHUB_REPOSITORY" "$GITHUB_SHA" dist-all
-      - name: Create GitCafe release and upload assets
+      - name: Publish GitCafe release
         env:
           CAFE_REPO: ${{ github.repository }}
           CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
-        run: mise run ci:release-upload "$RELEASE_TAG" dist-all/*/*
+        run: cafe release publish "$RELEASE_TAG"

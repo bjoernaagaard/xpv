@@ -29,7 +29,7 @@ jobs:
     permissions:
       contents: read
     if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
     concurrency:
       # A dispatch promotes production, so it shares the lock with Release `promote-docs`.
@@ -56,12 +56,16 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_CI_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
+          CAFE_REPO: ${{ github.repository }}
       - name: Deploy docs preview to Cloudflare Workers
         if: github.event_name == 'pull_request' && vars.CLOUDFLARE_ACCOUNT_ID != '' && env.CLOUDFLARE_API_TOKEN != ''
         working-directory: website
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_CI_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
+          CAFE_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: cf previews deploy ./out --preview-name "pr-${PR_NUMBER}"
 
@@ -70,7 +74,7 @@ jobs:
     permissions:
       contents: read
     if: github.event_name == 'schedule'
-    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
     concurrency:
       group: docs-verify-live-${{ github.ref }}

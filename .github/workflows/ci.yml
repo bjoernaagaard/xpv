@@ -15,7 +15,7 @@ concurrency:
 jobs:
   check:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ fromJSON('["self-hosted", "homelab"]') }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,26 +24,15 @@ jobs:
       - name: Configure environment
         run: |
           git clean -fd
-          if [ -L target ]; then rm target; fi
-          CARGO_TARGET_DIR="$HOME/.cache/xpv-ci/target/${RUNNER_NAME:-local}"
-          mkdir -p "$CARGO_TARGET_DIR"
-          echo "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" >> "$GITHUB_ENV"
-          echo "MBX_DISABLE=1" >> "$GITHUB_ENV"
           mise trust --quiet
           mise install --yes
           mise bin-paths >> "$GITHUB_PATH"
           mise env --dotenv >> "$GITHUB_ENV"
-          if [ -z "${XPV_CHROME:-}" ] && ! chrome --version >/dev/null 2>&1; then
-            CHROME_CANDIDATE="${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs/http-chrome-for-testing/latest/chrome-linux64/chrome"
-            if [ -x "$CHROME_CANDIDATE" ]; then
-              echo "XPV_CHROME=$CHROME_CANDIDATE" >> "$GITHUB_ENV"
-            fi
-          fi
       - name: Run hk CI suite
         run: hk check --all --profile ci --no-fail-fast --github-annotations
       - name: Build and smoke-test release binary
         run: |
           cargo build --release --bin xpv
-          XPV_BIN="$CARGO_TARGET_DIR/release/xpv" mise run smoke
+          XPV_BIN="target/release/xpv" mise run smoke
       - name: Ensure clean worktree
         run: git diff --exit-code HEAD

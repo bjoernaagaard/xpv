@@ -28,13 +28,12 @@ runs:
         if [ -n "$tag_commit" ]; then
           [ "$tag_commit" = "$GITHUB_SHA" ] || fail "tag v$version points at $tag_commit; dispatch with --ref v$version"
         else
-          staging=$(mktemp -d "$RUNNER_TEMP/docs.XXXXXXXX")
-          mise run ci:r2-get "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$staging"
-          staged="$staging/wheels-sdist/xpv-$version.tar.gz"
-          [ -f "$staged" ] || fail "no staged xpv-$version.tar.gz, so this is not the published release revision"
+          release=$(cafe release view "v$version" --json) || fail "no staged GitCafe release v$version"
+          rel_id=$(jq -er '.data.resource.id' <<< "$release")
+          staged_sha=$(cafe api "/repos/$GITHUB_REPOSITORY/releases/$rel_id/assets" | jq -er --arg n "xpv-$version.tar.gz" '.[] | select(.name == $n and .state == "uploaded") | .sha256') || fail "no staged xpv-$version.tar.gz on GitCafe release v$version"
           published=$(curl -fsS --max-time 20 "https://pypi.org/pypi/xpv/$version/json" \
             | python3 -c 'import json, sys; print(next(u["digests"]["sha256"] for u in json.load(sys.stdin)["urls"] if u["packagetype"] == "sdist"))')
-          [ "$(sha256sum "$staged" | awk '{ print $1 }')" = "$published" ] || fail "staged sdist differs from the PyPI sdist $published"
+          [ "$staged_sha" = "$published" ] || fail "staged sdist differs from the PyPI sdist $published"
         fi
     - name: Deploy release docs to production
       working-directory: website
