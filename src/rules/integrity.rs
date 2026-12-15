@@ -14,13 +14,11 @@ use crate::report::AxisFacts;
 
 const BAR_OR_AREA: [MarkKind; 2] = [MarkKind::Bar, MarkKind::Area];
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static DEFLATED_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(real|constant|inflation|deflated|adjusted)\b|\b(19|20)\d{2} (prices|euros?|dollars?|eur|usd)\b")
         .expect("deflated regex")
 });
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static PROJECTION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)mercator|equirectangular|miller|natural earth|robinson")
         .expect("projection regex")

@@ -13,7 +13,6 @@ use crate::primitives::{
 };
 use crate::report::{AxisFacts, ChartFacts};
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static MISSING_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bn/?a\b|missing|no data|not available|not published|no published")
         .expect("missing regex")

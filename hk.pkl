@@ -2,17 +2,12 @@ amends "hk:/Config.pkl"
 import "hk:/Builtins.pkl"
 
 local py_sources = List("scripts/**/*.py")
-local rust_inputs = List("**/*.rs", "Cargo.toml", "clippy.toml", "catalog/**")
+local rust_inputs = List("**/*.rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "catalog/**")
 
 steps {
   ["cargo_fmt"] = Builtins.cargo_fmt
-  ["jactionlint"] {
-    glob = ".github/**/*.yml"
-    check = new CommandSpec {
-      command = new Command { argv = List("jactionlint", "{{files}}") }
-      effect = "read"
-    }
-  }
+  ["tombi"] = Builtins.tombi
+  ["jactionlint"] = Builtins.jactionlint
   ["js_syntax"] {
     glob = List("scripts/**/*.mjs", "src/probe*.js")
     check = new CommandSpec {
@@ -72,16 +67,44 @@ steps {
     }
     fix = null
   }
-  ["cargo_deny"] {
+  ["cargo_deny"] = (Builtins.cargo_deny) {
     profiles = List("ci")
     check = new CommandSpec {
       command = "cargo deny check"
       effect = "read"
     }
   }
-  ["build"] {
+  ["cargo_doc"] {
     profiles = List("ci")
     depends = "cargo_clippy"
+    glob = rust_inputs
+    check = new CommandSpec {
+      command = "RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps --quiet"
+      effect = "write"
+    }
+  }
+  ["cargo_doctest"] {
+    profiles = List("ci")
+    depends = "cargo_doc"
+    glob = rust_inputs
+    clean_git_env = true
+    check = new CommandSpec {
+      command = "cargo test --doc --quiet"
+      effect = "write"
+    }
+  }
+  ["cargo_nextest"] {
+    profiles = List("ci")
+    depends = "cargo_doctest"
+    clean_git_env = true
+    check = new CommandSpec {
+      command = "cargo nextest run --no-fail-fast"
+      effect = "write"
+    }
+  }
+  ["build"] {
+    profiles = List("ci")
+    depends = "cargo_nextest"
     check = new CommandSpec {
       command = "cargo build --quiet --bin xpv"
       effect = "write"
@@ -110,15 +133,24 @@ steps {
 hooks {
   ["pre-push"] {
     steps {
-      ["cargo_deny"] {
+      ["cargo_deny"] = (Builtins.cargo_deny) {
         glob = List("Cargo.toml", "Cargo.lock", "deny.toml")
         check = new CommandSpec {
           command = "cargo deny check"
           effect = "read"
         }
       }
+      ["cargo_nextest"] {
+        glob = rust_inputs
+        clean_git_env = true
+        check = new CommandSpec {
+          command = "cargo nextest run --no-fail-fast"
+          effect = "write"
+        }
+      }
       ["smoke"] {
         glob = rust_inputs
+        depends = "cargo_nextest"
         clean_git_env = true
         check = new CommandSpec {
           command = "mise run smoke"

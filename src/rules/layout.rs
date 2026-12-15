@@ -16,7 +16,6 @@ use crate::primitives::{
 };
 use crate::report::{ChartFacts, MeasuredText, PageRect};
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static IDENTIFIER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^([a-z][a-z0-9]*(_[a-z0-9]+)+|[a-z]+[A-Z][A-Za-z0-9]*)$")
         .expect("identifier regex")

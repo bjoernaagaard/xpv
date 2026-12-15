@@ -546,23 +546,19 @@ impl Lens<ChartFacts> for MinGroupSizeLens {
 
 // --- Shared Geometry, Color, and Lexicon Primitives ---
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 pub(crate) static YEAR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(19|20)\d{2}$").expect("year regex"));
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 pub(crate) static MONTH_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?( \d{2,4})?$|^(mon|tue|wed|thu|fri|sat|sun)[a-z]*$|^q[1-4]( \d{4})?$|^\d{4}-\d{2}(-\d{2})?$|^\d{4} ?q[1-4]$")
         .expect("month regex")
 });
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 pub(crate) static SOURCE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bsource[sd]?\b|\bdata (from|by)\b|\bdata:|\bcourtesy\b|\bbased on\b")
         .expect("source regex")
 });
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 pub(crate) static CURRENCY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(eur|usd|gbp|nok|sek|dkk|chf|euros?|dollars?|pounds?)\b|[€$£]")
         .expect("currency regex")

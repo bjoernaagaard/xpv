@@ -15,7 +15,6 @@ use regex::Regex;
 
 use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, is_source_label};
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static TS_RAINBOW_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?i)(?:['"](?:rainbow|jet|hsv|turbo|spectral)['"]|interpolateRainbow|interpolateSinebow)"#,
@@ -23,12 +22,10 @@ static TS_RAINBOW_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static TS_VERTICAL_BORDER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:border-r|border-l|border-x|borderLeft|borderRight)").expect("valid regex")
 });
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static TS_ZEBRA_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:even:bg-|odd:bg-|zebra|striped)").expect("valid regex"));
 

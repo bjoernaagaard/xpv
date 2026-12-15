@@ -11,18 +11,15 @@ use crate::primitives::{
     Outcome, Violation, any_text, focus,
 };
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static INTERVAL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)confidence|interval|standard (error|deviation)|\b(se|sd|ci|iqr)\b|±|percentile|quantile")
         .expect("interval regex")
 });
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static DENSITY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bdensity\b|\bdistribution\b|\bkde\b").expect("density regex")
 });
 
-#[expect(clippy::expect_used, reason = "compile-time constant regex")]
 static NONNEGATIVE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)generation|load|demand|capacity|consumption|hours|count|share|volume|\b[GMkT]W\b|\bMWh\b|%")
         .expect("non-negative quantity regex")
