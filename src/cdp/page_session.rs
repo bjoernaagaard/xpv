@@ -86,11 +86,17 @@ impl NavigationState {
         else {
             return Ok(true);
         };
-        Ok(self.loaded
-            && self
-                .committed_loaders
-                .iter()
-                .any(|(f, l)| f == frame_id && l == loader_id))
+        // A load event has no loader ID. It belongs only to the latest top-level commit.
+        match self
+            .committed_loaders
+            .iter()
+            .rev()
+            .position(|(f, l)| f == frame_id && l == loader_id)
+        {
+            None => Ok(false),
+            Some(0) => Ok(self.loaded),
+            Some(_) => bail!("xpv cdp navigation to {url} was superseded before loading"),
+        }
     }
 }
 
