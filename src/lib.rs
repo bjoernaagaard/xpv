@@ -14,9 +14,11 @@ mod init;
 mod ir;
 mod look;
 mod mcp;
+mod probe_metrics;
 mod report;
 mod rules;
 mod sidecar;
+mod target_io;
 
 use anyhow::Result;
 

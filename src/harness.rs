@@ -8,7 +8,7 @@ use std::process::Command;
 use anyhow::{Context as _, Result, bail};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
-use crate::report::{is_http_url, unique_temp_path};
+use crate::target_io::{is_http_url, unique_temp_path};
 
 /// WHATWG / Node `url.pathToFileURL` path percent-encode set (excluding `/`).
 const FILE_URL_PATH_ENCODE_SET: &AsciiSet = &CONTROLS

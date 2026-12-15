@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::report::ensure_parent_dir;
+use crate::target_io::ensure_parent_dir;
 
 pub(crate) struct Starter {
     pub(crate) lang: &'static str,

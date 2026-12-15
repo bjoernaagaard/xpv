@@ -12,7 +12,7 @@ use crate::color::{
 };
 use crate::facts::DomView;
 use crate::ir::{AxisDim, Contrast, Deg, FigureKind, MarkKind, Px, Ratio, RuleSource, ScaleKind};
-use crate::report::{MeasuredText, PageRect};
+use crate::probe_metrics::{MeasuredText, PageRect};
 
 static IDENTIFIER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^([a-z][a-z0-9]*(_[a-z0-9]+)+|[a-z]+[A-Z][A-Za-z0-9]*)$")
@@ -284,13 +284,13 @@ pub(super) fn wasted_whitespace(dom: &DomView<'_>, out: &mut PageCollector<'_, '
         } else {
             Outcome::Pass
         };
-        let loc = format!("{} [{}]", fig.selector, fig.backend);
+        let loc = fig.location();
         out.record(Some(idx), &loc, outcome);
     }
 }
 
 pub(super) fn tiny_axis_labels(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
-    for item in &dom.texts {
+    for item in dom.texts.iter() {
         if item.figure.is_none() {
             continue;
         }
@@ -307,7 +307,7 @@ pub(super) fn tiny_axis_labels(dom: &DomView<'_>, out: &mut PageCollector<'_, '_
     }
     for (idx, fig) in dom.metrics.figures.iter().enumerate() {
         let Some(facts) = &fig.facts else { continue };
-        let loc = format!("{} [{}]", fig.selector, fig.backend);
+        let loc = fig.location();
         let mut emitted = false;
         for vt in facts.virtual_texts.iter().filter(|v| v.x.is_none()) {
             let outcome = if vt.font_size_px < Px(9.0) && !emitted {
@@ -330,7 +330,7 @@ pub(super) fn tiny_axis_labels(dom: &DomView<'_>, out: &mut PageCollector<'_, '_
 }
 
 pub(super) fn rotated_ticks(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
-    for item in &dom.texts {
+    for item in dom.texts.iter() {
         let outcome = if item.rotation_deg > Deg(15.0) {
             Outcome::fail(format!(
                 "{:.0}deg rotation on \"{}\"",
@@ -346,7 +346,7 @@ pub(super) fn rotated_ticks(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) 
     }
     for (idx, fig) in dom.metrics.figures.iter().enumerate() {
         let Some(facts) = &fig.facts else { continue };
-        let loc = format!("{} [{}]", fig.selector, fig.backend);
+        let loc = fig.location();
         let mut emitted = false;
         for vt in facts.virtual_texts.iter().filter(|v| v.x.is_none()) {
             let outcome = if vt.rotation_deg > Deg(15.0) && !emitted {
@@ -369,7 +369,7 @@ pub(super) fn rotated_ticks(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) 
 }
 
 pub(super) fn clipped_text(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
-    for item in &dom.texts {
+    for item in dom.texts.iter() {
         let outcome = if let Some(overflow) = clipped_overflow_px(item) {
             Outcome::fail(format!(
                 "text \"{}\" is cut off by {overflow:.0}px",
@@ -403,7 +403,7 @@ fn is_large_scale_text(size: Px, weight: f64) -> bool {
 }
 
 pub(super) fn low_contrast(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
-    for item in &dom.texts {
+    for item in dom.texts.iter() {
         let (Some((fg, alpha)), Some(bg)) = (
             parse_css_color_alpha(&item.color),
             parse_css_color(&item.background),
@@ -440,7 +440,7 @@ pub(super) fn low_contrast(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
     let white = parse_css_color("#ffffff");
     for (idx, fig) in dom.metrics.figures.iter().enumerate() {
         let Some(facts) = &fig.facts else { continue };
-        let loc = format!("{} [{}]", fig.selector, fig.backend);
+        let loc = fig.location();
         let mut emitted = false;
         for vt in facts.virtual_texts.iter().filter(|v| v.x.is_none()) {
             let (Some(fg), Some(bg)) = (parse_css_color(&vt.color), white) else {
@@ -468,7 +468,7 @@ pub(super) fn low_contrast(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
 }
 
 pub(super) fn all_caps_text(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
-    for item in &dom.texts {
+    for item in dom.texts.iter() {
         let letters: Vec<char> = item.text.chars().filter(|c| c.is_alphabetic()).collect();
         let identifier = !item.text.trim().contains(' ');
         if item.is_code || identifier || letters.len() < 10 {
@@ -485,7 +485,7 @@ pub(super) fn all_caps_text(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) 
     }
     for (idx, fig) in dom.metrics.figures.iter().enumerate() {
         let Some(facts) = &fig.facts else { continue };
-        let loc = format!("{} [{}]", fig.selector, fig.backend);
+        let loc = fig.location();
         let mut emitted = false;
         for vt in facts.virtual_texts.iter().filter(|v| v.x.is_none()) {
             let letters: Vec<char> = vt.text.chars().filter(|c| c.is_alphabetic()).collect();
@@ -507,7 +507,7 @@ pub(super) fn all_caps_text(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) 
 }
 
 pub(super) fn label_collision(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
-    let items = &dom.texts;
+    let items = dom.texts.as_ref();
     let mut fig_text_counts: BTreeMap<usize, usize> = BTreeMap::new();
     for item in items {
         if !item.is_code

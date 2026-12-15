@@ -16,7 +16,6 @@ use std::net::{IpAddr, SocketAddr};
 use std::{env, sync::Arc};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
-use tower_service::Service as _;
 
 /// Only HTTP sessions read credentials. Keep the token out of debug output.
 pub(crate) struct HttpOptions {
@@ -156,14 +155,7 @@ async fn handle_http_request(
             "xpv-mcp: POST/GET/DELETE /mcp",
         ));
     }
-    let mut svc = (*service).clone();
-    match svc.call(req).await {
-        Ok(resp) => Ok(resp),
-        Err(err) => Ok(plain_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("xpv-mcp: http service error: {err}"),
-        )),
-    }
+    Ok(service.handle(req).await)
 }
 
 fn plain_response(

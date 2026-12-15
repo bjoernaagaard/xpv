@@ -5,11 +5,69 @@
 //! `probe_facts.js`, and `LookReport` schema v1.
 
 use std::fmt;
+use std::str::FromStr;
 
+use anyhow::{Context as _, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 include!(concat!(env!("OUT_DIR"), "/finding_ids.rs"));
+
+pub(crate) const DEFAULT_VIEWPORT: &str = "1280x720";
+pub(crate) const MIN_VIEWPORT_PX: u32 = 100;
+pub(crate) const MAX_VIEWPORT_PX: u32 = 16_384;
+
+/// Validated browser viewport dimensions in CSS pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Viewport {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+impl FromStr for Viewport {
+    type Err = anyhow::Error;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let Some((w, h)) = raw.split_once(['x', 'X']) else {
+            bail!(
+                "xpv look invalid --viewport '{raw}': expected WIDTHxHEIGHT such as {DEFAULT_VIEWPORT}"
+            );
+        };
+        let width: u32 = w
+            .trim()
+            .parse()
+            .with_context(|| format!("xpv look invalid viewport width in '{raw}'"))?;
+        let height: u32 = h
+            .trim()
+            .parse()
+            .with_context(|| format!("xpv look invalid viewport height in '{raw}'"))?;
+        if width.min(height) < MIN_VIEWPORT_PX {
+            bail!(
+                "xpv look viewport '{raw}' is too small (minimum {MIN_VIEWPORT_PX}x{MIN_VIEWPORT_PX})"
+            );
+        }
+        if width.max(height) > MAX_VIEWPORT_PX {
+            bail!(
+                "xpv look viewport '{raw}' is too large (maximum {MAX_VIEWPORT_PX}x{MAX_VIEWPORT_PX})"
+            );
+        }
+        Ok(Self { width, height })
+    }
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        DEFAULT_VIEWPORT
+            .parse()
+            .expect("default viewport must be within bounds")
+    }
+}
+
+impl fmt::Display for Viewport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)
+    }
+}
 
 /// Provenance layer that emitted a [`crate::report::VisualDefect`].
 #[derive(
@@ -120,7 +178,9 @@ pub(crate) enum SizeMode {
 }
 
 /// Typed visual mark geometry family reported by backend adapters.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum MarkKind {
     Bar,
@@ -136,16 +196,6 @@ pub(crate) enum MarkKind {
     /// Preserve mark names introduced by newer rendering backends.
     #[serde(untagged)]
     Other(String),
-}
-
-impl JsonSchema for MarkKind {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        std::borrow::Cow::Borrowed("MarkKind")
-    }
-
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        String::json_schema(generator)
-    }
 }
 
 /// CSS pixels (linear dimension: font size, stroke width, padding, overflow).
@@ -188,11 +238,15 @@ impl Ratio {
 }
 
 /// WCAG relative-luminance contrast ratio (1.0 to 21.0).
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub(crate) struct Contrast(pub(crate) f64);
+
+impl Default for Contrast {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
 
 impl Contrast {
     pub(crate) const fn value(self) -> f64 {

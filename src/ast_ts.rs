@@ -140,17 +140,6 @@ const VIZ_CALLS: &[&str] = &[
 const THREE_D_TYPES: &[&str] = &["scatter3d", "surface", "mesh3d", "bar3d", "line3d"];
 const LOG_TYPES: &[&str] = &["log", "logarithmic", "symlog"];
 
-impl ValueAxis {
-    /// Config keys that name this axis across `ECharts`, Chart.js, Observable Plot, `uPlot`
-    /// and Nivo.
-    fn keys(self) -> &'static [&'static str] {
-        match self {
-            Self::Y => &["y", "yAxis", "yaxis", "y1", "valueScale"],
-            Self::X => &["x", "xAxis", "xaxis", "x1", "valueScale"],
-        }
-    }
-}
-
 fn key_text(pair: &Node<'_>) -> Option<String> {
     pair.field("key")
         .map(|k| k.text().trim_matches(['\'', '"', '`']).to_owned())
@@ -275,7 +264,7 @@ impl TsLowerer {
 
     fn inspect_text(&mut self, node: &Node<'_>) {
         let text = node.text();
-        if is_source_label(&text.to_ascii_lowercase()) {
+        if is_source_label(&text) {
             self.has_source_note = true;
         }
         if TS_RAINBOW_RE.is_match(&text) {
@@ -453,7 +442,7 @@ impl TsLowerer {
     /// Value-axis settings inside the configuration object that holds a bar series.
     fn inspect_bar_config(&mut self, root: &Node<'_>, axis: ValueAxis) {
         for pair in root.dfs().filter(|n| n.kind() == "pair") {
-            if !key_text(&pair).is_some_and(|k| axis.keys().contains(&k.as_str())) {
+            if !key_text(&pair).is_some_and(|k| axis.ts_keys().contains(&k.as_str())) {
                 continue;
             }
             let Some(value) = pair.field("value") else {

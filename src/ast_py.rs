@@ -36,15 +36,6 @@ const THREE_D: &[&str] = &[
 ];
 const NOTE_CALLS: &[&str] = &["tab_source_note", "add_annotation", "figtext"];
 
-impl ValueAxis {
-    const fn letter(self) -> &'static str {
-        match self {
-            Self::X => "x",
-            Self::Y => "y",
-        }
-    }
-}
-
 /// Resolves import aliases (`import plotly.express as pe`) to canonical module names.
 struct Aliases {
     modules: BTreeMap<String, &'static str>,
@@ -508,7 +499,7 @@ impl PyLowerer {
             return;
         };
         let lower = content.trim().to_ascii_lowercase();
-        if is_source_label(&lower) {
+        if is_source_label(&content) {
             self.has_source_note = true;
         }
         if RAINBOW.contains(&lower.as_str()) {

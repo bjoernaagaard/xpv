@@ -3,7 +3,7 @@
 use crate::color::{SrgbColor, looks_sequential, parse_css_color};
 use crate::facts::DomView;
 use crate::ir::{AreaPx, MarkKind, Ratio};
-use crate::report::{ChartFacts, MeasuredFigure, MeasuredTable, PageRect, TableColumn};
+use crate::probe_metrics::{ChartFacts, MeasuredFigure, MeasuredTable, PageRect, TableColumn};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -13,7 +13,7 @@ pub(super) struct ChartContext<'a> {
     pub(super) index: usize,
     pub(super) figure: &'a MeasuredFigure,
     pub(super) facts: &'a ChartFacts,
-    pub(super) texts: &'a [String],
+    pub(super) texts: &'a [&'a str],
     pub(super) dom: &'a DomView<'a>,
 }
 
@@ -73,7 +73,7 @@ pub(super) static CURRENCY_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Whether any text string in `texts` matches `re`.
-pub(super) fn any_text(texts: &[String], re: &Regex) -> bool {
+pub(super) fn any_text(texts: &[&str], re: &Regex) -> bool {
     texts.iter().any(|t| re.is_match(t))
 }
 

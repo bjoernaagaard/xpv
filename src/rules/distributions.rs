@@ -76,7 +76,8 @@ pub(super) fn kde_boundary_leak(ctx: &ChartContext<'_>) -> Outcome {
         && ctx
             .texts
             .iter()
-            .chain(ctx.facts.axes.iter().filter_map(|a| a.title.as_ref()))
+            .copied()
+            .chain(ctx.facts.axes.iter().filter_map(|a| a.title.as_deref()))
             .any(|t| DENSITY_RE.is_match(t));
     if !density {
         return Outcome::NotApplicable;

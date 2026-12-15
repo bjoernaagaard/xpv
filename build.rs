@@ -6,25 +6,34 @@ use std::env;
 use std::error::Error;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use heck::ToUpperCamelCase as _;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
 struct Catalog {
+    questions: Vec<Question>,
     findings: Vec<Finding>,
+}
+
+#[derive(Deserialize)]
+struct Question {
+    id: String,
 }
 
 #[derive(Deserialize)]
 struct Finding {
     id: String,
+    #[serde(default)]
+    questions: Vec<String>,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=catalog/present.yml");
 
-    let catalog = fs::read_to_string("catalog/present.yml")?;
+    let path = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("catalog/present.yml");
+    let catalog = fs::read_to_string(path)?;
     let ids = parse_finding_ids(&catalog)?;
     if ids.is_empty() {
         return Err("catalog/present.yml contains no findings under `findings:`".into());
@@ -37,7 +46,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn parse_finding_ids(catalog: &str) -> Result<Vec<String>, Box<dyn Error>> {
-    let Catalog { findings } = serde_saphyr::from_str(catalog)?;
+    let Catalog {
+        questions,
+        findings,
+    } = serde_saphyr::from_str(catalog)?;
+    let question_ids: BTreeSet<_> = questions.into_iter().map(|q| q.id).collect();
+    let mut variants = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for finding in &findings {
         let id = &finding.id;
@@ -46,6 +60,18 @@ fn parse_finding_ids(catalog: &str) -> Result<Vec<String>, Box<dyn Error>> {
         }
         if !seen.insert(id) {
             return Err(format!("duplicate finding id '{id}' in catalog/present.yml").into());
+        }
+        let variant = id.to_upper_camel_case();
+        if !variants.insert(variant.clone()) {
+            return Err(format!(
+                "duplicate FindingId variant '{variant}' for '{id}' in catalog/present.yml"
+            )
+            .into());
+        }
+        if !finding.questions.iter().any(|q| question_ids.contains(q)) {
+            return Err(
+                format!("catalog/present.yml finding '{id}' links no known question").into(),
+            );
         }
     }
     Ok(findings.into_iter().map(|finding| finding.id).collect())
@@ -61,9 +87,9 @@ fn render_finding_id_enum(ids: &[String]) -> Result<String, Box<dyn Error>> {
         buf,
         "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]"
     )?;
-    writeln!(buf, "#[serde(rename_all = \"kebab-case\")]")?;
     writeln!(buf, "pub(crate) enum FindingId {{")?;
     for id in ids {
+        writeln!(buf, "    #[serde(rename = {id:?})]")?;
         writeln!(buf, "    {},", id.to_upper_camel_case())?;
     }
     writeln!(buf, "}}\n")?;
@@ -88,7 +114,7 @@ fn render_finding_id_enum(ids: &[String]) -> Result<String, Box<dyn Error>> {
     for id in ids {
         writeln!(
             buf,
-            "            Self::{} => \"{id}\",",
+            "            Self::{} => {id:?},",
             id.to_upper_camel_case()
         )?;
     }
@@ -105,6 +131,10 @@ fn render_finding_id_enum(ids: &[String]) -> Result<String, Box<dyn Error>> {
     writeln!(buf, "    }}")?;
     writeln!(buf, "}}\n")?;
 
+    writeln!(
+        buf,
+        "/// Orders lexicographically by `as_str()`, independent of the catalog order in `FindingId::ALL`."
+    )?;
     writeln!(buf, "impl Ord for FindingId {{")?;
     writeln!(
         buf,

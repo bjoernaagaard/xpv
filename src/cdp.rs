@@ -11,7 +11,9 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use base64::Engine as _;
 use serde_json::{Value, json};
 
-use crate::report::{DomMetrics, RenderTheme, unique_temp_path};
+use crate::probe_metrics::DomMetrics;
+use crate::report::RenderTheme;
+use crate::target_io::unique_temp_path;
 
 /// Installed before any page script: records every Vega `View` so canvas-rendered charts
 /// can be re-rendered as SVG for inspection.

@@ -12,6 +12,14 @@ pub(crate) struct SrgbColor {
     pub(crate) b: f64,
 }
 
+impl SrgbColor {
+    pub(crate) const WHITE: Self = Self {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+    };
+}
+
 /// Color-vision deficiency modes simulated with Machado et al. (2009) severity-0.8 matrices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CvdKind {
@@ -34,26 +42,53 @@ const MIN_NORMAL_DELTA: f64 = 0.12;
 const CVD_COLLISION_DELTA: f64 = 0.075;
 const OVERSATURATED_CHROMA: f64 = 0.22;
 
-/// Parses a CSS color string (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`,
-/// `hsl()`, `hsla()`, or common named CSS colors) into normalized sRGB (`0.0..=1.0`),
-/// ignoring alpha. Use [`parse_css_color_alpha`] when transparency matters.
+/// Parses CSS hex and named colors, `rgb()`, `rgba()`, `hsl()`, `hsla()`, `oklch()`,
+/// `oklab()`, `lab()`, `lch()` and `color()` into normalized sRGB, ignoring alpha.
+/// Use [`parse_css_color_alpha`] when transparency matters.
 pub(crate) fn parse_css_color(input: &str) -> Option<SrgbColor> {
     parse_css_color_alpha(input).map(|(color, _)| color)
 }
 
 /// Parses a CSS color string into normalized sRGB plus its alpha (`0.0..=1.0`).
 pub(crate) fn parse_css_color_alpha(input: &str) -> Option<(SrgbColor, f64)> {
-    let trimmed = input.trim().to_ascii_lowercase();
-    if let Some(named) = named_css_color(&trimmed) {
-        return Some((named, 1.0));
-    }
+    let trimmed = input.trim();
     if let Some(hex) = trimmed.strip_prefix('#') {
         return parse_hex(hex);
     }
+    let lowercase;
+    let trimmed = if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+        lowercase = trimmed.to_ascii_lowercase();
+        &lowercase
+    } else {
+        trimmed
+    };
+    if trimmed == "transparent" {
+        return Some((
+            SrgbColor {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+            },
+            0.0,
+        ));
+    }
+    if let Some(named) = named_css_color(trimmed) {
+        return Some((named, 1.0));
+    }
     let (function, body) = trimmed.strip_suffix(')')?.split_once('(')?;
+    let (body, alpha) = body
+        .split_once('/')
+        .map_or((body, None), |(channels, a)| (channels, Some(a)));
+    if matches!(function, "rgb" | "rgba" | "hsl" | "hsla") {
+        let (channels, alpha) = rgb_hsl_components(body, alpha)?;
+        let color = if matches!(function, "rgb" | "rgba") {
+            parse_rgb_fn(channels)?
+        } else {
+            parse_hsl_fn(channels)?
+        };
+        return Some((color, alpha));
+    }
     let color = match function {
-        "rgb" | "rgba" => parse_rgb_fn(body),
-        "hsl" | "hsla" => parse_hsl_fn(body),
         "oklch" => parse_oklch_fn(body),
         "oklab" => parse_oklab_fn(body),
         "color" => parse_color_fn(body),
@@ -61,24 +96,18 @@ pub(crate) fn parse_css_color_alpha(input: &str) -> Option<(SrgbColor, f64)> {
         "lch" => parse_lch_fn(body),
         _ => None,
     }?;
-    Some((color, alpha_of(body)))
+    // Finite inputs can still overflow during conversion from wide-gamut color spaces.
+    if ![color.r, color.g, color.b].into_iter().all(f64::is_finite) {
+        return None;
+    }
+    Some((color, alpha_of(alpha)?))
 }
 
-/// Alpha of a functional colour body: the 4th comma value or the value after `/`.
-fn alpha_of(inner: &str) -> f64 {
-    let token = inner.split_once('/').map_or_else(
-        || inner.split(',').nth(3).unwrap_or("1"),
-        |(_, after)| after,
-    );
-    let token = token.trim();
-    token
-        .strip_suffix('%')
-        .map_or_else(
-            || token.parse::<f64>().ok(),
-            |pct| pct.trim().parse::<f64>().ok().map(|v| v / 100.0),
-        )
-        .unwrap_or(1.0)
-        .clamp(0.0, 1.0)
+fn alpha_of(token: Option<&str>) -> Option<f64> {
+    match token {
+        None => Some(1.0),
+        Some(token) => Some(parse_channel(token.trim(), 1.0)?.clamp(0.0, 1.0)),
+    }
 }
 
 /// Paints `fg` at `alpha` over the opaque `bg` (sRGB channel blending, as browsers do).
@@ -94,7 +123,7 @@ pub(crate) fn blend_over(fg: SrgbColor, alpha: f64, bg: SrgbColor) -> SrgbColor 
 fn named_css_color(name: &str) -> Option<SrgbColor> {
     let (red, green, blue) = match name {
         "black" => (0, 0, 0),
-        "white" => (255, 255, 255),
+        "white" => return Some(SrgbColor::WHITE),
         "gray" | "grey" => (128, 128, 128),
         "darkgray" | "darkgrey" => (169, 169, 169),
         "lightgray" | "lightgrey" => (211, 211, 211),
@@ -166,54 +195,37 @@ fn parse_hex(hex: &str) -> Option<(SrgbColor, f64)> {
     ))
 }
 
-fn parse_rgb_fn(inner: &str) -> Option<SrgbColor> {
-    let separator_normalized = inner.replace('/', " ");
-    let tokens: Vec<&str> = if inner.contains(',') {
-        inner.split(',').take(3).collect()
-    } else {
-        separator_normalized.split_whitespace().take(3).collect()
-    };
-    let parts: Vec<f64> = tokens
-        .into_iter()
-        .filter_map(|p| {
-            let trimmed = p.trim();
-            if let Some(pct) = trimmed.strip_suffix('%') {
-                pct.trim()
-                    .parse::<f64>()
-                    .ok()
-                    .map(|val| (val / 100.0).clamp(0.0, 1.0))
-            } else {
-                trimmed
-                    .parse::<f64>()
-                    .ok()
-                    .map(|val| (val / 255.0).clamp(0.0, 1.0))
-            }
-        })
-        .collect();
-    if parts.len() == 3 {
-        Some(SrgbColor {
-            r: parts[0],
-            g: parts[1],
-            b: parts[2],
-        })
-    } else {
-        None
+fn rgb_hsl_components<'a>(body: &'a str, alpha: Option<&str>) -> Option<([&'a str; 3], f64)> {
+    if !body.contains(',') {
+        return Some((color_components(body)?, alpha_of(alpha)?));
     }
-}
-
-fn parse_hsl_fn(inner: &str) -> Option<SrgbColor> {
-    let body = inner.split_once('/').map_or(inner, |(color, _)| color);
-    let raw: Vec<&str> = if body.contains(',') {
-        body.split(',').take(3).map(str::trim).collect()
-    } else {
-        body.split_whitespace().take(3).collect()
-    };
-    if raw.len() != 3 {
+    // Legacy comma syntax takes alpha as a fourth component, never after a slash.
+    if alpha.is_some() {
         return None;
     }
-    let hue = parse_css_angle(raw[0])?.rem_euclid(360.0);
-    let sat = (raw[1].trim_end_matches('%').parse::<f64>().ok()? / 100.0).clamp(0.0, 1.0);
-    let light = (raw[2].trim_end_matches('%').parse::<f64>().ok()? / 100.0).clamp(0.0, 1.0);
+    let mut parts = body.split(',').map(str::trim);
+    let channels = [parts.next()?, parts.next()?, parts.next()?];
+    let alpha = alpha_of(parts.next())?;
+    parts.next().is_none().then_some((channels, alpha))
+}
+
+fn parse_rgb_fn([r, g, b]: [&str; 3]) -> Option<SrgbColor> {
+    let channel = |token| Some((parse_channel(token, 255.0)? / 255.0).clamp(0.0, 1.0));
+    Some(SrgbColor {
+        r: channel(r)?,
+        g: channel(g)?,
+        b: channel(b)?,
+    })
+}
+
+fn parse_hsl_fn([h, s, l]: [&str; 3]) -> Option<SrgbColor> {
+    let percentage = |token: &str| match token {
+        "none" => Some(0.0),
+        _ => Some((finite_number(token.strip_suffix('%')?)? / 100.0).clamp(0.0, 1.0)),
+    };
+    let hue = parse_css_angle(h)?.rem_euclid(360.0);
+    let sat = percentage(s)?;
+    let light = percentage(l)?;
     let chroma = (1.0 - (2.0 * light - 1.0).abs()) * sat;
     let second = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
     let offset = light - chroma / 2.0;
@@ -232,39 +244,34 @@ fn parse_hsl_fn(inner: &str) -> Option<SrgbColor> {
     })
 }
 
+fn finite_number(token: &str) -> Option<f64> {
+    token.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 fn parse_css_angle(token: &str) -> Option<f64> {
-    let trimmed = token.trim();
-    if trimmed == "none" {
-        return Some(0.0);
-    }
-    if let Some(v) = trimmed.strip_suffix("deg") {
-        return v.trim().parse::<f64>().ok();
-    }
-    if let Some(v) = trimmed.strip_suffix("grad") {
-        return v.trim().parse::<f64>().ok().map(|g| g * 0.9);
-    }
-    if let Some(v) = trimmed.strip_suffix("rad") {
-        return v.trim().parse::<f64>().ok().map(f64::to_degrees);
-    }
-    if let Some(v) = trimmed.strip_suffix("turn") {
-        return v.trim().parse::<f64>().ok().map(|t| t * 360.0);
-    }
-    trimmed.parse::<f64>().ok()
+    let degrees = if token == "none" {
+        0.0
+    } else if let Some(v) = token.strip_suffix("grad") {
+        finite_number(v)? * 0.9
+    } else if let Some(v) = token.strip_suffix("rad") {
+        finite_number(v)?.to_degrees()
+    } else if let Some(v) = token.strip_suffix("turn") {
+        finite_number(v)? * 360.0
+    } else {
+        finite_number(token.strip_suffix("deg").unwrap_or(token))?
+    };
+    degrees.is_finite().then_some(degrees)
 }
 
 fn parse_channel(token: &str, pct_scale: f64) -> Option<f64> {
-    let trimmed = token.trim();
-    if trimmed == "none" {
+    if token == "none" {
         return Some(0.0);
     }
-    if let Some(pct) = trimmed.strip_suffix('%') {
-        return pct
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|v| v * pct_scale / 100.0);
+    if let Some(pct) = token.strip_suffix('%') {
+        let value = finite_number(pct)? * pct_scale / 100.0;
+        return value.is_finite().then_some(value);
     }
-    trimmed.parse::<f64>().ok()
+    finite_number(token)
 }
 
 fn oklab_to_srgb(light: f64, a_axis: f64, b_axis: f64) -> SrgbColor {
@@ -284,9 +291,7 @@ fn oklab_to_srgb(light: f64, a_axis: f64, b_axis: f64) -> SrgbColor {
     }
 }
 
-/// Modern CSS functions have a fixed number of components before optional slash alpha.
-fn color_components<const N: usize>(inner: &str) -> Option<[&str; N]> {
-    let body = inner.split_once('/').map_or(inner, |(color, _)| color);
+fn color_components<const N: usize>(body: &str) -> Option<[&str; N]> {
     let mut parts = body.split_whitespace();
     let mut components = [""; N];
     for component in &mut components {
@@ -511,11 +516,7 @@ fn simulate_cvd(rgb: SrgbColor, kind: CvdKind) -> SrgbColor {
             [0.004_733, 0.691_367, 0.303_900],
         ],
     };
-    SrgbColor {
-        r: linear_to_srgb(mat[0][0] * red + mat[0][1] * green + mat[0][2] * blue),
-        g: linear_to_srgb(mat[1][0] * red + mat[1][1] * green + mat[1][2] * blue),
-        b: linear_to_srgb(mat[2][0] * red + mat[2][1] * green + mat[2][2] * blue),
-    }
+    mat3_to_srgb(mat, [red, green, blue])
 }
 
 fn to_oklab(rgb: SrgbColor) -> (f64, f64, f64) {
@@ -586,23 +587,29 @@ pub(crate) fn contrast_ratio(fg: SrgbColor, bg: SrgbColor) -> f64 {
 /// Whether unordered colours form one sequential scale: hue moves steadily one way as
 /// lightness rises (viridis, single-hue ramps), unlike categorical or rainbow sets.
 pub(crate) fn looks_sequential(colors: &[SrgbColor]) -> bool {
+    const MIN_CHROMA: f64 = 0.04;
+    const MIN_CHROMATIC_COLORS: usize = 5;
+    const HALF_TURN_DEG: f64 = 180.0;
+    const HUE_TRAVEL_FACTOR: f64 = 1.3;
+    const HUE_TOLERANCE_DEG: f64 = 25.0;
+
     let mut lch: Vec<(f64, f64, f64)> = colors
         .iter()
         .map(|&c| oklch(c))
-        .filter(|c| c.1 > 0.04)
+        .filter(|c| c.1 > MIN_CHROMA)
         .collect();
-    if lch.len() < 5 {
+    if lch.len() < MIN_CHROMATIC_COLORS {
         return false;
     }
     lch.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut travel = 0.0;
     let mut net = 0.0;
     for w in lch.windows(2) {
-        let d = (w[1].2 - w[0].2 + 540.0).rem_euclid(360.0) - 180.0;
+        let d = (w[1].2 - w[0].2 + HALF_TURN_DEG).rem_euclid(2.0 * HALF_TURN_DEG) - HALF_TURN_DEG;
         travel += d.abs();
         net += d;
     }
-    travel <= f64::abs(net) * 1.3 + 25.0
+    travel <= net.abs() * HUE_TRAVEL_FACTOR + HUE_TOLERANCE_DEG
 }
 
 #[cfg(test)]

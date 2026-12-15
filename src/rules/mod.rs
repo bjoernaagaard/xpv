@@ -22,7 +22,8 @@ use self::registry::{RuleEval, rule_for};
 use crate::catalog::BookCatalog;
 use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, DomView};
 use crate::ir::{FigureKind, FindingId, RuleSource};
-use crate::report::{DomMetrics, VisualDefect, dedup_defects, sort_defects};
+use crate::probe_metrics::DomMetrics;
+use crate::report::{VisualDefect, dedup_defects, sort_defects};
 
 /// Evaluates all 65 registered typed rules over lowered `DomMetrics`, populating each
 /// figure's `applied_rules` and returning `(defects, page_applied_rules)`.
@@ -58,7 +59,6 @@ fn evaluate_rendered_rules(dom: &DomView<'_>, state: &mut RuleResults<'_>) {
     let mut charts = Vec::new();
     let mut tables = Vec::new();
     for (index, figure) in dom.metrics.figures.iter().enumerate() {
-        let location = || format!("{} [{}]", figure.selector, figure.backend);
         if figure.kind == FigureKind::Table {
             for table in dom
                 .metrics
@@ -66,11 +66,11 @@ fn evaluate_rendered_rules(dom: &DomView<'_>, state: &mut RuleResults<'_>) {
                 .iter()
                 .filter(|t| t.figure == Some(index))
             {
-                tables.push((location(), TableContext::new(table)));
+                tables.push((figure.location(), TableContext::new(table)));
             }
         } else if let Some(facts) = &figure.facts {
             charts.push((
-                location(),
+                figure.location(),
                 ChartContext {
                     index,
                     figure,

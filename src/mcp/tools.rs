@@ -29,10 +29,12 @@ use crate::color::{
 };
 use crate::compare::{CompareReport, compare_pngs};
 use crate::init::{bundled_starters, find_starter, write_starter_file};
+use crate::ir::DEFAULT_VIEWPORT;
 use crate::look::inspect_visual_target;
 use crate::mcp::root::{ProjectPolicy, ProjectRoot, RootResolution};
-use crate::report::{LookReport, LookRequest, RenderTheme, is_http_url};
+use crate::report::{LookReport, LookRequest, RenderTheme};
 use crate::sidecar::write_sidecar_file;
+use crate::target_io::is_http_url;
 
 const MAX_INLINE_PNG_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_SIDECAR: &str = ".xpd/indexes/xpv.json";
@@ -64,7 +66,7 @@ struct SidecarOutput {
 struct LookInspectInput {
     /// Local file path (.html, .py, .tsx, .ts, .jsx, .png) inside project root, or http(s):// URL.
     target: String,
-    /// Viewport size as `WIDTHxHEIGHT` (default `1280x720`).
+    /// Viewport size as `WIDTHxHEIGHT`.
     #[serde(default = "default_viewport")]
     viewport: String,
     /// Color theme hint (`light` or `dark`, default `light`).
@@ -94,7 +96,7 @@ struct LookInspectInput {
 }
 
 fn default_viewport() -> String {
-    "1280x720".to_string()
+    DEFAULT_VIEWPORT.to_string()
 }
 
 const fn default_true() -> bool {

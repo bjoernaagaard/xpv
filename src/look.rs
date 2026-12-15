@@ -11,47 +11,30 @@ use anyhow::{Context as _, Result, bail};
 
 use crate::ast_py::lower_python_source;
 use crate::ast_ts::lower_typescript_source;
-use crate::catalog::{BookCatalog, Tier};
+use crate::catalog::{BookCatalog, RuleMode, Tier, Workflow};
 use crate::cdp::render_and_probe;
 use crate::compare::compare_pngs;
 use crate::harness::prepare_target;
-use crate::ir::FindingId;
+use crate::ir::{FindingId, Viewport};
+use crate::probe_metrics::DomMetrics;
 use crate::report::{
-    ChecklistItem, DomMetrics, LookReport, LookRequest, VisualDefect, ensure_parent_dir,
-    is_http_url, sort_defects, summarize_defects,
+    ChecklistItem, LookReport, LookRequest, RuleCoverage, VisualDefect, sort_defects,
+    summarize_defects,
 };
 use crate::rules::{evaluate_ast_facts, evaluate_dom};
-
-/// Parses a `WIDTHxHEIGHT` viewport string (minimum `100x100`, e.g. `1280x720`).
-pub(crate) fn parse_viewport(raw: &str) -> Result<(u32, u32)> {
-    let Some((w, h)) = raw.split_once('x').or_else(|| raw.split_once('X')) else {
-        bail!("xpv look invalid --viewport '{raw}': expected WIDTHxHEIGHT such as 1280x720");
-    };
-    let width: u32 = w
-        .trim()
-        .parse()
-        .with_context(|| format!("xpv look invalid viewport width in '{raw}'"))?;
-    let height: u32 = h
-        .trim()
-        .parse()
-        .with_context(|| format!("xpv look invalid viewport height in '{raw}'"))?;
-    if width < 100 || height < 100 {
-        bail!("xpv look viewport '{raw}' is too small (minimum 100x100)");
-    }
-    Ok((width, height))
-}
+use crate::target_io::{ensure_parent_dir, is_http_url, unique_temp_path};
 
 /// Executes full `xpv look` inspection and returns the structured `LookReport`.
 pub(crate) fn inspect_visual_target(request: LookRequest) -> Result<LookReport> {
     let catalog = BookCatalog::load_embedded()?;
-    let (width, height) = parse_viewport(&request.viewport)?;
+    let viewport = request.viewport.parse::<Viewport>()?;
 
     let (mut defects, mut applied_set) = collect_static_defects(&request.target, catalog)?;
     let static_applied = !applied_set.is_empty();
     let (dom_metrics, screenshot_path, evaluated) = if request.static_only {
         (None, None, static_applied)
     } else {
-        let (mut metrics, shot_path) = render_target_and_save(&request, width, height)?;
+        let (mut metrics, shot_path) = render_target_and_save(&request, viewport)?;
         let (dom_defects, dom_applied) = evaluate_dom(&mut metrics, catalog);
         defects.extend(dom_defects);
         let rendered_applied = !dom_applied.is_empty();
@@ -69,8 +52,13 @@ pub(crate) fn inspect_visual_target(request: LookRequest) -> Result<LookReport> 
         .then(|| build_checklist(dom_metrics.as_ref(), catalog));
 
     sort_defects(&mut defects);
-    let mut summary = summarize_defects(&defects, applied_set.len());
-    summary.evaluated = evaluated;
+    let summary = summarize_defects(
+        &defects,
+        RuleCoverage {
+            applied: applied_set.len(),
+            evaluated,
+        },
+    );
     let report = LookReport {
         schema_version: 1,
         target: request.target,
@@ -120,8 +108,7 @@ fn collect_static_defects(
 
 fn render_target_and_save(
     request: &LookRequest,
-    width: u32,
-    height: u32,
+    viewport: Viewport,
 ) -> Result<(DomMetrics, String)> {
     let shot_path = request
         .screenshot
@@ -139,7 +126,12 @@ fn render_target_and_save(
         }
     }
     let prepared = prepare_target(&request.target)?;
-    let rendered = render_and_probe(&prepared.url, width, height, request.theme)?;
+    let rendered = render_and_probe(
+        &prepared.url,
+        viewport.width,
+        viewport.height,
+        request.theme,
+    )?;
     ensure_parent_dir(&shot_path)?;
     fs::write(&shot_path, &rendered.png_bytes).with_context(|| {
         format!(
@@ -156,19 +148,21 @@ fn render_target_and_save(
 /// [`CHECKLIST_LEN`]. A page with two or more figures or chart-sized surfaces also gets
 /// the `views` workflow.
 fn build_checklist(dom_metrics: Option<&DomMetrics>, catalog: &BookCatalog) -> Vec<ChecklistItem> {
-    let wf = dom_metrics.map_or("charts", |m| {
+    let wf = dom_metrics.map_or(Workflow::Charts, |m| {
         if m.table_count > 0 && m.svg_count == 0 && m.canvas_count == 0 {
-            "tables"
+            Workflow::Tables
         } else {
-            "charts"
+            Workflow::Charts
         }
     });
     let multi_view = dom_metrics.is_some_and(|m| m.figures.len().max(m.view_count) >= 2);
     let mut seen = BTreeSet::new();
     let mut rules: Vec<_> = std::iter::once(wf)
-        .chain(multi_view.then_some("views"))
-        .flat_map(|w| catalog.filter_rules(Some(w), None, None))
-        .filter(|r| (r.mode == "judgment" || r.mode == "hybrid") && seen.insert(r.id.as_str()))
+        .chain(multi_view.then_some(Workflow::Views))
+        .flat_map(|w| catalog.filter_rules(Some(w.as_str()), None, None))
+        .filter(|r| {
+            matches!(r.mode, RuleMode::Judgment | RuleMode::Hybrid) && seen.insert(r.id.as_str())
+        })
         .collect();
     rules.sort_by_key(|r| r.tier);
     let wrong = rules.iter().filter(|r| r.tier == Tier::Wrong).count();
@@ -218,5 +212,5 @@ fn default_screenshot_path(target: &str) -> PathBuf {
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("xpv-look");
-    crate::report::unique_temp_path(stem, ".xpv.png")
+    unique_temp_path(stem, ".xpv.png")
 }

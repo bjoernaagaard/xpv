@@ -7,7 +7,7 @@ use regex::Regex;
 use super::measurements::{CURRENCY_RE, ChartContext, any_text, same_panel, year_span};
 use super::outcome::{Outcome, Violation};
 use crate::ir::{AxisDim, AxisSide, MarkKind, ScaleKind, SizeMode};
-use crate::report::{AxisFacts, ChartFacts};
+use crate::probe_metrics::{AxisFacts, ChartFacts};
 
 /// Horizontal bars put categories on y. A right-side secondary axis never sets the baseline.
 fn bar_value_axis(facts: &ChartFacts) -> Option<(usize, &AxisFacts)> {

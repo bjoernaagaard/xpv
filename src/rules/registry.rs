@@ -5,7 +5,7 @@ use super::outcome::{Outcome, PageCollector, RuleMeta};
 use super::{distributions, encoding, ink, integrity, layout, table};
 use crate::facts::DomView;
 use crate::ir::{FindingId, RuleSource};
-use crate::report::MeasuredTable;
+use crate::probe_metrics::MeasuredTable;
 
 /// Typed evaluation strategy bound to one canonical [`FindingId`].
 #[derive(Debug, Clone, Copy)]

@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use serde::Serialize;
 
 use crate::catalog::BookCatalog;
-use crate::report::ensure_parent_dir;
+use crate::target_io::ensure_parent_dir;
 
 #[derive(Debug, Serialize)]
 struct SidecarEntry {

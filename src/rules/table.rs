@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::measurements::{SOURCE_RE, TableContext, is_ordinal_label, is_value_sorted};
 use super::outcome::{Outcome, Violation};
 use crate::ir::Px;
-use crate::report::MeasuredTable;
+use crate::probe_metrics::MeasuredTable;
 
 pub(super) fn table_vertical_rules(tbl: &MeasuredTable) -> Outcome {
     if tbl.total_cells == 0 {

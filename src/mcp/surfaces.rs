@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::catalog::BookCatalog;
 use crate::init::{bundled_starters, find_starter};
+use crate::ir::{DEFAULT_VIEWPORT, Viewport};
 
 use super::STATIC_CACHE_TTL_MS;
 
@@ -199,7 +200,7 @@ pub(crate) fn list_prompts() -> ListPromptsResult {
                     .with_required(true),
                 PromptArgument::new("viewport")
                     .with_title("Viewport")
-                    .with_description("WIDTHxHEIGHT viewport (default 1280x720).")
+                    .with_description(format!("WIDTHxHEIGHT viewport (default {DEFAULT_VIEWPORT})."))
                     .with_required(false),
                 PromptArgument::new("theme")
                     .with_title("Theme")
@@ -293,7 +294,10 @@ fn render_inspect_prompt(
 ) -> Result<GetPromptResult, McpError> {
     let target =
         target.ok_or_else(|| McpError::invalid_params("inspect_visual requires `target`", None))?;
-    let viewport = viewport.unwrap_or("1280x720");
+    let viewport = viewport
+        .unwrap_or(DEFAULT_VIEWPORT)
+        .parse::<Viewport>()
+        .map_err(|err| McpError::invalid_params(err.to_string(), None))?;
     let theme = theme.unwrap_or("light");
     let text = format!(
         "Inspect `{target}` at `{viewport}` ({theme} theme) using `xpv`.\n\n\
@@ -403,7 +407,7 @@ fn completion_candidates(catalog: &BookCatalog, request: &CompleteRequestParams)
         }
         (Reference::Prompt(_) | Reference::Resource(_), "id") => {
             let mut ids: Vec<String> = catalog.rules.iter().map(|r| r.id.clone()).collect();
-            ids.extend(catalog.findings.iter().map(|f| f.id.clone()));
+            ids.extend(catalog.findings.iter().map(|f| f.id.to_string()));
             ids.sort();
             ids.dedup();
             ids

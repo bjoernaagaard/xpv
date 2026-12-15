@@ -1,13 +1,36 @@
 //! Static chart signals and rendered text measurements for the rule engine.
 
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use crate::ir::RuleSource;
-use crate::report::{DomMetrics, MeasuredFigure, MeasuredText, PageRect};
+use crate::probe_metrics::{DomMetrics, MeasuredFigure, MeasuredText, PageRect, VirtualText};
 
 /// Bar values run along the x axis for horizontal bars and y for vertical bars.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ValueAxis {
     X,
     Y,
+}
+
+impl ValueAxis {
+    /// Axis letter in Python plotting APIs.
+    pub(crate) const fn letter(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Y => "y",
+        }
+    }
+
+    /// Axis keys for `ECharts`, Chart.js, Observable Plot, `uPlot` and Nivo.
+    pub(crate) const fn ts_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Y => &["y", "yAxis", "yaxis", "y1", "valueScale"],
+            Self::X => &["x", "xAxis", "xaxis", "x1", "valueScale"],
+        }
+    }
 }
 
 /// Static-source language provenance for lowered AST facts.
@@ -58,21 +81,13 @@ pub(crate) enum AstSignalKind {
     TableZebraStriping,
 }
 
-/// Whether lowercase text holds a `Source:`, `Data:` or `Note:` label followed by
-/// whitespace, so `data:image/png` URIs and `metadata:` keys do not count as source notes.
-pub(crate) fn is_source_label(lower: &str) -> bool {
-    ["source:", "sources:", "data:", "note:", "notes:"]
-        .iter()
-        .any(|label| {
-            lower.match_indices(label).any(|(at, _)| {
-                let starts_word = lower[..at]
-                    .chars()
-                    .next_back()
-                    .is_none_or(|c| !c.is_ascii_alphanumeric());
-                let rest = &lower[at + label.len()..];
-                starts_word && rest.chars().next().is_none_or(char::is_whitespace)
-            })
-        })
+/// Match source notes in mixed-case text while excluding `data:image/png` and `metadata:`.
+pub(crate) fn is_source_label(text: &str) -> bool {
+    static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:^|[^a-zA-Z0-9])(?i-u:sources?|data|notes?):(?:\s|$)")
+            .expect("valid source label regex")
+    });
+    LABEL.is_match(text)
 }
 
 /// One line-anchored AST observation produced by a thin language frontend.
@@ -97,21 +112,35 @@ pub(crate) struct AstFacts {
 pub(crate) struct DomView<'a> {
     pub(crate) metrics: &'a DomMetrics,
     /// Unified text runs: DOM text items plus positioned canvas `virtual_texts`.
-    pub(crate) texts: Vec<MeasuredText>,
+    pub(crate) texts: Cow<'a, [MeasuredText]>,
     /// Per-figure aggregated text strings (DOM text, canvas strings, title, caption).
-    pub(crate) figure_texts: Vec<Vec<String>>,
+    pub(crate) figure_texts: Vec<Vec<&'a str>>,
 }
 
 impl<'a> DomView<'a> {
-    /// Lowers raw `DomMetrics` into a unified `DomView` once per inspection.
+    /// Borrow DOM runs until a positioned canvas label needs to join them.
     pub(crate) fn lower(metrics: &'a DomMetrics) -> Self {
-        let texts = lower_texts_with_canvas(metrics);
-        let figure_texts = metrics
-            .figures
-            .iter()
-            .enumerate()
-            .map(|(index, fig)| lower_figure_texts(metrics, fig, index))
-            .collect();
+        let mut texts = Cow::Borrowed(metrics.text_items.as_slice());
+        let mut figure_texts = vec![Vec::new(); metrics.figures.len()];
+        for item in &metrics.text_items {
+            if let Some(group) = item.figure.and_then(|index| figure_texts.get_mut(index)) {
+                group.push(item.text.as_str());
+            }
+        }
+        for (index, figure) in metrics.figures.iter().enumerate() {
+            let group = &mut figure_texts[index];
+            if let Some(facts) = &figure.facts {
+                group.extend(facts.texts.iter().map(String::as_str));
+                group.extend(facts.title.as_deref());
+                let background = facts.background.as_deref().unwrap_or("rgb(255, 255, 255)");
+                for label in &facts.virtual_texts {
+                    if let Some(run) = positioned_canvas_text(figure, index, label, background) {
+                        texts.to_mut().push(run);
+                    }
+                }
+            }
+            group.extend(figure.caption.as_deref());
+        }
         Self {
             metrics,
             texts,
@@ -120,61 +149,35 @@ impl<'a> DomView<'a> {
     }
 }
 
-/// DOM text plus text that canvas libraries report with a page box, so the same text
-/// rules (size, angle, contrast, clipping, collisions) cover canvas charts.
-fn lower_texts_with_canvas(metrics: &DomMetrics) -> Vec<MeasuredText> {
-    let mut texts = metrics.text_items.clone();
-    for (index, figure) in metrics.figures.iter().enumerate() {
-        let Some(facts) = &figure.facts else { continue };
-        for vt in &facts.virtual_texts {
-            let (Some(x), Some(y), Some(width), Some(height)) = (vt.x, vt.y, vt.width, vt.height)
-            else {
-                continue;
-            };
-            texts.push(MeasuredText {
-                selector: format!("{} canvas text", figure.selector),
-                text: vt.text.clone(),
-                x,
-                y,
-                width,
-                height,
-                lines: vec![[x, y, width, height]],
-                clip: Some(PageRect {
-                    x: figure.x,
-                    y: figure.y,
-                    width: figure.width,
-                    height: figure.height,
-                }),
-                font_size_px: vt.font_size_px,
-                font_weight: 400.0,
-                color: vt.color.clone(),
-                background: facts
-                    .background
-                    .clone()
-                    .unwrap_or_else(|| "rgb(255, 255, 255)".to_string()),
-                rotation_deg: vt.rotation_deg,
-                is_svg: true,
-                is_code: false,
-                figure: Some(index),
-                visible: None,
-            });
-        }
-    }
-    texts
-}
-
-/// Every string drawn in or attached to a figure: DOM text, canvas text, title, and caption.
-fn lower_figure_texts(metrics: &DomMetrics, figure: &MeasuredFigure, index: usize) -> Vec<String> {
-    let mut texts: Vec<String> = metrics
-        .text_items
-        .iter()
-        .filter(|t| t.figure == Some(index))
-        .map(|t| t.text.clone())
-        .collect();
-    if let Some(facts) = &figure.facts {
-        texts.extend(facts.texts.iter().cloned());
-        texts.extend(facts.title.iter().cloned());
-    }
-    texts.extend(figure.caption.iter().cloned());
-    texts
+fn positioned_canvas_text(
+    figure: &MeasuredFigure,
+    index: usize,
+    label: &VirtualText,
+    background: &str,
+) -> Option<MeasuredText> {
+    let (x, y, width, height) = (label.x?, label.y?, label.width?, label.height?);
+    Some(MeasuredText {
+        selector: format!("{} canvas text", figure.selector),
+        text: label.text.clone(),
+        x,
+        y,
+        width,
+        height,
+        lines: vec![[x, y, width, height]],
+        clip: Some(PageRect {
+            x: figure.x,
+            y: figure.y,
+            width: figure.width,
+            height: figure.height,
+        }),
+        font_size_px: label.font_size_px,
+        font_weight: 400.0,
+        color: label.color.clone(),
+        background: background.to_owned(),
+        rotation_deg: label.rotation_deg,
+        is_svg: true,
+        is_code: false,
+        figure: Some(index),
+        visible: None,
+    })
 }

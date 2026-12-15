@@ -1,5 +1,6 @@
 //! Discoverable CLI surface and stdout formatting for `xpv`.
 
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -11,6 +12,7 @@ use serde::Serialize;
 
 use crate::catalog::{BookCatalog, Rule, Tier};
 use crate::init::{bundled_starters, find_starter, write_starter_file};
+use crate::ir::DEFAULT_VIEWPORT;
 use crate::look::inspect_visual_target;
 use crate::mcp::{McpOptions, McpTransport, run_mcp_server};
 use crate::report::{LookReport, LookRequest, RenderTheme};
@@ -21,6 +23,26 @@ enum OutputFormat {
     #[default]
     Text,
     Json,
+}
+
+impl ValueEnum for Tier {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Wrong, Self::Bad, Self::Ugly]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(self.as_str().into())
+    }
+}
+
+impl ValueEnum for RenderTheme {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Light, Self::Dark]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(self.as_str().into())
+    }
 }
 
 /// Top-level `xpv` command-line interface.
@@ -72,8 +94,8 @@ struct McpArgs {
 struct LookArgs {
     /// File path (.html, .py, .tsx, .ts, .jsx, .png) or http(s):// URL to inspect.
     target: String,
-    /// Viewport size as `WIDTHxHEIGHT` (default: 1280x720).
-    #[arg(long, default_value = "1280x720")]
+    /// Viewport size as `WIDTHxHEIGHT`.
+    #[arg(long, default_value = DEFAULT_VIEWPORT)]
     viewport: String,
     /// Color theme hint for rendered pages.
     #[arg(long, value_enum, default_value_t = RenderTheme::Light)]
@@ -155,19 +177,25 @@ struct CommandSpec {
     name: String,
     summary: String,
     flags: Vec<String>,
-    example: &'static str,
+    example: Cow<'static, str>,
 }
 
-const fn command_example(name: &str) -> &'static str {
-    match name.as_bytes() {
-        b"look" => "uvx xpv@latest look chart.py --viewport 1280x720 --format json",
-        b"book" => "uvx xpv@latest book zero-baseline --format json",
-        b"init" => "uvx xpv@latest init --lang ts --lib recharts --out Chart.tsx",
-        b"commands" => "uvx xpv@latest commands --format json",
-        b"sidecar" => "uvx xpv@latest sidecar --out ~/.local/share/xpd/indexes.d/xpv.json",
-        b"mcp" => "uvx xpv@latest mcp --root .",
+fn command_example(name: &str) -> Cow<'static, str> {
+    match name {
+        "look" => {
+            return format!(
+                "uvx xpv@latest look chart.py --viewport {DEFAULT_VIEWPORT} --format json"
+            )
+            .into();
+        }
+        "book" => "uvx xpv@latest book zero-baseline --format json",
+        "init" => "uvx xpv@latest init --lang ts --lib recharts --out Chart.tsx",
+        "commands" => "uvx xpv@latest commands --format json",
+        "sidecar" => "uvx xpv@latest sidecar --out ~/.local/share/xpd/indexes.d/xpv.json",
+        "mcp" => "uvx xpv@latest mcp --root .",
         _ => "uvx xpv@latest --help",
     }
+    .into()
 }
 
 fn command_specs() -> Vec<CommandSpec> {
@@ -228,7 +256,7 @@ fn handle_look(args: LookArgs) -> Result<ExitCode> {
     let failing = report
         .defects
         .iter()
-        .filter(|d| d.tier <= threshold)
+        .filter(|d| d.tier.at_least(threshold))
         .count();
     let reason = if report.summary.evaluated {
         (failing > 0).then(|| format!("{failing} defect(s) at or above `{}`", threshold.as_str()))

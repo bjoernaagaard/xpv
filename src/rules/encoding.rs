@@ -11,7 +11,7 @@ use super::measurements::{
 use super::outcome::{Outcome, Violation};
 use crate::color::{cvd_collisions, is_oversaturated_fill, oklch, parse_css_color};
 use crate::ir::{AreaPx, AxisDim, AxisSide, MarkKind, ScaleKind};
-use crate::report::AxisFacts;
+use crate::probe_metrics::AxisFacts;
 
 static MISSING_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bn/?a\b|missing|no data|not available|not published|no published")
