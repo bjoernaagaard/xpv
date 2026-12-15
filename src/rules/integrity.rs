@@ -4,19 +4,21 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::measurements::{CURRENCY_RE, ChartContext, any_text, same_panel, year_span};
+use super::measurements::{CURRENCY_RE, ChartContext, any_text, same_panel};
 use super::outcome::{Outcome, Violation};
 use crate::ir::{AxisDim, AxisSide, MarkKind, ScaleKind, SizeMode};
 use crate::probe_metrics::{AxisFacts, ChartFacts};
 
 /// Horizontal bars put categories on y. A right-side secondary axis never sets the baseline.
-fn bar_value_axis(facts: &ChartFacts) -> Option<(usize, &AxisFacts)> {
-    let bars = facts
-        .mark_count(&MarkKind::Bar)
-        .saturating_add(facts.mark_count(&MarkKind::Area));
-    if bars == 0 {
-        return None;
-    }
+fn bar_value_axis(facts: &ChartFacts) -> Option<(usize, &'static str, &AxisFacts)> {
+    let (count, marks) = match (
+        facts.mark_count(&MarkKind::Bar),
+        facts.mark_count(&MarkKind::Area),
+    ) {
+        (0, 0) => return None,
+        (0, areas) => (areas, "area marks"),
+        (bars, _) => (bars, "bars"),
+    };
     let has_band = |dim: AxisDim| {
         facts
             .axes
@@ -32,7 +34,7 @@ fn bar_value_axis(facts: &ChartFacts) -> Option<(usize, &AxisFacts)> {
         .axes
         .iter()
         .find(|a| a.dim == dim && a.scale != ScaleKind::Band && a.side != AxisSide::Right)
-        .map(|axis| (bars, axis))
+        .map(|axis| (count, marks, axis))
 }
 
 static DEFLATED_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -46,7 +48,7 @@ static PROJECTION_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) fn non_zero_baseline(ctx: &ChartContext<'_>) -> Outcome {
-    let Some((bars, axis)) = bar_value_axis(ctx.facts) else {
+    let Some((count, marks, axis)) = bar_value_axis(ctx.facts) else {
         return Outcome::NotApplicable;
     };
     let Some([lo, hi]) = axis.domain.filter(|_| axis.scale != ScaleKind::Log) else {
@@ -55,7 +57,7 @@ pub(super) fn non_zero_baseline(ctx: &ChartContext<'_>) -> Outcome {
     let tolerance = (hi - lo).abs().max(f64::EPSILON) * 0.01;
     if lo.min(hi) > tolerance || lo.max(hi) < -tolerance {
         Outcome::fail(format!(
-            "{bars} bars on a {} axis from {lo} to {hi}",
+            "{count} {marks} on a {} axis from {lo} to {hi}",
             axis.dim
         ))
     } else {
@@ -64,11 +66,11 @@ pub(super) fn non_zero_baseline(ctx: &ChartContext<'_>) -> Outcome {
 }
 
 pub(super) fn log_scale_bars(ctx: &ChartContext<'_>) -> Outcome {
-    let Some((bars, axis)) = bar_value_axis(ctx.facts) else {
+    let Some((count, marks, axis)) = bar_value_axis(ctx.facts) else {
         return Outcome::NotApplicable;
     };
     if axis.scale == ScaleKind::Log {
-        Outcome::fail(format!("{bars} bars on a log {} axis", axis.dim))
+        Outcome::fail(format!("{count} {marks} on a log {} axis", axis.dim))
     } else {
         Outcome::Pass
     }
@@ -88,16 +90,17 @@ pub(super) fn dual_axis(ctx: &ChartContext<'_>) -> Outcome {
         .facts
         .axes
         .iter()
-        .find(|a| a.dim == AxisDim::Y && a.side == AxisSide::Right)
-        .filter(|right| {
-            lefts
+        .filter(|a| a.dim == AxisDim::Y && a.side == AxisSide::Right)
+        .find_map(|right| {
+            let left = lefts
                 .iter()
-                .any(|l| same_panel(ctx.facts, l.panel, right.panel))
+                .find(|l| same_panel(ctx.facts, l.panel, right.panel))?;
+            Some((left, right))
         })
-        .map(|right| {
+        .map(|(left, right)| {
             Violation::measured(format!(
                 "left and right y axes ({:?} and {:?})",
-                lefts[0].title.as_deref().unwrap_or("untitled"),
+                left.title.as_deref().unwrap_or("untitled"),
                 right.title.as_deref().unwrap_or("untitled")
             ))
         });
@@ -143,32 +146,31 @@ pub(super) fn non_equal_area_choropleth(ctx: &ChartContext<'_>) -> Outcome {
 }
 
 pub(super) fn undeflated_money(ctx: &ChartContext<'_>) -> Outcome {
-    let Some((_, years)) = year_span(ctx.facts) else {
+    let Some(years) = ctx.year_span else {
         return Outcome::NotApplicable;
     };
-    let money_titles: Vec<&str> = ctx
+    let Some(money_title) = ctx
         .facts
         .axes
         .iter()
         .filter_map(|a| a.title.as_deref())
         .chain(ctx.facts.title.as_deref())
-        .filter(|t| CURRENCY_RE.is_match(t))
-        .collect();
-    if years < 5.0 || money_titles.is_empty() {
+        .find(|t| CURRENCY_RE.is_match(t))
+        .filter(|_| years >= 5.0)
+    else {
         return Outcome::NotApplicable;
-    }
+    };
     if any_text(ctx.texts, &DEFLATED_RE) {
         Outcome::Pass
     } else {
         Outcome::fail(format!(
-            "money ({}) over {years:.0} years in nominal units",
-            money_titles[0]
+            "money ({money_title}) over {years:.0} years in nominal units"
         ))
     }
 }
 
 pub(super) fn missing_context(ctx: &ChartContext<'_>) -> Outcome {
-    let Some((_, years)) = year_span(ctx.facts) else {
+    let Some(years) = ctx.year_span else {
         return Outcome::NotApplicable;
     };
     let data_marks = ctx.facts.bars.len() + ctx.facts.points.count;

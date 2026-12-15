@@ -82,15 +82,13 @@ pub(super) fn kde_boundary_leak(ctx: &ChartContext<'_>) -> Outcome {
     if !density {
         return Outcome::NotApplicable;
     }
-    let Some(axis) = ctx
+    let Some(([lo, _], title)) = ctx
         .facts
         .axes
         .iter()
-        .find(|a| a.dim == AxisDim::X && a.domain.is_some() && a.title.is_some())
+        .filter(|a| a.dim == AxisDim::X)
+        .find_map(|a| a.domain.zip(a.title.as_deref()))
     else {
-        return Outcome::NotApplicable;
-    };
-    let (Some([lo, _]), Some(title)) = (axis.domain, axis.title.as_deref()) else {
         return Outcome::NotApplicable;
     };
     if !NONNEGATIVE_RE.is_match(title) || CURRENCY_RE.is_match(title) {

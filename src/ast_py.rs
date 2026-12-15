@@ -1,9 +1,7 @@
 //! Python tree-sitter frontend lowering visualization source into typed [`AstFacts`].
 //! Covers Plotly, Matplotlib, Seaborn, Altair, and Great Tables.
 //!
-//! Every check reads tree-sitter structure (callee, keyword arguments, dictionary pairs),
-//! never raw text, and axis checks are scoped to the chart they belong to: the receiver
-//! variable a bar chart was assigned to, and the method calls made on that receiver.
+//! A figure name identifies a bar chart only within its Python scope.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -34,7 +32,6 @@ const THREE_D: &[&str] = &[
     "px.scatter_3d",
     "px.line_3d",
 ];
-const NOTE_CALLS: &[&str] = &["tab_source_note", "add_annotation", "figtext"];
 
 /// Resolves import aliases (`import plotly.express as pe`) to canonical module names.
 struct Aliases {
@@ -43,48 +40,28 @@ struct Aliases {
 }
 
 impl Aliases {
-    fn collect(root: &Node<'_>) -> Self {
-        let mut modules: BTreeMap<String, &'static str> = [
-            ("px", "px"),
-            ("go", "go"),
-            ("plt", "plt"),
-            ("sns", "sns"),
-            ("alt", "alt"),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_owned(), v))
-        .collect();
-        let mut functions = BTreeMap::new();
-        for node in root.dfs() {
-            match node.kind().as_ref() {
-                "import_statement" => {
-                    for name in node.field_children("name") {
-                        let (dotted, alias) = split_alias(&name);
-                        if let Some(canon) = canonical_module(&dotted) {
-                            modules.insert(alias.unwrap_or(dotted), canon);
-                        }
-                    }
-                }
-                "import_from_statement" => {
-                    let Some(module) = node.field("module_name").map(|m| m.text().to_string())
-                    else {
-                        continue;
-                    };
-                    let canon = canonical_module(&module);
-                    for name in node.field_children("name") {
-                        let (item, alias) = split_alias(&name);
-                        let local = alias.unwrap_or_else(|| item.clone());
-                        if let Some(canon) = canonical_module(&format!("{module}.{item}")) {
-                            modules.insert(local, canon);
-                        } else if let Some(canon) = canon {
-                            functions.insert(local, format!("{canon}.{item}"));
-                        }
-                    }
-                }
-                _ => {}
+    fn new() -> Self {
+        Self {
+            modules: ["px", "go", "plt", "sns", "alt"]
+                .into_iter()
+                .map(|name| (name.to_owned(), name))
+                .collect(),
+            functions: BTreeMap::new(),
+        }
+    }
+
+    fn register_import(&mut self, node: &Node<'_>) {
+        let module = node.field("module_name").map(|m| m.text());
+        for name in node.field_children("name") {
+            let (item, alias) = split_alias(&name);
+            let dotted = module.as_ref().map(|module| format!("{module}.{item}"));
+            if let Some(canon) = canonical_module(dotted.as_deref().unwrap_or(&item)) {
+                self.modules.insert(alias.unwrap_or(item), canon);
+            } else if let Some(canon) = module.as_deref().and_then(canonical_module) {
+                let function = format!("{canon}.{item}");
+                self.functions.insert(alias.unwrap_or(item), function);
             }
         }
-        Self { modules, functions }
     }
 
     /// Canonical callee (`px.bar`) for module calls, or `None` for method calls on values.
@@ -124,7 +101,6 @@ fn canonical_module(dotted: &str) -> Option<&'static str> {
     }
 }
 
-/// One call site with its resolved callee and, for method calls, its receiver text.
 struct Call<'a> {
     node: Node<'a>,
     canon: Option<String>,
@@ -170,25 +146,35 @@ impl<'a> Call<'a> {
     }
 
     fn kwarg(&self, name: &str) -> Option<Node<'a>> {
-        kwargs(&self.node)
-            .into_iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value)
+        keyword_value(&self.node, name)
     }
 
-    /// Bar charts drawn by this call and the axis that carries their values.
+    fn scope_start(&self) -> Option<usize> {
+        self.node
+            .ancestors()
+            .find(|a| {
+                matches!(
+                    a.kind().as_ref(),
+                    "function_definition" | "class_definition" | "lambda"
+                )
+            })
+            .map(|scope| scope.range().start)
+    }
+
     fn bar_axis(&self) -> Option<ValueAxis> {
-        let horizontal = self
-            .kwarg("orientation")
-            .is_some_and(|v| string_value(&v).as_deref() == Some("h"));
-        let vertical_bar = self.is("px.bar")
-            || self.is("go.Bar")
+        let plotly_bar = self.is("px.bar") || self.is("go.Bar");
+        if self.is_method("barh")
+            || (plotly_bar
+                && self
+                    .kwarg("orientation")
+                    .is_some_and(|v| string_value(&v).as_deref() == Some("h")))
+        {
+            Some(ValueAxis::X)
+        } else if plotly_bar
             || self.is("sns.barplot")
             || self.is_method("mark_bar")
-            || self.is_method("bar");
-        if self.is_method("barh") || ((self.is("px.bar") || self.is("go.Bar")) && horizontal) {
-            Some(ValueAxis::X)
-        } else if vertical_bar {
+            || self.is_method("bar")
+        {
             Some(ValueAxis::Y)
         } else {
             None
@@ -196,42 +182,39 @@ impl<'a> Call<'a> {
     }
 }
 
-fn kwargs<'a>(call: &Node<'a>) -> Vec<(String, Node<'a>)> {
-    let Some(args) = call.field("arguments") else {
-        return Vec::new();
-    };
-    args.children()
-        .filter(|n| n.kind() == "keyword_argument")
-        .filter_map(|n| Some((n.field("name")?.text().to_string(), n.field("value")?)))
-        .collect()
+fn keyword_value<'a>(call: &Node<'a>, name: &str) -> Option<Node<'a>> {
+    call.field("arguments")?
+        .named_children()
+        .find(|arg| {
+            arg.kind() == "keyword_argument"
+                && arg.field("name").is_some_and(|key| key.text() == name)
+        })?
+        .field("value")
 }
 
-fn positional<'a>(call: &Node<'a>) -> Vec<Node<'a>> {
-    call.field("arguments").map_or_else(Vec::new, |args| {
-        args.children()
-            .filter(|n| {
-                n.is_named() && !matches!(n.kind().as_ref(), "keyword_argument" | "comment")
-            })
-            .collect()
-    })
+fn first_positional<'a>(call: &Node<'a>) -> Option<Node<'a>> {
+    call.field("arguments")?
+        .named_children()
+        .find(|n| !n.is_extra() && n.kind() != "keyword_argument")
 }
 
-/// Entries of a `{...}` literal or a `dict(...)` call, keyed by string.
-fn mapping<'a>(node: &Node<'a>) -> Vec<(String, Node<'a>)> {
+fn axis_setting<'a>(node: &Node<'a>, name: &str) -> Option<Node<'a>> {
     match node.kind().as_ref() {
         "dictionary" => node
-            .children()
-            .filter(|n| n.kind() == "pair")
-            .filter_map(|n| Some((string_value(&n.field("key")?)?, n.field("value")?)))
-            .collect(),
-        "call" if node.field("function").is_some_and(|f| f.text() == "dict") => kwargs(node),
-        _ => Vec::new(),
+            .named_children()
+            .find(|n| {
+                n.kind() == "pair"
+                    && n.field("key").and_then(|key| string_value(&key)).as_deref() == Some(name)
+            })?
+            .field("value"),
+        "call" => keyword_value(node, name),
+        _ => None,
     }
 }
 
 fn string_value(node: &Node<'_>) -> Option<String> {
     (node.kind() == "string").then(|| {
-        node.children()
+        node.named_children()
             .filter(|c| c.kind() == "string_content")
             .map(|c| c.text().to_string())
             .collect()
@@ -240,28 +223,26 @@ fn string_value(node: &Node<'_>) -> Option<String> {
 
 fn number_value(node: &Node<'_>) -> Option<f64> {
     match node.kind().as_ref() {
-        "integer" | "float" => node.text().replace('_', "").parse().ok(),
-        "unary_operator" => node.text().replace(' ', "").parse().ok(),
+        "integer" | "float" | "unary_operator" => node
+            .text()
+            .replace(|c: char| c == '_' || c.is_whitespace(), "")
+            .parse()
+            .ok(),
         _ => None,
     }
 }
 
-/// First element of a `[lo, hi]` or `(lo, hi)` literal.
 fn range_start(node: &Node<'_>) -> Option<f64> {
     if !matches!(node.kind().as_ref(), "list" | "tuple") {
         return None;
     }
-    node.children()
-        .find(|c| c.is_named() && c.kind() != "comment")
+    node.named_children()
+        .find(|c| !c.is_extra())
         .and_then(|c| number_value(&c))
 }
 
-fn is_true(node: &Node<'_>) -> bool {
-    node.kind() == "true"
-}
-
 /// Figure key a bar call belongs to: the variable it is assigned to, the receiver of the
-/// `add_trace`/`add_bar` call it is passed to, or the receiver of `ax.bar(...)`.
+/// `add_trace`/`add_traces` call it is passed to, or the receiver of `ax.bar(...)`.
 fn figure_key(call: &Call<'_>) -> Option<String> {
     if let Some(ax) = call.kwarg("ax") {
         return Some(ax.text().to_string());
@@ -286,8 +267,8 @@ fn figure_key(call: &Call<'_>) -> Option<String> {
                 let left = ancestor.field("left")?;
                 return Some(match left.kind().as_ref() {
                     "pattern_list" | "tuple_pattern" => left
-                        .children()
-                        .find(ast_grep_core::Node::is_named)
+                        .named_children()
+                        .find(|n| !n.is_extra())
                         .map(|c| c.text().to_string())?,
                     _ => left.text().to_string(),
                 });
@@ -309,6 +290,7 @@ fn figure_key(call: &Call<'_>) -> Option<String> {
     None
 }
 
+#[derive(Default)]
 struct PyLowerer {
     has_chart_call: bool,
     has_source_note: bool,
@@ -343,7 +325,6 @@ impl PyLowerer {
         );
     }
 
-    /// Range and scale keyword arguments passed straight to a bar constructor.
     fn inspect_bar_kwargs(&mut self, call: &Call<'_>, axis: ValueAxis) {
         let a = axis.letter();
         if let Some(lo) = call
@@ -353,12 +334,14 @@ impl PyLowerer {
         {
             self.non_zero(call.line(), lo, axis);
         }
-        if call.kwarg(&format!("log_{a}")).is_some_and(|v| is_true(&v)) {
+        if call
+            .kwarg(&format!("log_{a}"))
+            .is_some_and(|v| v.kind() == "true")
+        {
             self.log_bars(call.line());
         }
     }
 
-    /// Axis settings made through a method call on a bar chart's figure or axes.
     fn inspect_axis_call(&mut self, call: &Call<'_>, axis: ValueAxis) {
         let a = axis.letter();
         let Some(method) = call
@@ -375,26 +358,32 @@ impl PyLowerer {
         let set_scale = format!("set_{a}scale");
         let scale = format!("{a}scale");
         if method == update_axes {
-            self.inspect_axis_mapping(&kwargs(&call.node), line, axis);
+            self.inspect_axis_mapping(&call.node, line, axis);
         } else if method == "update_layout" {
-            for (key, value) in kwargs(&call.node) {
-                if key == format!("{a}axis") {
-                    self.inspect_axis_mapping(&mapping(&value), line, axis);
-                } else if key == format!("{a}axis_range")
-                    && let Some(lo) = range_start(&value)
-                    && lo > 0.0
-                {
-                    self.non_zero(line, lo, axis);
-                } else if key == format!("{a}axis_type")
-                    && string_value(&value).as_deref() == Some("log")
-                {
-                    self.log_bars(line);
-                }
+            if let Some(config) = call.kwarg(&format!("{a}axis"))
+                && (config.kind() == "dictionary"
+                    || config.field("function").is_some_and(|f| f.text() == "dict"))
+            {
+                self.inspect_axis_mapping(&config, line, axis);
+            }
+            if let Some(lo) = call
+                .kwarg(&format!("{a}axis_range"))
+                .and_then(|value| range_start(&value))
+                && lo > 0.0
+            {
+                self.non_zero(line, lo, axis);
+            }
+            if call
+                .kwarg(&format!("{a}axis_type"))
+                .and_then(|v| string_value(&v))
+                .as_deref()
+                == Some("log")
+            {
+                self.log_bars(line);
             }
         } else if method == set_lim || method == lim {
-            let lo = positional(&call.node)
-                .first()
-                .and_then(|first| number_value(first).or_else(|| range_start(first)))
+            let lo = first_positional(&call.node)
+                .and_then(|first| number_value(&first).or_else(|| range_start(&first)))
                 .or_else(|| {
                     call.kwarg("bottom")
                         .or_else(|| call.kwarg("left"))
@@ -407,34 +396,30 @@ impl PyLowerer {
                 self.non_zero(line, lo, axis);
             }
         } else if (method == set_scale || method == scale)
-            && positional(&call.node)
-                .first()
-                .and_then(string_value)
+            && first_positional(&call.node)
+                .and_then(|value| string_value(&value))
                 .is_some_and(|s| s == "log" || s == "symlog")
         {
             self.log_bars(line);
         }
     }
 
-    fn inspect_axis_mapping(
-        &mut self,
-        entries: &[(String, Node<'_>)],
-        line: usize,
-        axis: ValueAxis,
-    ) {
-        for (key, value) in entries {
-            if key == "range"
-                && let Some(lo) = range_start(value)
-                && lo > 0.0
-            {
-                self.non_zero(line, lo, axis);
-            } else if key == "type" && string_value(value).as_deref() == Some("log") {
-                self.log_bars(line);
-            }
+    fn inspect_axis_mapping(&mut self, config: &Node<'_>, line: usize, axis: ValueAxis) {
+        if let Some(lo) = axis_setting(config, "range").and_then(|value| range_start(&value))
+            && lo > 0.0
+        {
+            self.non_zero(line, lo, axis);
+        }
+        if axis_setting(config, "type")
+            .and_then(|value| string_value(&value))
+            .as_deref()
+            == Some("log")
+        {
+            self.log_bars(line);
         }
     }
 
-    fn inspect_unscoped(&mut self, call: &Call<'_>) {
+    fn inspect_unscoped(&mut self, call: &Call<'_>, bar_axis: Option<ValueAxis>) {
         let line = call.line();
         if call.is("px.pie")
             || call.is("go.Pie")
@@ -471,16 +456,18 @@ impl PyLowerer {
                 },
             );
         }
-        if call.bar_axis().is_some()
+        if bar_axis.is_some()
             && ["error_y", "error_x", "yerr", "xerr"]
                 .iter()
                 .any(|k| call.kwarg(k).is_some())
         {
             self.push(line, AstSignalKind::DynamitePlot);
         }
-        if NOTE_CALLS.iter().any(|m| call.is_method(m))
-            || call.kwarg("caption").is_some()
-            || call.kwarg("subtitle").is_some()
+        if call.is_method("tab_source_note")
+            || call
+                .kwarg("caption")
+                .and_then(|v| string_value(&v))
+                .is_some_and(|s| !s.trim().is_empty())
         {
             self.has_source_note = true;
         }
@@ -488,7 +475,7 @@ impl PyLowerer {
             ["px.", "go.", "plt.", "sns.", "alt.", "gt."]
                 .iter()
                 .any(|p| c.starts_with(p))
-        }) || call.bar_axis().is_some()
+        }) || bar_axis.is_some()
         {
             self.has_chart_call = true;
         }
@@ -515,7 +502,9 @@ impl PyLowerer {
 }
 
 fn is_dual_axis(call: &Call<'_>) -> bool {
-    if call.kwarg("secondary_y").is_some_and(|v| is_true(&v))
+    if call
+        .kwarg("secondary_y")
+        .is_some_and(|v| v.kind() == "true")
         || call
             .method
             .as_deref()
@@ -530,7 +519,7 @@ fn is_dual_axis(call: &Call<'_>) -> bool {
         return specs.dfs().any(|n| {
             n.kind() == "pair"
                 && n.field("key").and_then(|k| string_value(&k)).as_deref() == Some("secondary_y")
-                && n.field("value").is_some_and(|v| is_true(&v))
+                && n.field("value").is_some_and(|v| v.kind() == "true")
         });
     }
     call.is_method("resolve_scale")
@@ -571,30 +560,33 @@ fn inspect_altair_scales(
     }
 }
 
-/// Lowers Python visualization source into backend-neutral [`AstFacts`].
+/// Resolve Python plotting aliases before associating axis settings with scoped figures.
 pub(crate) fn lower_python_source(path: &Path, source: &str) -> AstFacts {
     let grep = AstGrep::new(source, SupportLang::Python);
     let root = grep.root();
-    let aliases = Aliases::collect(&root);
-    let mut lowerer = PyLowerer {
-        has_chart_call: false,
-        has_source_note: false,
-        signals: Vec::new(),
-    };
-    let mut calls = Vec::new();
+    let mut aliases = Aliases::new();
+    let mut lowerer = PyLowerer::default();
+    let mut call_nodes = Vec::new();
     for node in root.dfs() {
         match node.kind().as_ref() {
-            "call" => calls.extend(Call::new(node, &aliases)),
+            "import_statement" | "import_from_statement" => aliases.register_import(&node),
+            "call" => call_nodes.push(node),
             "string" => lowerer.inspect_string(&node),
             _ => {}
         }
     }
 
-    let mut bar_figures: BTreeMap<String, ValueAxis> = BTreeMap::new();
+    // A module import can follow the function definition that references it.
+    let calls: Vec<_> = call_nodes
+        .into_iter()
+        .filter_map(|node| Call::new(node, &aliases))
+        .collect();
+    let mut bar_figures = BTreeMap::new();
     let mut altair_bar_statements = BTreeSet::new();
     for call in &calls {
-        lowerer.inspect_unscoped(call);
-        let Some(axis) = call.bar_axis() else {
+        let bar_axis = call.bar_axis();
+        lowerer.inspect_unscoped(call, bar_axis);
+        let Some(axis) = bar_axis else {
             continue;
         };
         if call.is_method("mark_bar") {
@@ -609,7 +601,10 @@ pub(crate) fn lower_python_source(path: &Path, source: &str) -> AstFacts {
         }
         lowerer.inspect_bar_kwargs(call, axis);
         if let Some(key) = figure_key(call) {
-            bar_figures.insert(key, axis);
+            bar_figures
+                .entry(call.scope_start())
+                .or_insert_with(BTreeMap::new)
+                .insert(key, axis);
         }
     }
     for call in &calls {
@@ -619,7 +614,11 @@ pub(crate) fn lower_python_source(path: &Path, source: &str) -> AstFacts {
                 .filter(|c| c.starts_with("plt."))
                 .map(|_| "plt")
         });
-        if let Some(axis) = receiver.and_then(|r| bar_figures.get(r).copied()) {
+        if let Some(receiver) = receiver
+            && let Some(&axis) = bar_figures
+                .get(&call.scope_start())
+                .and_then(|figures| figures.get(receiver))
+        {
             lowerer.inspect_axis_call(call, axis);
         }
     }

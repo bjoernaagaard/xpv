@@ -1,18 +1,19 @@
 //! Words, legends, typography, geometry, and layout rules (17 findings).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::measurements::{ChartContext, SOURCE_RE, any_text, distinct_panels, overlap_ratio};
+use super::measurements::{ChartContext, SOURCE_RE, any_text, overlap_ratio};
 use super::outcome::{Outcome, PageCollector, Violation};
 use crate::color::{
-    blend_over, contrast_ratio, oklab_distance, parse_css_color, parse_css_color_alpha,
+    SrgbColor, blend_over, contrast_ratio, oklab_distance, parse_css_color, parse_css_color_alpha,
 };
 use crate::facts::DomView;
 use crate::ir::{AxisDim, Contrast, Deg, FigureKind, MarkKind, Px, Ratio, RuleSource, ScaleKind};
-use crate::probe_metrics::{MeasuredText, PageRect};
+use crate::probe_metrics::{ChartFacts, MeasuredText, PageRect, VirtualText};
 
 static IDENTIFIER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^([a-z][a-z0-9]*(_[a-z0-9]+)+|[a-z]+[A-Z][A-Za-z0-9]*)$")
@@ -20,7 +21,7 @@ static IDENTIFIER_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) fn legend_instead_of_labels(ctx: &ChartContext<'_>) -> Outcome {
-    let multi_panel = distinct_panels(ctx.facts).len() >= 2;
+    let multi_panel = ctx.distinct_panels.len() >= 2;
     if multi_panel || ctx.facts.lines.len() < 2 {
         return Outcome::NotApplicable;
     }
@@ -54,7 +55,7 @@ pub(super) fn legend_order_mismatch(ctx: &ChartContext<'_>) -> Outcome {
         .iter()
         .filter_map(|e| e.color.as_deref())
         .collect();
-    let line_order: Vec<usize> = if distinct_panels(ctx.facts).len() > 1 {
+    let line_order: Vec<usize> = if ctx.distinct_panels.len() > 1 {
         let mut by_idx: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
         for l in &ctx.facts.lines {
             if let Some(pos) = legend_colors
@@ -131,17 +132,20 @@ pub(super) fn data_on_axis_line(ctx: &ChartContext<'_>) -> Outcome {
 }
 
 pub(super) fn column_name_label(ctx: &ChartContext<'_>) -> Outcome {
-    if !ctx.facts.axes.iter().any(|a| a.title.is_some()) {
-        return Outcome::NotApplicable;
-    }
-    let violation = ctx
+    let mut titles = ctx
         .facts
         .axes
         .iter()
         .filter_map(|a| a.title.as_deref())
-        .find(|t| IDENTIFIER_RE.is_match(t.trim()))
-        .map(|name| Violation::measured(format!("axis titled with column name \"{name}\"")));
-    Outcome::from_opt(violation)
+        .peekable();
+    if titles.peek().is_none() {
+        return Outcome::NotApplicable;
+    }
+    let violations = titles
+        .filter(|t| IDENTIFIER_RE.is_match(t.trim()))
+        .map(|name| Violation::measured(format!("axis titled with column name \"{name}\"")))
+        .collect();
+    Outcome::from_violations(violations)
 }
 
 pub(super) fn vertical_aspect_ratio(ctx: &ChartContext<'_>) -> Outcome {
@@ -150,8 +154,7 @@ pub(super) fn vertical_aspect_ratio(ctx: &ChartContext<'_>) -> Outcome {
         .axes
         .iter()
         .any(|a| a.dim == AxisDim::Y && a.scale == ScaleKind::Band && a.ticks >= 8);
-    let unique_panels = distinct_panels(ctx.facts);
-    let [panel] = unique_panels.as_slice() else {
+    let [panel] = ctx.distinct_panels.as_slice() else {
         return Outcome::NotApplicable;
     };
     if ctx.facts.mark_count(&MarkKind::Arc) > 0 || long_horizontal_bars {
@@ -182,14 +185,19 @@ pub(super) fn poor_banking(ctx: &ChartContext<'_>) -> Outcome {
     if slopes.len() < 10 {
         return Outcome::NotApplicable;
     }
-    slopes.sort_by(f64::total_cmp);
-    let median = slopes[slopes.len() / 2];
-    let squashed = ctx
+    let middle = slopes.len() / 2;
+    let median = *slopes.select_nth_unstable_by(middle, f64::total_cmp).1;
+    if let Some(panel) = ctx
         .facts
         .panels
         .first()
-        .is_some_and(|p| p.width > p.height * 5.0);
-    if median < 4.0 || median > 80.0 || squashed {
+        .filter(|p| p.height > 0.0 && p.width > p.height * 5.0)
+    {
+        Outcome::fail(format!(
+            "plot aspect ratio {:.1}:1, median line slope {median:.1} degrees",
+            panel.width / panel.height
+        ))
+    } else if !(4.0..=80.0).contains(&median) {
         Outcome::fail(format!("median line slope {median:.1} degrees"))
     } else {
         Outcome::Pass
@@ -208,11 +216,11 @@ pub(super) fn missing_labels(ctx: &ChartContext<'_>) -> Outcome {
             .iter()
             .any(|a| a.dim == dim && a.title.as_deref().is_some_and(|t| !t.trim().is_empty()))
     };
-    if !titled(AxisDim::X) || !titled(AxisDim::Y) {
-        let missing = if titled(AxisDim::X) { "y" } else { "x" };
-        Outcome::fail(format!("{missing} axis has no title"))
-    } else {
-        Outcome::Pass
+    match (titled(AxisDim::X), titled(AxisDim::Y)) {
+        (false, false) => Outcome::fail("x and y axes have no titles"),
+        (false, true) => Outcome::fail("x axis has no title"),
+        (true, false) => Outcome::fail("y axis has no title"),
+        (true, true) => Outcome::Pass,
     }
 }
 
@@ -260,7 +268,9 @@ pub(super) fn wasted_whitespace(dom: &DomView<'_>, out: &mut PageCollector<'_, '
         } else {
             Outcome::Pass
         };
-        out.record_document_whitespace(outcome);
+        // The figure gets credit for the check, but the viewport belongs to the page.
+        out.mark_applied(0);
+        out.record(None, "document", outcome);
         return;
     }
     for (idx, fig) in metrics.figures.iter().enumerate() {
@@ -289,6 +299,37 @@ pub(super) fn wasted_whitespace(dom: &DomView<'_>, out: &mut PageCollector<'_, '
     }
 }
 
+/// Library options can repeat a style across hundreds of unpositioned canvas labels.
+fn check_unpositioned_text(
+    dom: &DomView<'_>,
+    out: &mut PageCollector<'_, '_>,
+    check: impl Fn(&VirtualText, &ChartFacts) -> Outcome,
+) {
+    let mut meta = out.meta;
+    meta.source = RuleSource::Figure;
+    for (index, figure) in dom.metrics.figures.iter().enumerate() {
+        let Some(facts) = &figure.facts else { continue };
+        let mut outcome = Outcome::NotApplicable;
+        for text in facts.virtual_texts.iter().filter(|v| v.x.is_none()) {
+            match check(text, facts) {
+                Outcome::NotApplicable => {}
+                Outcome::Pass => outcome = Outcome::Pass,
+                failure @ Outcome::Fail(_) => {
+                    outcome = failure;
+                    break;
+                }
+            }
+        }
+        match outcome {
+            Outcome::NotApplicable => {}
+            Outcome::Pass => out.mark_applied(index),
+            Outcome::Fail(_) => out
+                .results
+                .record(meta, &figure.location(), Some(index), outcome),
+        }
+    }
+}
+
 pub(super) fn tiny_axis_labels(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
     for item in dom.texts.iter() {
         if item.figure.is_none() {
@@ -305,28 +346,18 @@ pub(super) fn tiny_axis_labels(dom: &DomView<'_>, out: &mut PageCollector<'_, '_
         };
         out.record(item.figure, &item.selector, outcome);
     }
-    for (idx, fig) in dom.metrics.figures.iter().enumerate() {
-        let Some(facts) = &fig.facts else { continue };
-        let loc = fig.location();
-        let mut emitted = false;
-        for vt in facts.virtual_texts.iter().filter(|v| v.x.is_none()) {
-            let outcome = if vt.font_size_px < Px(9.0) && !emitted {
-                emitted = true;
-                Outcome::Fail(vec![
-                    Violation::measured(format!(
-                        "{:.1}px {} text \"{}\"",
-                        vt.font_size_px.value(),
-                        vt.role,
-                        vt.text
-                    ))
-                    .with_source(RuleSource::Figure),
-                ])
-            } else {
-                Outcome::Pass
-            };
-            out.record(Some(idx), &loc, outcome);
+    check_unpositioned_text(dom, out, |text, _| {
+        if text.font_size_px < Px(9.0) {
+            Outcome::fail(format!(
+                "{:.1}px {} text \"{}\"",
+                text.font_size_px.value(),
+                text.role,
+                text.text
+            ))
+        } else {
+            Outcome::Pass
         }
-    }
+    });
 }
 
 pub(super) fn rotated_ticks(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
@@ -344,28 +375,18 @@ pub(super) fn rotated_ticks(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) 
         };
         out.record(item.figure, &item.selector, outcome);
     }
-    for (idx, fig) in dom.metrics.figures.iter().enumerate() {
-        let Some(facts) = &fig.facts else { continue };
-        let loc = fig.location();
-        let mut emitted = false;
-        for vt in facts.virtual_texts.iter().filter(|v| v.x.is_none()) {
-            let outcome = if vt.rotation_deg > Deg(15.0) && !emitted {
-                emitted = true;
-                Outcome::Fail(vec![
-                    Violation::measured(format!(
-                        "{:.0}deg {} text \"{}\"",
-                        vt.rotation_deg.value(),
-                        vt.role,
-                        vt.text
-                    ))
-                    .with_source(RuleSource::Figure),
-                ])
-            } else {
-                Outcome::Pass
-            };
-            out.record(Some(idx), &loc, outcome);
+    check_unpositioned_text(dom, out, |text, _| {
+        if text.rotation_deg > Deg(15.0) {
+            Outcome::fail(format!(
+                "{:.0}deg {} text \"{}\"",
+                text.rotation_deg.value(),
+                text.role,
+                text.text
+            ))
+        } else {
+            Outcome::Pass
         }
-    }
+    });
 }
 
 pub(super) fn clipped_text(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
@@ -402,108 +423,93 @@ fn is_large_scale_text(size: Px, weight: f64) -> bool {
     size >= Px(24.0) || (weight >= 700.0 && size >= Px(18.66))
 }
 
+fn check_contrast(
+    color: &str,
+    background: SrgbColor,
+    size: Px,
+    weight: f64,
+    description: std::fmt::Arguments<'_>,
+) -> Outcome {
+    let Some((fg, alpha)) = parse_css_color_alpha(color) else {
+        return Outcome::NotApplicable;
+    };
+    let ratio = Contrast(contrast_ratio(
+        blend_over(fg, alpha, background),
+        background,
+    ));
+    let min_ratio = if is_large_scale_text(size, weight) {
+        Contrast(3.0)
+    } else {
+        Contrast(4.5)
+    };
+    if ratio >= min_ratio {
+        return Outcome::Pass;
+    }
+    Outcome::Fail(vec![
+        Violation::measured(format!("{:.2}:1 {description}", ratio.value())).with_fix(format!(
+            "Darken or lighten text color to reach at least {:.1}:1 contrast.",
+            min_ratio.value()
+        )),
+    ])
+}
+
 pub(super) fn low_contrast(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
     for item in dom.texts.iter() {
-        let (Some((fg, alpha)), Some(bg)) = (
-            parse_css_color_alpha(&item.color),
-            parse_css_color(&item.background),
-        ) else {
+        let Some(bg) = parse_css_color(&item.background) else {
             continue;
         };
-        let ratio = Contrast(contrast_ratio(blend_over(fg, alpha, bg), bg));
-        let min_ratio = if is_large_scale_text(item.font_size_px, item.font_weight) {
-            Contrast(3.0)
-        } else {
-            Contrast(4.5)
-        };
-        let outcome = if ratio < min_ratio {
-            Outcome::Fail(vec![
-                Violation::measured(format!(
-                    "{:.2}:1 WCAG contrast ({} on {}) for \"{}\"",
-                    ratio.value(),
-                    item.color,
-                    item.background,
-                    item.text
-                ))
-                .with_fix(format!(
-                    "Darken or lighten text color to reach at least {:.1}:1 contrast.",
-                    min_ratio.value()
-                )),
-            ])
-        } else if item.figure.is_some() {
-            Outcome::Pass
-        } else {
-            Outcome::NotApplicable
-        };
-        out.record(item.figure, &item.selector, outcome);
-    }
-    let white = parse_css_color("#ffffff");
-    for (idx, fig) in dom.metrics.figures.iter().enumerate() {
-        let Some(facts) = &fig.facts else { continue };
-        let loc = fig.location();
-        let mut emitted = false;
-        for vt in facts.virtual_texts.iter().filter(|v| v.x.is_none()) {
-            let (Some(fg), Some(bg)) = (parse_css_color(&vt.color), white) else {
-                continue;
-            };
-            let ratio = Contrast(contrast_ratio(fg, bg));
-            let outcome = if ratio < Contrast(4.5) && !emitted {
-                emitted = true;
-                Outcome::Fail(vec![
-                    Violation::measured(format!(
-                        "{:.2}:1 contrast for {} text \"{}\"",
-                        ratio.value(),
-                        vt.role,
-                        vt.text
-                    ))
-                    .with_fix("Darken text to reach at least 4.5:1 contrast.")
-                    .with_source(RuleSource::Figure),
-                ])
-            } else {
-                Outcome::Pass
-            };
-            out.record(Some(idx), &loc, outcome);
+        let outcome = check_contrast(
+            &item.color,
+            bg,
+            item.font_size_px,
+            item.font_weight,
+            format_args!(
+                "WCAG contrast ({} on {}) for \"{}\"",
+                item.color, item.background, item.text
+            ),
+        );
+        if item.figure.is_some() || matches!(outcome, Outcome::Fail(_)) {
+            out.record(item.figure, &item.selector, outcome);
         }
+    }
+    check_unpositioned_text(dom, out, |text, facts| {
+        let bg = facts
+            .background
+            .as_deref()
+            .and_then(parse_css_color)
+            .unwrap_or(SrgbColor::WHITE);
+        check_contrast(
+            &text.color,
+            bg,
+            text.font_size_px,
+            400.0,
+            format_args!("contrast for {} text \"{}\"", text.role, text.text),
+        )
+    });
+}
+
+fn check_all_caps(text: &str, role: &str) -> Outcome {
+    if !text.trim().contains(' ') {
+        return Outcome::NotApplicable;
+    }
+    let mut letters = text.chars().filter(|c| c.is_alphabetic());
+    if letters.clone().nth(9).is_none() {
+        Outcome::NotApplicable
+    } else if letters.all(char::is_uppercase) {
+        Outcome::fail(format!("ALL CAPS {role} \"{text}\""))
+    } else {
+        Outcome::Pass
     }
 }
 
 pub(super) fn all_caps_text(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
-    for item in dom.texts.iter() {
-        let letters: Vec<char> = item.text.chars().filter(|c| c.is_alphabetic()).collect();
-        let identifier = !item.text.trim().contains(' ');
-        if item.is_code || identifier || letters.len() < 10 {
-            continue;
-        }
-        let outcome = if letters.iter().all(|c| c.is_uppercase()) {
-            Outcome::fail(format!("ALL CAPS label \"{}\"", item.text))
-        } else if item.figure.is_some() {
-            Outcome::Pass
-        } else {
-            Outcome::NotApplicable
-        };
-        out.record(item.figure, &item.selector, outcome);
-    }
-    for (idx, fig) in dom.metrics.figures.iter().enumerate() {
-        let Some(facts) = &fig.facts else { continue };
-        let loc = fig.location();
-        let mut emitted = false;
-        for vt in facts.virtual_texts.iter().filter(|v| v.x.is_none()) {
-            let letters: Vec<char> = vt.text.chars().filter(|c| c.is_alphabetic()).collect();
-            if letters.len() < 10 {
-                continue;
-            }
-            let outcome = if letters.iter().all(|c| c.is_uppercase()) && !emitted {
-                emitted = true;
-                Outcome::Fail(vec![
-                    Violation::measured(format!("ALL CAPS {} \"{}\"", vt.role, vt.text))
-                        .with_source(RuleSource::Figure),
-                ])
-            } else {
-                Outcome::Pass
-            };
-            out.record(Some(idx), &loc, outcome);
+    for item in dom.texts.iter().filter(|item| !item.is_code) {
+        let outcome = check_all_caps(&item.text, "label");
+        if item.figure.is_some() || matches!(outcome, Outcome::Fail(_)) {
+            out.record(item.figure, &item.selector, outcome);
         }
     }
+    check_unpositioned_text(dom, out, |text, _| check_all_caps(&text.text, &text.role));
 }
 
 pub(super) fn label_collision(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
@@ -518,24 +524,25 @@ pub(super) fn label_collision(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>
     }
     for (fi, count) in fig_text_counts {
         if count >= 2 {
-            out.record(Some(fi), "", Outcome::Pass);
+            out.mark_applied(fi);
         }
     }
-    let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_by(|&a, &b| items[a].y.total_cmp(&items[b].y));
+    let mut order: Vec<_> = items.iter().map(|item| (item, line_boxes(item))).collect();
+    order.sort_by(|(a, _), (b, _)| a.y.total_cmp(&b.y));
     let mut reported_pairs = BTreeSet::new();
-    for (pos, &i) in order.iter().enumerate() {
-        let a = &items[i];
+    for (pos, (a, a_lines)) in order.iter().enumerate() {
         let a_bottom = a.y + a.height;
-        for &j in &order[pos + 1..] {
-            let b = &items[j];
+        for (b, b_lines) in &order[pos + 1..] {
             if b.y >= a_bottom {
                 break;
             }
-            if a.figure != b.figure || (a.is_code && b.is_code) || !lines_collide(a, b) {
+            if a.figure != b.figure || (a.is_code && b.is_code) || !lines_collide(a_lines, b_lines)
+            {
                 continue;
             }
-            if reported_pairs.insert((a.selector.clone(), b.selector.clone())) {
+            let first = (a.selector.as_str(), a.text.as_str());
+            let second = (b.selector.as_str(), b.text.as_str());
+            if reported_pairs.insert((a.figure, first.min(second), first.max(second))) {
                 let loc = format!("{} <-> {}", a.selector, b.selector);
                 let v = Violation::measured(format!(
                     "overlapping text \"{}\" and \"{}\"",
@@ -547,15 +554,16 @@ pub(super) fn label_collision(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>
     }
 }
 
-fn line_boxes(item: &MeasuredText) -> Vec<[f64; 4]> {
+fn line_boxes(item: &MeasuredText) -> Cow<'_, [[f64; 4]]> {
     let lines = if item.lines.is_empty() {
-        vec![[item.x, item.y, item.width, item.height]]
+        Cow::Owned(vec![[item.x, item.y, item.width, item.height]])
     } else {
-        item.lines.clone()
+        Cow::Borrowed(item.lines.as_slice())
     };
     let Some(v) = item.visible else { return lines };
     lines
-        .into_iter()
+        .iter()
+        .copied()
         .filter_map(|[x, y, w, h]| {
             let x1 = x.max(v.x);
             let y1 = y.max(v.y);
@@ -566,8 +574,7 @@ fn line_boxes(item: &MeasuredText) -> Vec<[f64; 4]> {
         .collect()
 }
 
-fn lines_collide(a: &MeasuredText, b: &MeasuredText) -> bool {
-    let (la, lb) = (line_boxes(a), line_boxes(b));
+fn lines_collide(la: &[[f64; 4]], lb: &[[f64; 4]]) -> bool {
     la.iter().any(|ra| {
         lb.iter().any(|rb| {
             let dx = (ra[0] + ra[2]).min(rb[0] + rb[2]) - ra[0].max(rb[0]);
@@ -575,4 +582,77 @@ fn lines_collide(a: &MeasuredText, b: &MeasuredText) -> bool {
             dx > 2.0 && dy > 0.4 * ra[3].min(rb[3])
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::catalog::BookCatalog;
+    use crate::ir::{FindingId, RuleSource};
+    use crate::probe_metrics::DomMetrics;
+    use crate::rules::evaluate_dom;
+
+    fn canvas_metrics(background: &str, labels: &[serde_json::Value]) -> DomMetrics {
+        serde_json::from_value(json!({
+            "viewport_width": 800, "viewport_height": 600,
+            "scroll_width": 800, "scroll_height": 600,
+            "svg_count": 0, "canvas_count": 1, "table_count": 0, "mark_count": 0,
+            "content_area_ratio": 0.5, "text_items": [], "palette_colors": [], "tables": [],
+            "figures": [{
+                "kind": "canvas", "backend": "echarts", "selector": "#chart",
+                "x": 0, "y": 0, "width": 800, "height": 600,
+                "facts": { "background": background, "virtual_texts": labels }
+            }]
+        }))
+        .expect("valid canvas measurements")
+    }
+
+    #[test]
+    fn canvas_contrast_boundaries() {
+        let catalog = BookCatalog::load_embedded().expect("embedded catalog");
+        for (case, background, color, size, failures) in [
+            ("light on dark", "#000", "#fff", 14, 0),
+            ("translucent on dark", "#000", "#fff3", 14, 1),
+            ("regular text", "#fff", "#949494", 23, 1),
+            ("large text", "#fff", "#949494", 24, 0),
+            ("unknown background", "unknown", "#fff", 24, 1),
+        ] {
+            let label = json!({"text":"ABCDEFGHIJK", "font_size_px":size, "color":color});
+            let mut metrics = canvas_metrics(background, &[label.clone(), label]);
+            let (defects, applied) = evaluate_dom(&mut metrics, catalog);
+            assert!(applied.contains(&FindingId::LowContrast), "{case}");
+            assert!(!applied.contains(&FindingId::AllCapsText), "{case}");
+            let contrast = defects
+                .iter()
+                .filter(|d| d.rule_id == FindingId::LowContrast);
+            assert_eq!(contrast.clone().count(), failures, "{case}");
+            for defect in contrast {
+                assert_eq!(defect.source, RuleSource::Figure, "{case}");
+                assert_eq!(defect.figure, Some(0), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn coincident_canvas_labels_report_every_distinct_pair() {
+        let catalog = BookCatalog::load_embedded().expect("embedded catalog");
+        for count in 0..=5 {
+            let labels: Vec<_> = (0..count)
+                .map(|i| {
+                    json!({
+                        "text": i.to_string(), "x":10, "y":10, "width":40, "height":14,
+                        "font_size_px":14, "color":"#000"
+                    })
+                })
+                .collect();
+            let mut metrics = canvas_metrics("#fff", &labels);
+            let (defects, _) = evaluate_dom(&mut metrics, catalog);
+            let pairs = defects
+                .iter()
+                .filter(|d| d.rule_id == FindingId::LabelCollision)
+                .count();
+            assert_eq!(pairs, (0..count).sum::<usize>(), "{count} labels");
+        }
+    }
 }

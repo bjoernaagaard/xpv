@@ -2,28 +2,26 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::measurements::{ChartContext, distinct_panels};
+use super::measurements::ChartContext;
 use super::outcome::{Outcome, Violation};
-use crate::color::{contrast_ratio, oklch, parse_css_color};
+use crate::color::{SrgbColor, contrast_ratio, oklch, parse_css_color};
 use crate::ir::{AxisDim, Contrast, MarkKind};
 
 pub(super) fn default_template(ctx: &ChartContext<'_>) -> Outcome {
-    let violation = ctx
+    let Some((background, color)) = ctx
         .facts
         .background
         .as_deref()
-        .and_then(parse_css_color)
-        .filter(|&bg| {
-            let (l, c, _) = oklch(bg);
-            l < 0.97 && l > 0.3 && c < 0.1
-        })
-        .map(|_| {
-            Violation::measured(format!(
-                "tinted plot background {}",
-                ctx.facts.background.as_deref().unwrap_or_default()
-            ))
-        });
-    Outcome::from_opt(violation)
+        .and_then(|bg| parse_css_color(bg).map(|color| (bg, color)))
+    else {
+        return Outcome::NotApplicable;
+    };
+    let (l, c, _) = oklch(color);
+    if l < 0.97 && l > 0.3 && c < 0.1 {
+        Outcome::fail(format!("tinted plot background {background}"))
+    } else {
+        Outcome::Pass
+    }
 }
 
 pub(super) fn boxed_frame(ctx: &ChartContext<'_>) -> Outcome {
@@ -54,12 +52,11 @@ pub(super) fn heavy_grid(ctx: &ChartContext<'_>) -> Outcome {
                 .find(|t| t.figure == Some(ctx.index))
                 .and_then(|t| parse_css_color(&t.background))
         })
-        .or_else(|| parse_css_color("#ffffff"));
+        .unwrap_or(SrgbColor::WHITE);
     let dark_grid = ctx.facts.axes.iter().filter(|a| a.grid).find_map(|a| {
-        let c = parse_css_color(a.grid_color.as_deref()?)?;
-        let bg = plot_bg?;
-        (Contrast(contrast_ratio(c, bg)) > Contrast(2.5))
-            .then(|| a.grid_color.clone().unwrap_or_default())
+        let color = a.grid_color.as_deref()?;
+        let c = parse_css_color(color)?;
+        (Contrast(contrast_ratio(c, plot_bg)) > Contrast(2.5)).then_some(color)
     });
     if (x_grid && y_grid) || dark_grid.is_some() {
         let what = dark_grid.map_or_else(
@@ -153,7 +150,7 @@ pub(super) fn thick_line(ctx: &ChartContext<'_>) -> Outcome {
 }
 
 pub(super) fn inconsistent_compound_colors(ctx: &ChartContext<'_>) -> Outcome {
-    if distinct_panels(ctx.facts).len() < 2 {
+    if ctx.distinct_panels.len() < 2 {
         return Outcome::NotApplicable;
     }
     let mut colours: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();

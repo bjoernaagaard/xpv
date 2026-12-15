@@ -25,8 +25,7 @@ use crate::ir::{FigureKind, FindingId, RuleSource};
 use crate::probe_metrics::DomMetrics;
 use crate::report::{VisualDefect, dedup_defects, sort_defects};
 
-/// Evaluates all 65 registered typed rules over lowered `DomMetrics`, populating each
-/// figure's `applied_rules` and returning `(defects, page_applied_rules)`.
+/// Record per-figure coverage and return deterministically ranked DOM findings before AST merging.
 pub(crate) fn evaluate_dom(
     metrics: &mut DomMetrics,
     catalog: &BookCatalog,
@@ -53,7 +52,6 @@ fn collect_palettes<'a>(dom: &'a DomView<'a>) -> Vec<(Option<usize>, Vec<Chromat
         .collect()
 }
 
-/// Prepare figure measurements once, then emit results in catalog order.
 fn evaluate_rendered_rules(dom: &DomView<'_>, state: &mut RuleResults<'_>) {
     let palettes = collect_palettes(dom);
     let mut charts = Vec::new();
@@ -71,13 +69,7 @@ fn evaluate_rendered_rules(dom: &DomView<'_>, state: &mut RuleResults<'_>) {
         } else if let Some(facts) = &figure.facts {
             charts.push((
                 figure.location(),
-                ChartContext {
-                    index,
-                    figure,
-                    facts,
-                    texts: &dom.figure_texts[index],
-                    dom,
-                },
+                ChartContext::new(index, figure, facts, dom),
             ));
         }
     }
@@ -130,15 +122,9 @@ pub(crate) fn evaluate_ast_facts(
     }
 
     if ast.has_viz_or_table {
-        let (measured, fix) = match ast.lang {
-            AstLang::Python => (
-                "no data source or caption annotation found",
-                "Add a short source note naming the dataset and time window.",
-            ),
-            AstLang::TypeScript => (
-                "no source note or figcaption found in component",
-                "Add a <figcaption> or source note naming dataset and period.",
-            ),
+        let measured = match ast.lang {
+            AstLang::Python => "no data source or caption annotation found",
+            AstLang::TypeScript => "no source note or figcaption found in component",
         };
         let outcome = if ast.has_source_note {
             Outcome::Pass
@@ -147,9 +133,8 @@ pub(crate) fn evaluate_ast_facts(
         };
         results.record(
             RuleMeta {
-                id: FindingId::MissingSource,
                 source,
-                fix,
+                ..rule_for(FindingId::MissingSource).meta
             },
             &format!("{}:1", ast.file),
             None,
@@ -163,6 +148,7 @@ pub(crate) fn evaluate_ast_facts(
 fn lower_ast_signal(signal: AstSignal, source: RuleSource) -> (RuleMeta, Violation) {
     let make =
         |id, fix, measured: String| (RuleMeta { id, source, fix }, Violation::measured(measured));
+    let default_fix = |id, measured: &str| make(id, rule_for(id).meta.fix, measured.to_owned());
     match signal.kind {
         AstSignalKind::NonZeroBaseline { measured, fix } => {
             make(FindingId::NonZeroBaseline, fix, measured)
@@ -177,25 +163,22 @@ fn lower_ast_signal(signal: AstSignal, source: RuleSource) -> (RuleMeta, Violati
         AstSignalKind::PieChart { measured, fix } => {
             make(FindingId::PieChart, fix, measured.to_string())
         }
-        AstSignalKind::DynamitePlot => make(
+        AstSignalKind::DynamitePlot => default_fix(
             FindingId::DynamitePlot,
-            "Show raw points with a point-interval or violin/strip summary instead of a dynamite plot.",
-            "bar chart with error bars hides distribution shape".to_string(),
+            "bar chart with error bars hides distribution shape",
         ),
         AstSignalKind::RainbowColorscale { token, fix } => make(
             FindingId::RainbowColorscale,
             fix,
             format!("non-monotonic rainbow scale {token}"),
         ),
-        AstSignalKind::TableVerticalRules => make(
+        AstSignalKind::TableVerticalRules => default_fix(
             FindingId::TableVerticalRules,
-            "Remove vertical table gridlines and separate columns with horizontal padding.",
-            "vertical cell border class/style in table".to_string(),
+            "vertical cell border class/style in table",
         ),
-        AstSignalKind::TableZebraStriping => make(
+        AstSignalKind::TableZebraStriping => default_fix(
             FindingId::TableZebraStriping,
-            "Drop zebra striping and use clean row spacing or subtle horizontal hairlines.",
-            "zebra/alternating row striping in table".to_string(),
+            "zebra/alternating row striping in table",
         ),
     }
 }

@@ -6,74 +6,52 @@ use crate::catalog::BookCatalog;
 use crate::ir::{FindingId, RuleSource};
 use crate::report::{DefectRule, VisualDefect};
 
-/// One concrete rule violation produced when a rule's guard held and its check failed.
 #[derive(Debug, Clone)]
 pub(super) struct Violation {
     pub(super) location: Option<String>,
     pub(super) measured: String,
     pub(super) fix_override: Option<String>,
-    pub(super) source_override: Option<RuleSource>,
 }
 
 impl Violation {
-    /// Creates a violation using the enclosing rule's default location, source, and fix.
     pub(super) fn measured(measured: impl Into<String>) -> Self {
         Self {
             location: None,
             measured: measured.into(),
             fix_override: None,
-            source_override: None,
         }
     }
 
-    /// Overrides the reported location string.
     #[must_use]
     pub(super) fn at(mut self, location: impl Into<String>) -> Self {
         self.location = Some(location.into());
         self
     }
 
-    /// Overrides the rule's default fix guidance for context-specific advice.
     #[must_use]
     pub(super) fn with_fix(mut self, fix: impl Into<String>) -> Self {
         self.fix_override = Some(fix.into());
         self
     }
-
-    /// Overrides the rule's default provenance source.
-    #[must_use]
-    pub(super) const fn with_source(mut self, source: RuleSource) -> Self {
-        self.source_override = Some(source);
-        self
-    }
 }
 
-/// Atomic three-state rule evaluation result.
-///
-/// Applicability (`applied_rules`) is derived directly from [`Outcome::is_applicable`],
-/// preventing guard/check drift by construction.
+/// Both passing and failing checks count toward applied-rule coverage.
 #[derive(Debug, Clone)]
 pub(super) enum Outcome {
-    /// Required facts were absent; rule does not apply and is not recorded as applied.
     NotApplicable,
-    /// Rule applied and found no violations.
     Pass,
-    /// Rule applied and emitted one or more violations.
     Fail(Vec<Violation>),
 }
 
 impl Outcome {
-    /// A single violation using this rule's location and suggested fix.
     pub(super) fn fail(measured: impl Into<String>) -> Self {
         Self::Fail(vec![Violation::measured(measured)])
     }
 
-    /// Whether the rule's preconditions held (`Pass` or `Fail`).
     const fn is_applicable(&self) -> bool {
         !matches!(self, Self::NotApplicable)
     }
 
-    /// Converts an optional single violation into `Pass` or `Fail`.
     pub(super) fn from_opt(violation: Option<Violation>) -> Self {
         match violation {
             Some(v) => Self::Fail(vec![v]),
@@ -81,7 +59,6 @@ impl Outcome {
         }
     }
 
-    /// Converts a list of violations into `Pass` (empty) or `Fail` (non-empty).
     pub(super) fn from_violations(violations: Vec<Violation>) -> Self {
         if violations.is_empty() {
             Self::Pass
@@ -91,7 +68,6 @@ impl Outcome {
     }
 }
 
-/// Static metadata shared by every typed rule.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RuleMeta {
     pub(super) id: FindingId,
@@ -155,14 +131,13 @@ impl<'a> RuleResults<'a> {
         if let Outcome::Fail(violations) = outcome {
             for v in violations {
                 let fix = v.fix_override.as_deref().unwrap_or(meta.fix);
-                let source = v.source_override.unwrap_or(meta.source);
                 let location = v.location.unwrap_or_else(|| default_location.to_string());
                 self.defects.push(
                     VisualDefect::from_catalog(
                         self.catalog,
                         DefectRule {
                             rule_id: meta.id,
-                            source,
+                            source: meta.source,
                             fix,
                         },
                         location,
@@ -186,11 +161,8 @@ impl PageCollector<'_, '_> {
         self.results.record(self.meta, location, figure, outcome);
     }
 
-    /// The single figure gets credit for the check but whitespace belongs to the document.
-    pub(super) fn record_document_whitespace(&mut self, outcome: Outcome) {
-        if outcome.is_applicable() {
-            self.results.applied.record(Some(0), self.meta.id);
-        }
-        self.record(None, "document", outcome);
+    /// Credit a figure when evidence is reported separately, such as a page-wide finding.
+    pub(super) fn mark_applied(&mut self, figure: usize) {
+        self.results.applied.record(Some(figure), self.meta.id);
     }
 }

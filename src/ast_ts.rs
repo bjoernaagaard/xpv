@@ -6,10 +6,12 @@
 //! the configuration object that holds a bar series (`ECharts`, Chart.js, Observable Plot,
 //! `uPlot`, Nivo). Plotly calls are read trace by trace in [`inspect_plotly`].
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use ast_grep_core::AstGrep;
+use ast_grep_core::{AstGrep, Language};
 use ast_grep_language::SupportLang;
 use regex::Regex;
 
@@ -17,9 +19,9 @@ use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, ValueAxis, is_so
 
 static TS_RAINBOW_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)(?:['"](?:rainbow|jet|hsv|turbo|spectral)['"]|interpolateRainbow|interpolateSinebow)"#,
+        r"(?i)^(?:rainbow|jet|hsv|turbo|nipy_spectral)$|interpolateRainbow|interpolateSinebow",
     )
-    .expect("valid regex")
+    .expect("rainbow scale regex")
 });
 
 static TS_VERTICAL_BORDER_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -33,19 +35,13 @@ type Node<'a> = ast_grep_core::Node<'a, ast_grep_core::tree_sitter::StrDoc<Suppo
 
 fn property<'a>(object: &Node<'a>, key: &str) -> Option<Node<'a>> {
     object
-        .children()
-        .filter(|n| n.kind() == "pair")
-        .find(|n| {
-            n.field("key")
-                .is_some_and(|k| k.text().trim_matches(['\'', '"']) == key)
-        })?
+        .named_children()
+        .find(|pair| pair.kind() == "pair" && key_text(pair).as_deref() == Some(key))?
         .field("value")
 }
 
-fn literal(object: &Node<'_>, key: &str) -> Option<String> {
-    property(object, key)
-        .filter(|n| n.kind() == "string")
-        .map(|v| v.text().trim_matches(['\'', '"']).to_owned())
+fn string_property(object: &Node<'_>, key: &str) -> Option<String> {
+    string_text(&property(object, key)?)
 }
 
 fn plotly_call(node: &Node<'_>) -> bool {
@@ -59,37 +55,33 @@ fn inspect_plotly(node: &Node<'_>, lowerer: &mut TsLowerer) {
     let Some(args) = node.field("arguments") else {
         return;
     };
-    let mut values = args
-        .children()
-        .filter(|n| n.is_named() && n.kind() != "comment");
+    let mut values = args.named_children().filter(|n| !n.is_extra());
     let (Some(data), Some(layout)) = (values.nth(1), values.next()) else {
         return;
     };
-    let mut visited = std::collections::BTreeSet::new();
-    for trace in data.children().filter(|n| n.kind() == "object") {
-        if literal(&trace, "type").as_deref() != Some("bar") {
+    let mut visited = BTreeSet::new();
+    for trace in data.named_children().filter(|n| n.kind() == "object") {
+        if string_property(&trace, "type").as_deref() != Some("bar") {
             continue;
         }
-        let axis = if literal(&trace, "orientation").as_deref() == Some("h") {
+        let axis = if string_property(&trace, "orientation").as_deref() == Some("h") {
             "x"
         } else {
             "y"
         };
         let key = format!("{axis}axis");
-        let suffix = literal(&trace, &key).unwrap_or_default();
+        let suffix = string_property(&trace, &key).unwrap_or_default();
         let key = format!("{key}{}", suffix.strip_prefix(axis).unwrap_or_default());
-        if !visited.insert(key.clone()) {
-            continue;
-        }
         let Some(axis) = property(&layout, &key) else {
             continue;
         };
+        if !visited.insert(axis.node_id()) {
+            continue;
+        }
         if let Some(range) = property(&axis, "range")
             && range.kind() == "array"
-            && let Some(start) = range
-                .children()
-                .find(|n| n.is_named() && n.kind() != "comment")
-            && let Ok(lo) = start.text().parse::<f64>()
+            && let Some(start) = range.named_children().find(|n| !n.is_extra())
+            && let Some(lo) = number_text(&start)
             && lo > 0.0
         {
             lowerer.push(
@@ -100,18 +92,13 @@ fn inspect_plotly(node: &Node<'_>, lowerer: &mut TsLowerer) {
                 },
             );
         }
-        if literal(&axis, "type").as_deref() == Some("log") {
-            lowerer.push(
-                axis.start_pos().line() + 1,
-                AstSignalKind::LogScaleBars {
-                    measured: "bar chart drawn on logarithmic scale",
-                    fix: "Switch to a dot/scatter plot when using logarithmic scales.",
-                },
-            );
+        if string_property(&axis, "type").as_deref() == Some("log") {
+            lowerer.log_bars(axis.start_pos().line() + 1);
         }
     }
 }
 
+const TABLE_ELEMENTS: &[&str] = &["table", "AgGridReact", "DataTable"];
 const VIZ_ELEMENTS: &[&str] = &[
     "BarChart",
     "LineChart",
@@ -140,9 +127,9 @@ const VIZ_CALLS: &[&str] = &[
 const THREE_D_TYPES: &[&str] = &["scatter3d", "surface", "mesh3d", "bar3d", "line3d"];
 const LOG_TYPES: &[&str] = &["log", "logarithmic", "symlog"];
 
-fn key_text(pair: &Node<'_>) -> Option<String> {
-    pair.field("key")
-        .map(|k| k.text().trim_matches(['\'', '"', '`']).to_owned())
+fn key_text<'a>(pair: &Node<'a>) -> Option<Cow<'a, str>> {
+    let key = pair.field("key")?;
+    Some(string_text(&key).map_or_else(|| key.text(), Cow::Owned))
 }
 
 fn string_text(node: &Node<'_>) -> Option<String> {
@@ -152,78 +139,79 @@ fn string_text(node: &Node<'_>) -> Option<String> {
 
 fn number_text(node: &Node<'_>) -> Option<f64> {
     match node.kind().as_ref() {
-        "number" => node.text().replace('_', "").parse().ok(),
-        "unary_expression" => node.text().replace(' ', "").parse().ok(),
+        "number" | "unary_expression" => node
+            .text()
+            .replace(|c: char| c == '_' || c.is_whitespace(), "")
+            .parse()
+            .ok(),
         _ => None,
     }
 }
 
-fn named_children<'a>(node: &Node<'a>) -> impl Iterator<Item = Node<'a>> {
-    node.children()
-        .filter(|n| n.is_named() && n.kind() != "comment")
-        .collect::<Vec<_>>()
-        .into_iter()
+fn array_start(array: &Node<'_>) -> Option<f64> {
+    if array.kind() != "array" {
+        return None;
+    }
+    number_text(&array.named_children().find(|n| !n.is_extra())?)
 }
 
-/// First number of an array literal, looking through a JSX `{...}` expression wrapper.
-fn array_start(node: &Node<'_>) -> Option<f64> {
-    let array = if node.kind() == "jsx_expression" {
-        named_children(node).next()?
-    } else {
-        node.clone()
-    };
-    (array.kind() == "array")
-        .then(|| named_children(&array).next())
-        .flatten()
-        .and_then(|first| number_text(&first))
-}
-
-/// Callee text of a call or `new` expression (`Plot.barY`, `Chart`).
-fn callee(node: &Node<'_>) -> Option<String> {
+fn callee<'a>(node: &Node<'a>) -> Option<Cow<'a, str>> {
     let field = if node.kind() == "new_expression" {
         "constructor"
     } else {
         "function"
     };
-    node.field(field).map(|f| f.text().to_string())
+    node.field(field).map(|f| f.text())
 }
 
-fn jsx_name(element: &Node<'_>) -> Option<String> {
-    element.field("name").map(|n| n.text().to_string())
-}
-
-/// Attributes of a JSX opening or self-closing element as `(name, value)` pairs.
-fn jsx_attributes<'a>(element: &Node<'a>) -> Vec<(String, Option<Node<'a>>)> {
-    element
-        .children()
-        .filter(|n| n.kind() == "jsx_attribute")
-        .filter_map(|attr| {
-            let mut parts = named_children(&attr);
-            let name = parts.next()?.text().to_string();
-            Some((name, parts.next()))
-        })
-        .collect()
+fn jsx_name<'a>(element: &Node<'a>) -> Option<Cow<'a, str>> {
+    element.field("name").map(|n| n.text())
 }
 
 fn jsx_attr<'a>(element: &Node<'a>, name: &str) -> Option<Node<'a>> {
-    jsx_attributes(element)
-        .into_iter()
-        .find(|(n, _)| n == name)
-        .and_then(|(_, v)| v)
+    element
+        .named_children()
+        .filter(|n| n.kind() == "jsx_attribute")
+        .find_map(|attr| {
+            let mut parts = attr.named_children().filter(|n| !n.is_extra());
+            if parts.next()?.text() != name {
+                return None;
+            }
+            let value = parts.next()?;
+            if value.kind() == "jsx_expression" {
+                value.named_children().find(|n| !n.is_extra())
+            } else {
+                Some(value)
+            }
+        })
 }
 
-fn attr_string(value: &Node<'_>) -> Option<String> {
-    string_text(value).or_else(|| {
-        (value.kind() == "jsx_expression")
-            .then(|| named_children(value).next())
-            .flatten()
-            .and_then(|inner| string_text(&inner))
-    })
+fn component_scope(node: &Node<'_>) -> Option<usize> {
+    node.ancestors()
+        .find(|ancestor| {
+            matches!(
+                ancestor.kind().as_ref(),
+                "function_declaration"
+                    | "function_expression"
+                    | "arrow_function"
+                    | "method_definition"
+            )
+        })
+        .map(|scope| scope.node_id())
 }
 
+fn inside_jsx(element: &Node<'_>, names: &[&str]) -> bool {
+    element
+        .ancestors()
+        .filter_map(|ancestor| ancestor.field("open_tag"))
+        .filter_map(|opening| jsx_name(&opening))
+        .any(|name| names.contains(&name.as_ref()))
+}
+
+#[derive(Default)]
 struct TsLowerer {
     has_viz: bool,
-    table_count: usize,
+    table_hooks: BTreeSet<usize>,
     has_source_note: bool,
     signals: Vec<AstSignal>,
 }
@@ -256,18 +244,20 @@ impl TsLowerer {
     fn inspect_call(&mut self, node: &Node<'_>) {
         let Some(name) = callee(node) else { return };
         if name == "useReactTable" {
-            self.table_count += 1;
-        } else if VIZ_CALLS.contains(&name.as_str()) {
+            self.has_viz = true;
+            self.table_hooks.extend(component_scope(node));
+        } else if VIZ_CALLS.contains(&name.as_ref()) {
             self.has_viz = true;
         }
     }
 
     fn inspect_text(&mut self, node: &Node<'_>) {
         let text = node.text();
-        if is_source_label(&text) {
+        let content = text.trim_matches(['\'', '"', '`']).trim();
+        if is_source_label(content) {
             self.has_source_note = true;
         }
-        if TS_RAINBOW_RE.is_match(&text) {
+        if TS_RAINBOW_RE.is_match(content) {
             self.push(
                 node.start_pos().line() + 1,
                 AstSignalKind::RainbowColorscale {
@@ -283,22 +273,15 @@ impl TsLowerer {
             return;
         };
         let line = element.start_pos().line() + 1;
-        if VIZ_ELEMENTS.contains(&name.as_str()) {
+        self.inspect_table_style(element, &name);
+        if VIZ_ELEMENTS.contains(&name.as_ref()) || TABLE_ELEMENTS.contains(&name.as_ref()) {
             self.has_viz = true;
         }
-        if matches!(name.as_str(), "table" | "AgGridReact" | "DataTable") {
-            self.table_count += 1;
-        }
-        if matches!(name.as_str(), "figcaption" | "caption" | "footer") {
+        if matches!(name.as_ref(), "figcaption" | "caption") {
             self.has_source_note = true;
         }
-        let inside_pie_chart = element
-            .ancestors()
-            .filter(|a| a.kind() == "jsx_element")
-            .filter_map(|a| a.children().find(|c| c.kind() == "jsx_opening_element"))
-            .any(|o| jsx_name(&o).as_deref() == Some("PieChart"));
-        if matches!(name.as_str(), "PieChart" | "ResponsivePie")
-            || (name == "Pie" && !inside_pie_chart)
+        if matches!(name.as_ref(), "PieChart" | "ResponsivePie")
+            || (name == "Pie" && !inside_jsx(element, &["PieChart"]))
         {
             self.push(
                 line,
@@ -308,45 +291,63 @@ impl TsLowerer {
                 },
             );
         }
-        if self.table_count > 0 {
-            let text = element.text();
-            if TS_VERTICAL_BORDER_RE.is_match(&text) {
-                self.push(line, AstSignalKind::TableVerticalRules);
-            }
-            if TS_ZEBRA_RE.is_match(&text) {
-                self.push(line, AstSignalKind::TableZebraStriping);
-            }
+    }
+
+    fn inspect_table_style(&mut self, element: &Node<'_>, name: &str) {
+        let text = element.text();
+        let vertical = TS_VERTICAL_BORDER_RE.is_match(&text);
+        let striped = TS_ZEBRA_RE.is_match(&text);
+        if !vertical && !striped {
+            return;
+        }
+        if !TABLE_ELEMENTS.contains(&name)
+            && !inside_jsx(element, TABLE_ELEMENTS)
+            && !component_scope(element).is_some_and(|scope| self.table_hooks.contains(&scope))
+        {
+            return;
+        }
+        let line = element.start_pos().line() + 1;
+        if vertical {
+            self.push(line, AstSignalKind::TableVerticalRules);
+        }
+        if striped {
+            self.push(line, AstSignalKind::TableZebraStriping);
         }
     }
 
     /// Axes inside one Recharts chart element: two `<YAxis>` mean a dual axis; on a bar chart
     /// the value axis must keep zero and a linear scale.
     fn inspect_recharts_chart(&mut self, chart: &Node<'_>) {
-        let Some(opening) = chart.children().find(|c| c.kind() == "jsx_opening_element") else {
+        let Some(opening) = chart.field("open_tag") else {
             return;
         };
         let name = jsx_name(&opening).unwrap_or_default();
         if !name.ends_with("Chart") {
             return;
         }
-        let elements: Vec<Node<'_>> = chart
-            .dfs()
-            .filter(|n| {
-                matches!(
-                    n.kind().as_ref(),
-                    "jsx_opening_element" | "jsx_self_closing_element"
-                )
-            })
-            .filter(|n| owning_chart(n).is_some_and(|c| c.range() == chart.range()))
-            .collect();
-        let named = |wanted: &str| {
-            elements
-                .iter()
-                .filter(|e| jsx_name(e).as_deref() == Some(wanted))
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        let y_axes = named("YAxis");
+        let mut has_bars = name == "BarChart";
+        let mut x_axes = Vec::new();
+        let mut y_axes = Vec::new();
+        for element in chart.dfs().filter(|n| {
+            matches!(
+                n.kind().as_ref(),
+                "jsx_opening_element" | "jsx_self_closing_element"
+            )
+        }) {
+            let Some(tag) = jsx_name(&element) else {
+                continue;
+            };
+            if !matches!(tag.as_ref(), "Bar" | "XAxis" | "YAxis")
+                || owning_chart(&element).is_none_or(|owner| owner.node_id() != chart.node_id())
+            {
+                continue;
+            }
+            match tag.as_ref() {
+                "Bar" => has_bars = true,
+                "XAxis" => x_axes.push(element),
+                _ => y_axes.push(element),
+            }
+        }
         if y_axes.len() >= 2 {
             self.push(
                 y_axes[1].start_pos().line() + 1,
@@ -356,14 +357,13 @@ impl TsLowerer {
                 },
             );
         }
-        let has_bars = name == "BarChart" || !named("Bar").is_empty();
         if !has_bars {
             return;
         }
         let horizontal = jsx_attr(&opening, "layout")
-            .and_then(|v| attr_string(&v))
+            .and_then(|v| string_text(&v))
             .is_some_and(|l| l == "vertical");
-        let value_axes = if horizontal { named("XAxis") } else { y_axes };
+        let value_axes = if horizontal { x_axes } else { y_axes };
         for axis in value_axes {
             let line = axis.start_pos().line() + 1;
             if let Some(lo) = jsx_attr(&axis, "domain").and_then(|v| array_start(&v))
@@ -372,7 +372,7 @@ impl TsLowerer {
                 self.non_zero(line, lo);
             }
             if jsx_attr(&axis, "scale")
-                .and_then(|v| attr_string(&v))
+                .and_then(|v| string_text(&v))
                 .is_some_and(|s| LOG_TYPES.contains(&s.as_str()))
             {
                 self.log_bars(line);
@@ -385,8 +385,8 @@ impl TsLowerer {
             return;
         };
         let line = pair.start_pos().line() + 1;
-        let value_str = string_text(&value).map(|v| v.to_ascii_lowercase());
         if key == "type" {
+            let value_str = string_text(&value).map(|v| v.to_ascii_lowercase());
             match value_str.as_deref() {
                 Some("bar") => self.has_viz = true,
                 Some("pie" | "doughnut") => self.push(
@@ -403,15 +403,13 @@ impl TsLowerer {
         if key == "is3D" && value.kind() == "true" {
             self.three_d(line);
         }
-        let dual = match key.as_str() {
-            "yAxis" => object_children(&value).len() >= 2,
+        let dual = match key.as_ref() {
+            "yAxis" if value.kind() == "array" => object_children(&value).nth(1).is_some(),
             "yaxis2" => true,
-            "axes" => {
-                let axes = object_children(&value);
-                axes.len() >= 3
-                    && axes
-                        .iter()
-                        .any(|a| property(a, "side").and_then(|s| number_text(&s)) == Some(1.0))
+            "axes" if value.kind() == "array" => {
+                object_children(&value).nth(2).is_some()
+                    && object_children(&value)
+                        .any(|a| property(&a, "side").and_then(|s| number_text(&s)) == Some(1.0))
             }
             _ => false,
         };
@@ -424,7 +422,7 @@ impl TsLowerer {
                 },
             );
         }
-        if matches!(key.as_str(), "caption" | "source") {
+        if key == "caption" && string_text(&value).is_some_and(|s| !s.trim().is_empty()) {
             self.has_source_note = true;
         }
     }
@@ -439,27 +437,29 @@ impl TsLowerer {
         );
     }
 
-    /// Value-axis settings inside the configuration object that holds a bar series.
     fn inspect_bar_config(&mut self, root: &Node<'_>, axis: ValueAxis) {
         for pair in root.dfs().filter(|n| n.kind() == "pair") {
-            if !key_text(&pair).is_some_and(|k| axis.ts_keys().contains(&k.as_str())) {
+            if !key_text(&pair).is_some_and(|k| axis.ts_keys().contains(&k.as_ref())) {
                 continue;
             }
             let Some(value) = pair.field("value") else {
                 continue;
             };
-            let configs: Vec<Node<'_>> = match value.kind().as_ref() {
-                "object" => vec![value],
-                "array" => named_children(&value)
-                    .filter(|n| n.kind() == "object")
-                    .collect(),
-                _ => continue,
-            };
-            for config in configs {
-                for setting in named_children(&config).filter(|n| n.kind() == "pair") {
-                    self.inspect_axis_setting(&setting);
+            match value.kind().as_ref() {
+                "object" => self.inspect_axis_object(&value),
+                "array" => {
+                    for config in object_children(&value) {
+                        self.inspect_axis_object(&config);
+                    }
                 }
+                _ => {}
             }
+        }
+    }
+
+    fn inspect_axis_object(&mut self, config: &Node<'_>) {
+        for setting in config.named_children().filter(|n| n.kind() == "pair") {
+            self.inspect_axis_setting(&setting);
         }
     }
 
@@ -468,7 +468,7 @@ impl TsLowerer {
             return;
         };
         let line = setting.start_pos().line() + 1;
-        match key.as_str() {
+        match key.as_ref() {
             "min" => {
                 if let Some(lo) = number_text(&value)
                     && lo > 0.0
@@ -501,23 +501,14 @@ impl TsLowerer {
     }
 }
 
-/// Array elements that are object literals (`yAxis: [{...}, {...}]`).
-fn object_children<'a>(node: &Node<'a>) -> Vec<Node<'a>> {
-    if node.kind() == "array" {
-        named_children(node)
-            .filter(|n| n.kind() == "object")
-            .collect()
-    } else {
-        Vec::new()
-    }
+fn object_children<'a, 'tree>(node: &'a Node<'tree>) -> impl Iterator<Item = Node<'tree>> + 'a {
+    node.named_children().filter(|n| n.kind() == "object")
 }
 
-/// The nearest enclosing Recharts chart element (`<BarChart>`, `<LineChart>`, ...).
 fn owning_chart<'a>(node: &Node<'a>) -> Option<Node<'a>> {
     node.ancestors().find(|a| {
         a.kind() == "jsx_element"
-            && a.children()
-                .find(|c| c.kind() == "jsx_opening_element")
+            && a.field("open_tag")
                 .and_then(|o| jsx_name(&o))
                 .is_some_and(|n| n.ends_with("Chart"))
     })
@@ -526,7 +517,7 @@ fn owning_chart<'a>(node: &Node<'a>) -> Option<Node<'a>> {
 /// Bar series markers outside Plotly calls, with the axis that carries their values.
 fn bar_marker(node: &Node<'_>) -> Option<ValueAxis> {
     match node.kind().as_ref() {
-        "call_expression" => match callee(node)?.as_str() {
+        "call_expression" => match callee(node)?.as_ref() {
             "Plot.barY" | "uPlot.paths.bars" => Some(ValueAxis::Y),
             "Plot.barX" => Some(ValueAxis::X),
             _ => None,
@@ -543,7 +534,7 @@ fn bar_marker(node: &Node<'_>) -> Option<ValueAxis> {
             if jsx_name(node).as_deref() == Some("ResponsiveBar") =>
         {
             let horizontal = jsx_attr(node, "layout")
-                .and_then(|v| attr_string(&v))
+                .and_then(|v| string_text(&v))
                 .is_some_and(|l| l == "horizontal");
             Some(if horizontal {
                 ValueAxis::X
@@ -568,48 +559,42 @@ fn bar_config_root<'a>(marker: &Node<'a>) -> Option<Node<'a>> {
 /// category y axis).
 fn config_is_horizontal(root: &Node<'_>) -> bool {
     root.dfs().filter(|n| n.kind() == "pair").any(|pair| {
-        let key = key_text(&pair);
-        let value = pair.field("value");
-        (key.as_deref() == Some("indexAxis")
-            && value.and_then(|v| string_text(&v)).as_deref() == Some("y"))
-            || (key.as_deref() == Some("yAxis")
-                && pair.field("value").is_some_and(|v| {
-                    v.kind() == "object" && literal(&v, "type").as_deref() == Some("category")
-                }))
+        let Some(value) = pair.field("value") else {
+            return false;
+        };
+        match key_text(&pair).as_deref() {
+            Some("indexAxis") => string_text(&value).as_deref() == Some("y"),
+            Some("yAxis") => {
+                value.kind() == "object"
+                    && string_property(&value, "type").as_deref() == Some("category")
+            }
+            _ => false,
+        }
     })
 }
 
-/// Lowers TypeScript/TSX/JSX/JS visualization source into backend-neutral [`AstFacts`].
+fn source_language(path: &Path) -> SupportLang {
+    SupportLang::from_path(path)
+        .or_else(|| {
+            // ast-grep 0.51 matches registered file extensions case-sensitively.
+            SupportLang::from_path(path.with_extension(path.extension()?.to_ascii_lowercase()))
+        })
+        .unwrap_or(SupportLang::JavaScript)
+}
+
+/// Lowers TypeScript and JavaScript with the corresponding JSX grammar when needed.
 pub(crate) fn lower_typescript_source(path: &Path, source: &str) -> AstFacts {
-    let lang = match path.extension().and_then(|e| e.to_str()) {
-        Some("tsx") => SupportLang::Tsx,
-        Some("ts") => SupportLang::TypeScript,
-        _ => SupportLang::JavaScript,
-    };
-    let grep = AstGrep::new(source, lang);
+    let grep = AstGrep::new(source, source_language(path));
     let root = grep.root();
-    let mut lowerer = TsLowerer {
-        has_viz: false,
-        table_count: 0,
-        has_source_note: false,
-        signals: Vec::new(),
-    };
+    let mut lowerer = TsLowerer::default();
+    // A component may define JSX rows before calling useReactTable.
+    let mut jsx_elements = Vec::new();
     let mut configs: Vec<(Node<'_>, ValueAxis)> = Vec::new();
 
     for node in root.dfs() {
         if plotly_call(&node) {
             inspect_plotly(&node, &mut lowerer);
             lowerer.has_viz = true;
-        }
-        match node.kind().as_ref() {
-            "jsx_opening_element" | "jsx_self_closing_element" => {
-                lowerer.inspect_jsx_element(&node);
-            }
-            "jsx_element" => lowerer.inspect_recharts_chart(&node),
-            "call_expression" | "new_expression" => lowerer.inspect_call(&node),
-            "pair" => lowerer.inspect_pair(&node),
-            "string" | "template_string" | "jsx_text" => lowerer.inspect_text(&node),
-            _ => {}
         }
         if let Some(axis) = bar_marker(&node)
             && !node.ancestors().any(|a| plotly_call(&a))
@@ -623,6 +608,17 @@ pub(crate) fn lower_typescript_source(path: &Path, source: &str) -> AstFacts {
             };
             configs.push((config, axis));
         }
+        match node.kind().as_ref() {
+            "jsx_opening_element" | "jsx_self_closing_element" => jsx_elements.push(node),
+            "jsx_element" => lowerer.inspect_recharts_chart(&node),
+            "call_expression" | "new_expression" => lowerer.inspect_call(&node),
+            "pair" => lowerer.inspect_pair(&node),
+            "string" | "template_string" | "jsx_text" => lowerer.inspect_text(&node),
+            _ => {}
+        }
+    }
+    for element in &jsx_elements {
+        lowerer.inspect_jsx_element(element);
     }
     for (config, axis) in &configs {
         lowerer.inspect_bar_config(config, *axis);
@@ -631,8 +627,33 @@ pub(crate) fn lower_typescript_source(path: &Path, source: &str) -> AstFacts {
     AstFacts {
         file: path.display().to_string(),
         lang: AstLang::TypeScript,
-        has_viz_or_table: lowerer.has_viz || lowerer.table_count > 0,
+        has_viz_or_table: lowerer.has_viz,
         has_source_note: lowerer.has_source_note,
         signals: lowerer.signals,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Path, SupportLang, source_language};
+
+    #[test]
+    fn javascript_and_typescript_extensions() {
+        for (file, language) in [
+            ("chart.TS", SupportLang::TypeScript),
+            ("chart.TSX", SupportLang::Tsx),
+            ("chart.mts", SupportLang::TypeScript),
+            ("chart.cts", SupportLang::TypeScript),
+            ("chart.jsx", SupportLang::JavaScript),
+            ("chart.mjs", SupportLang::JavaScript),
+            ("chart.unknown", SupportLang::JavaScript),
+        ] {
+            assert_eq!(source_language(Path::new(file)), language, "{file}");
+            assert_eq!(
+                source_language(Path::new(&file.to_ascii_uppercase())),
+                language,
+                "{file}"
+            );
+        }
     }
 }

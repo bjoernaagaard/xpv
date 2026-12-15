@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use super::measurements::{SOURCE_RE, TableContext, is_ordinal_label, is_value_sorted};
+use super::measurements::{
+    SOURCE_RE, TableContext, is_alphabetical, is_ordinal_label, is_value_sorted,
+};
 use super::outcome::{Outcome, Violation};
 use crate::ir::Px;
 use crate::probe_metrics::MeasuredTable;
@@ -95,11 +97,11 @@ pub(super) fn table_alphabetical_order(ctx: &TableContext<'_>) -> Outcome {
     let Some(stub) = ctx.table.columns.first() else {
         return Outcome::NotApplicable;
     };
-    let names: Vec<String> = stub.texts.iter().map(|t| t.to_lowercase()).collect();
+    let names = &stub.texts;
     if names.len() < 5 || names.iter().any(|n| is_ordinal_label(n)) {
         return Outcome::NotApplicable;
     }
-    let alphabetical = names.is_sorted_by(|left, right| left < right);
+    let alphabetical = is_alphabetical(names.iter().map(String::as_str));
     let sorted_by_value = ctx.numeric_cols.iter().any(|c| is_value_sorted(&c.values));
     if alphabetical && !sorted_by_value {
         Outcome::fail(format!("{} rows in alphabetical order", names.len()))
@@ -125,16 +127,17 @@ pub(super) fn table_unformatted_numbers(ctx: &TableContext<'_>) -> Outcome {
     if !ctx.numeric_table {
         return Outcome::NotApplicable;
     }
+    let mut violations = Vec::new();
     for col in &ctx.numeric_cols {
         let decimals: BTreeSet<usize> = col.decimals.iter().copied().collect();
         if decimals.len() > 1 || decimals.iter().any(|&d| d > 3) {
-            return Outcome::fail(format!(
+            violations.push(Violation::measured(format!(
                 "column \"{}\" mixes {decimals:?} decimals",
                 col.header
-            ));
+            )));
         }
     }
-    Outcome::Pass
+    Outcome::from_violations(violations)
 }
 
 pub(super) fn table_missing_zero_ambiguity(ctx: &TableContext<'_>) -> Outcome {
@@ -158,15 +161,13 @@ pub(super) fn table_flattened_heading_hierarchy(ctx: &TableContext<'_>) -> Outco
     let table = ctx.table;
     if !ctx.numeric_table {
         Outcome::NotApplicable
-    } else if table.spanners > 0 {
-        Outcome::Pass
-    } else if table.header_prefix_repeats >= 2 {
+    } else if table.spanners == 0 && table.header_prefix_repeats >= 2 {
         Outcome::fail(format!(
             "{} headers repeat one prefix",
             table.header_prefix_repeats
         ))
     } else {
-        Outcome::NotApplicable
+        Outcome::Pass
     }
 }
 

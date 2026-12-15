@@ -7,17 +7,36 @@ use crate::probe_metrics::{ChartFacts, MeasuredFigure, MeasuredTable, PageRect, 
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// Shared chart evaluation context passed to chart-scoped rules.
 #[derive(Debug)]
 pub(super) struct ChartContext<'a> {
     pub(super) index: usize,
     pub(super) figure: &'a MeasuredFigure,
     pub(super) facts: &'a ChartFacts,
     pub(super) texts: &'a [&'a str],
+    pub(super) distinct_panels: Vec<&'a PageRect>,
+    pub(super) year_span: Option<f64>,
     pub(super) dom: &'a DomView<'a>,
 }
 
-/// Shared table evaluation context passed to figure-table rules.
+impl<'a> ChartContext<'a> {
+    pub(super) fn new(
+        index: usize,
+        figure: &'a MeasuredFigure,
+        facts: &'a ChartFacts,
+        dom: &'a DomView<'a>,
+    ) -> Self {
+        Self {
+            index,
+            figure,
+            facts,
+            texts: &dom.figure_texts[index],
+            distinct_panels: distinct_panels(facts),
+            year_span: year_span(facts),
+            dom,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct TableContext<'a> {
     pub(super) table: &'a MeasuredTable,
@@ -26,7 +45,6 @@ pub(super) struct TableContext<'a> {
 }
 
 impl<'a> TableContext<'a> {
-    /// Precomputes numeric column summary once per figure table.
     pub(super) fn new(table: &'a MeasuredTable) -> Self {
         let numeric_cols: Vec<_> = table
             .columns
@@ -45,7 +63,6 @@ impl<'a> TableContext<'a> {
     }
 }
 
-/// One parsed chromatic palette entry belonging to a figure's categorical palette.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ChromaticEntry<'a> {
     pub(super) color: &'a str,
@@ -54,10 +71,10 @@ pub(super) struct ChromaticEntry<'a> {
     pub(super) area: AreaPx,
 }
 
-pub(super) static YEAR_RE: LazyLock<Regex> =
+static YEAR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(19|20)\d{2}$").expect("year regex"));
 
-pub(super) static MONTH_RE: LazyLock<Regex> = LazyLock::new(|| {
+static MONTH_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?( \d{2,4})?$|^(mon|tue|wed|thu|fri|sat|sun)[a-z]*$|^q[1-4]( \d{4})?$|^\d{4}-\d{2}(-\d{2})?$|^\d{4} ?q[1-4]$")
         .expect("month regex")
 });
@@ -72,7 +89,6 @@ pub(super) static CURRENCY_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("currency regex")
 });
 
-/// Whether any text string in `texts` matches `re`.
 pub(super) fn any_text(texts: &[&str], re: &Regex) -> bool {
     texts.iter().any(|t| re.is_match(t))
 }
@@ -80,6 +96,15 @@ pub(super) fn any_text(texts: &[&str], re: &Regex) -> bool {
 /// Ties are allowed when a chart or table is ranked by value in either direction.
 pub(super) fn is_value_sorted(values: &[f64]) -> bool {
     values.is_sorted() || values.is_sorted_by(|left, right| left >= right)
+}
+
+/// Repeated categories are common in grouped bars, but a single category has no order.
+pub(super) fn is_alphabetical<'a>(labels: impl Iterator<Item = &'a str>) -> bool {
+    let mut distinct = false;
+    labels.map(str::to_lowercase).is_sorted_by(|left, right| {
+        distinct |= left != right;
+        left <= right
+    }) && distinct
 }
 
 /// Whether a category label has a natural numeric or calendar ordering.
@@ -99,7 +124,7 @@ pub(super) fn overlap_ratio(a: &PageRect, b: &PageRect) -> Ratio {
 }
 
 /// Panels occupying distinct screen regions (layered charts share the same plot rect).
-pub(super) fn distinct_panels(facts: &ChartFacts) -> Vec<&PageRect> {
+fn distinct_panels(facts: &ChartFacts) -> Vec<&PageRect> {
     let mut out: Vec<&PageRect> = Vec::new();
     for p in &facts.panels {
         if !out.iter().any(|q| overlap_ratio(p, q) > Ratio(0.9)) {
@@ -109,7 +134,6 @@ pub(super) fn distinct_panels(facts: &ChartFacts) -> Vec<&PageRect> {
     out
 }
 
-/// Whether two panel indices refer to the same screen region.
 pub(super) fn same_panel(facts: &ChartFacts, a: usize, b: usize) -> bool {
     if a == b {
         return true;
@@ -121,34 +145,40 @@ pub(super) fn same_panel(facts: &ChartFacts, a: usize, b: usize) -> bool {
 }
 
 /// Year span shown on a time-like axis, from year tick labels or a year-valued domain.
-pub(super) fn year_span(facts: &ChartFacts) -> Option<(usize, f64)> {
+fn year_span(facts: &ChartFacts) -> Option<f64> {
     for axis in &facts.axes {
-        let years: Vec<f64> = axis
+        let mut count = 0;
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for year in axis
             .labels
             .iter()
-            .filter(|l| YEAR_RE.is_match(l.trim()))
-            .filter_map(|l| l.trim().parse().ok())
-            .collect();
-        if years.len() >= 2 && years.len() * 2 >= axis.labels.len() {
-            let lo = years.iter().copied().fold(f64::MAX, f64::min);
-            let hi = years.iter().copied().fold(f64::MIN, f64::max);
-            return Some((years.len(), hi - lo));
+            .map(|l| l.trim())
+            .filter(|l| YEAR_RE.is_match(l))
+            .filter_map(|l| l.parse::<f64>().ok())
+        {
+            count += 1;
+            lo = lo.min(year);
+            hi = hi.max(year);
+        }
+        if count >= 2 && count * 2 >= axis.labels.len() {
+            return Some(hi - lo);
         }
         if let Some([lo, hi]) = axis.domain
             && (1900.0..=2100.0).contains(&lo)
             && (1900.0..=2100.0).contains(&hi)
-            && axis
-                .title
-                .as_deref()
-                .is_some_and(|t| t.to_lowercase().contains("year"))
+            && axis.title.as_deref().is_some_and(|t| {
+                t.as_bytes()
+                    .windows(4)
+                    .any(|w| w.eq_ignore_ascii_case(b"year"))
+            })
         {
-            return Some((axis.labels.len(), (hi - lo).abs()));
+            return Some((hi - lo).abs());
         }
     }
     None
 }
 
-/// Whether an sRGB color is effectively achromatic (gray/black/white).
 pub(super) fn is_neutral(rgb: SrgbColor) -> bool {
     let max_c = rgb.r.max(rgb.g).max(rgb.b);
     let min_c = rgb.r.min(rgb.g).min(rgb.b);

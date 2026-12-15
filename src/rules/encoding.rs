@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::measurements::{
-    ChartContext, ChromaticEntry, any_text, distinct_panels, is_ordinal_label, is_value_sorted,
+    ChartContext, ChromaticEntry, any_text, is_alphabetical, is_ordinal_label, is_value_sorted,
 };
 use super::outcome::{Outcome, Violation};
 use crate::color::{cvd_collisions, is_oversaturated_fill, oklch, parse_css_color};
@@ -58,7 +58,7 @@ pub(super) fn small_data_chart(ctx: &ChartContext<'_>) -> Outcome {
 }
 
 pub(super) fn animation_instead_of_multiples(ctx: &ChartContext<'_>) -> Outcome {
-    if !ctx.facts.animated && distinct_panels(ctx.facts).len() < 2 {
+    if !ctx.facts.animated && ctx.distinct_panels.len() < 2 {
         return Outcome::NotApplicable;
     }
     if ctx.facts.animated {
@@ -125,7 +125,7 @@ pub(super) fn rainbow_colorscale(ctx: &ChartContext<'_>) -> Outcome {
         return Outcome::NotApplicable;
     };
 
-    let colors: Vec<(f64, f64, f64)> = stops
+    let mut colors: Vec<(f64, f64, f64)> = stops
         .iter()
         .filter_map(|c| parse_css_color(c))
         .map(oklch)
@@ -133,7 +133,7 @@ pub(super) fn rainbow_colorscale(ctx: &ChartContext<'_>) -> Outcome {
     if colors.len() < 5 {
         return Outcome::NotApplicable;
     }
-    if is_ordered_lightness_scale(&colors, order) {
+    if is_ordered_lightness_scale(&mut colors, order) {
         Outcome::Pass
     } else {
         Outcome::fail(format!(
@@ -143,26 +143,23 @@ pub(super) fn rainbow_colorscale(ctx: &ChartContext<'_>) -> Outcome {
     }
 }
 
-fn is_ordered_lightness_scale(colors: &[(f64, f64, f64)], order: StopOrder) -> bool {
+fn is_ordered_lightness_scale(colors: &mut [(f64, f64, f64)], order: StopOrder) -> bool {
     let ordered = order == StopOrder::Scale;
-    let chromatic: Vec<&(f64, f64, f64)> = colors.iter().filter(|c| c.1 > 0.04).collect();
-    if chromatic.len() < 4 {
+    if !ordered {
+        colors.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    let hues: Vec<f64> = colors.iter().filter(|c| c.1 > 0.04).map(|c| c.2).collect();
+    if hues.len() < 4 {
         return true;
     }
-    let mut seq: Vec<(f64, f64, f64)> = colors.to_vec();
-    if !ordered {
-        seq.sort_by(|a, b| a.0.total_cmp(&b.0));
-    }
-    let hues: Vec<f64> = seq.iter().filter(|c| c.1 > 0.04).map(|c| c.2).collect();
     let mut travel = 0.0;
     for w in hues.windows(2) {
         let d = (w[1] - w[0]).rem_euclid(360.0);
         travel += d.min(360.0 - d);
     }
     if ordered {
-        let lightness: Vec<f64> = seq.iter().map(|c| c.0).collect();
-        let total: f64 = lightness.windows(2).map(|w| (w[1] - w[0]).abs()).sum();
-        let net = (lightness[lightness.len() - 1] - lightness[0]).abs();
+        let total: f64 = colors.windows(2).map(|w| (w[1].0 - w[0].0).abs()).sum();
+        let net = (colors[colors.len() - 1].0 - colors[0].0).abs();
         return travel < 200.0 || total <= net * 1.3 + 0.05;
     }
     let mut net_hue = 0.0;
@@ -178,13 +175,10 @@ pub(super) fn too_many_colors(chromatic: &[ChromaticEntry<'_>]) -> Outcome {
         return Outcome::NotApplicable;
     }
     if chromatic.len() > 8 {
-        Outcome::Fail(vec![
-            Violation::measured(format!(
-                "{} distinct chromatic series colors",
-                chromatic.len()
-            ))
-            .at("svg"),
-        ])
+        Outcome::fail(format!(
+            "{} distinct chromatic series colors",
+            chromatic.len()
+        ))
     } else {
         Outcome::Pass
     }
@@ -258,6 +252,7 @@ pub(super) fn excess_ticks(ctx: &ChartContext<'_>) -> Outcome {
     if ctx.facts.axes.is_empty() {
         return Outcome::NotApplicable;
     }
+    let mut violations = Vec::new();
     for axis in &ctx.facts.axes {
         let length = ctx.facts.panels.get(axis.panel).map_or(0.0, |p| {
             if axis.dim == AxisDim::X {
@@ -273,13 +268,13 @@ pub(super) fn excess_ticks(ctx: &ChartContext<'_>) -> Outcome {
             0.0
         };
         if ticks > MAX_TICKS || per_100 > 6.0 {
-            return Outcome::fail(format!(
+            violations.push(Violation::measured(format!(
                 "{} ticks on the {} axis ({per_100:.1} per 100px)",
                 axis.ticks, axis.dim
-            ));
+            )));
         }
     }
-    Outcome::Pass
+    Outcome::from_violations(violations)
 }
 
 fn axis_ticks(axis: &AxisFacts) -> f64 {
@@ -308,11 +303,7 @@ pub(super) fn alphabetical_order(ctx: &ChartContext<'_>) -> Outcome {
             bars.sort_by(|a, b| a.x.total_cmp(&b.x));
         }
     }
-    let alphabetical = bars
-        .iter()
-        .filter_map(|bar| bar.label.as_deref())
-        .map(str::to_lowercase)
-        .is_sorted_by(|left, right| left < right);
+    let alphabetical = is_alphabetical(bars.iter().filter_map(|bar| bar.label.as_deref()));
     let values: Vec<f64> = bars
         .iter()
         .map(|b| {
