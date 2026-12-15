@@ -541,6 +541,45 @@ TABLE_WITH_ICON_PAGE = """<!doctype html><html><body>
 <tbody><tr><td>Q1</td><td style="text-align:right">10</td></tr></tbody></table>
 </body></html>"""
 
+HORIZONTAL_ECHARTS_PAGE = """<!doctype html><html><body>
+<div id="ec" _echarts_instance_="ec_h" style="width:420px;height:260px">
+  <canvas width="420" height="260" style="width:420px;height:260px"></canvas>
+</div>
+<script>
+const root = document.getElementById("ec");
+const xTicks = [0, 1, 2, 3, 4].map((v) => ({ value: v }));
+const cats = ["Alpha", "Beta", "Delta", "Gamma", "Omega"];
+const option = {
+  title: { text: "Regional Revenue" },
+  xAxis: [{ type: "value" }],
+  yAxis: [{ type: "category", data: cats }],
+  series: [{ type: "bar", data: [12, 48, 25, 60, 19] }],
+};
+const model = {
+  getComponent(key) {
+    if (key === "xAxis") {
+      const scale = {
+        getExtent: () => [0, 60],
+        getTicks: () => xTicks,
+        getLabel: (t) => String(t.value),
+      };
+      return { axis: { type: "value", scale } };
+    }
+    if (key === "yAxis") {
+      const scale = {
+        getTicks: () => cats.map((_, i) => ({ value: i })),
+        getLabel: (t) => cats[t.value],
+      };
+      return { axis: { type: "category", scale } };
+    }
+    return null;
+  },
+};
+const inst = { getOption: () => option, getModel: () => model };
+window.echarts = { getInstanceByDom: (el) => (el === root ? inst : null) };
+</script>
+</body></html>"""
+
 
 def section_probes(s: Section) -> None:
     run = look(s.xpv, s.write("probes.html", PROBE_PAGE), "--format", "json")
@@ -581,8 +620,11 @@ def section_probes(s: Section) -> None:
     figure = next(f for f in vega["figures"] if f["backend"] == "vega")
     s.expect(
         "Vega twin measured and removed",
-        figure["twin"] and vega["svg_count"] == 0 and len(figure["facts"]["bars"]) == 2,
-        (vega["svg_count"], figure),
+        figure["twin"]
+        and vega["svg_count"] == 0
+        and vega["view_count"] == 1
+        and len(figure["facts"]["bars"]) == 2,
+        (vega["svg_count"], vega["view_count"], figure),
     )
 
     lazy = look(s.xpv, s.write("lazy_img.html", LAZY_IMG_PAGE), "--format", "json")
@@ -636,6 +678,18 @@ def section_probes(s: Section) -> None:
         "hidden sprite and 16px icon do not inflate svg_count",
         icon_dom["svg_count"] == 0 and icon_dom["table_count"] == 1,
         (icon_dom["svg_count"], icon_dom["table_count"]),
+    )
+
+    horiz_ec = look(s.xpv, s.write("horiz_ec.html", HORIZONTAL_ECHARTS_PAGE), "--format", "json")
+    horiz_fig = next(
+        f for f in horiz_ec.report["dom_metrics"]["figures"] if f["backend"] == "echarts"
+    )
+    horiz_labels = [b["label"] for b in horiz_fig["facts"]["bars"]]
+    s.expect(
+        "horizontal ECharts bars read categorical y-axis labels",
+        horiz_labels == ["Alpha", "Beta", "Delta", "Gamma", "Omega"]
+        and count(horiz_ec, "alphabetical-order") == 1,
+        (horiz_labels, horiz_ec.report["defects"]),
     )
 
 
@@ -782,8 +836,18 @@ def section_starters(s: Section) -> None:
         summary = run.report.get("summary", {})
         s.expect(
             f"{lang}/{lib} starter is clean when rendered",
-            run.rc == 0 and summary.get("total") == 0 and summary.get("applied", 0) > 0,
-            (run.rc, run.stderr[-200:], run.report.get("defects")),
+            run.rc == 0
+            and summary.get("evaluated") is True
+            and summary.get("total") == 0
+            and summary.get("applied", 0) > 0
+            and not run.report.get("probe_errors"),
+            (
+                run.rc,
+                run.stderr[-200:],
+                summary,
+                run.report.get("probe_errors"),
+                run.report.get("defects"),
+            ),
         )
 
 

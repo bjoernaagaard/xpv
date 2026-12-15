@@ -180,17 +180,22 @@ pub(super) fn is_neutral(rgb: SrgbColor) -> bool {
     (max_c - min_c) < 0.08
 }
 
-/// Extracts categorical chromatic palette entries for one figure (skipping heatmaps/ramps).
+/// Extracts categorical chromatic palette entries for one figure (skipping heatmaps/ramps
+/// and figures whose chart adapter failed).
 pub(super) fn extract_categorical_palette<'a>(
     dom: &'a DomView<'a>,
     figure: Option<usize>,
 ) -> Option<Vec<ChromaticEntry<'a>>> {
-    let has_cells = figure
-        .and_then(|i| dom.metrics.figures.get(i))
-        .and_then(|f| f.facts.as_ref())
-        .is_some_and(|f| f.mark_count(&MarkKind::Cell) > 0 || !f.continuous_colors.is_empty());
-    if has_cells {
-        return None;
+    if let Some(fig) = figure.and_then(|i| dom.metrics.figures.get(i)) {
+        if fig.has_probe_error() {
+            return None;
+        }
+        if fig
+            .valid_facts()
+            .is_some_and(|f| f.mark_count(&MarkKind::Cell) > 0 || !f.continuous_colors.is_empty())
+        {
+            return None;
+        }
     }
     let chromatic: Vec<ChromaticEntry<'a>> = dom
         .metrics

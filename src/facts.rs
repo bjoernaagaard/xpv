@@ -129,7 +129,7 @@ impl<'a> DomView<'a> {
         }
         for (index, figure) in metrics.figures.iter().enumerate() {
             let group = &mut figure_texts[index];
-            if let Some(facts) = &figure.facts {
+            if let Some(facts) = figure.valid_facts() {
                 group.extend(facts.texts.iter().map(String::as_str));
                 group.extend(facts.title.as_deref());
                 let background = facts.background.as_deref().unwrap_or("rgb(255, 255, 255)");

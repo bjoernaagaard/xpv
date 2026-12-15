@@ -256,7 +256,8 @@ pub(super) fn wasted_whitespace(dom: &DomView<'_>, out: &mut PageCollector<'_, '
     let metrics = dom.metrics;
     let single_view = f64::from(metrics.scroll_height) <= f64::from(metrics.viewport_height) * 1.25
         && metrics.figures.len() == 1
-        && metrics.figures[0].kind != FigureKind::Table;
+        && metrics.figures[0].kind != FigureKind::Table
+        && !metrics.figures[0].has_probe_error();
     if single_view {
         let content_ratio = metrics.content_area_ratio.value();
         let outcome = if content_ratio > 0.0 && content_ratio < 0.15 {
@@ -278,7 +279,9 @@ pub(super) fn wasted_whitespace(dom: &DomView<'_>, out: &mut PageCollector<'_, '
         if fig.kind == FigureKind::Table || fig.width <= 0.0 || fig.height <= 0.0 {
             continue;
         }
-        let Some(facts) = &fig.facts else { continue };
+        let Some(facts) = fig.valid_facts() else {
+            continue;
+        };
         if facts.panels.is_empty() {
             continue;
         }
@@ -309,7 +312,9 @@ fn check_unpositioned_text(
     let mut meta = out.meta;
     meta.source = RuleSource::Figure;
     for (index, figure) in dom.metrics.figures.iter().enumerate() {
-        let Some(facts) = &figure.facts else { continue };
+        let Some(facts) = figure.valid_facts() else {
+            continue;
+        };
         let mut outcome = Outcome::NotApplicable;
         for text in facts.virtual_texts.iter().filter(|v| v.x.is_none()) {
             match check(text, facts) {

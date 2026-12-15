@@ -46,6 +46,7 @@ static RENDER_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| {
 });
 
 const MAX_COLOR_CHECK_COLORS: usize = 256;
+const MAX_COLOR_STR_LEN: usize = 128;
 
 const MAX_INLINE_PNG_BYTES: u64 = 10 * 1024 * 1024;
 const DEFAULT_SIDECAR: &str = ".xpd/indexes/xpv.json";
@@ -190,10 +191,11 @@ struct StarterInitOutput {
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ColorCheckInput {
     /// CSS/hex/rgb/hsl colors to evaluate (e.g. `["#0072B2", "#D55E00", "#009E73"]`).
-    #[schemars(length(max = MAX_COLOR_CHECK_COLORS))]
+    #[schemars(length(max = MAX_COLOR_CHECK_COLORS), inner(length(max = MAX_COLOR_STR_LEN)))]
     colors: Vec<String>,
     /// Background CSS/hex color for WCAG 2.1 contrast calculation (default `#ffffff`).
     #[serde(default = "default_bg")]
+    #[schemars(length(max = MAX_COLOR_STR_LEN))]
     background: String,
 }
 
@@ -647,6 +649,9 @@ fn run_color_check(input: &ColorCheckInput) -> Result<ColorCheckOutput> {
     if input.colors.len() > MAX_COLOR_CHECK_COLORS {
         anyhow::bail!("xpv-mcp: color_check accepts at most {MAX_COLOR_CHECK_COLORS} colors");
     }
+    if input.background.len() > MAX_COLOR_STR_LEN {
+        anyhow::bail!("xpv-mcp: color_check background exceeds {MAX_COLOR_STR_LEN} bytes");
+    }
     let bg = parse_css_color(&input.background).ok_or_else(|| {
         anyhow::anyhow!(
             "xpv-mcp: could not parse background color '{}'",
@@ -656,6 +661,9 @@ fn run_color_check(input: &ColorCheckInput) -> Result<ColorCheckOutput> {
     let mut parsed = Vec::with_capacity(input.colors.len());
     let mut swatches = Vec::with_capacity(input.colors.len());
     for raw in &input.colors {
+        if raw.len() > MAX_COLOR_STR_LEN {
+            anyhow::bail!("xpv-mcp: color string exceeds {MAX_COLOR_STR_LEN} bytes");
+        }
         let rgb = parse_css_color(raw)
             .ok_or_else(|| anyhow::anyhow!("xpv-mcp: could not parse color '{raw}'"))?;
         let (l, c, h) = oklch(rgb);
@@ -756,5 +764,14 @@ mod tests {
                 );
             }
         }
+        let padded = format!("{}#123", " ".repeat(super::MAX_COLOR_STR_LEN - 3));
+        assert!(
+            run_color_check(&ColorCheckInput {
+                colors: vec![padded],
+                background: default_bg(),
+            })
+            .is_err(),
+            "color strings longer than MAX_COLOR_STR_LEN must be rejected"
+        );
     }
 }

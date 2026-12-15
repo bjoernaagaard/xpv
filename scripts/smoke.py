@@ -80,11 +80,35 @@ def write_png(path: pathlib.Path, pixel: tuple[int, int, int]) -> None:
 class McpStdioClient:
     """Thin JSON-RPC 2.0 client over `xpv mcp` stdio with monotonic request IDs."""
 
-    def __init__(self, proc: subprocess.Popen[str]) -> None:
+    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
         self._proc = proc
         self._ids = itertools.count(1)
+        self._buf = bytearray()
 
-    def call(self, method: str, params: Mapping[str, object] | None = None) -> dict:
+    def _read_line(self, fd: int, deadline: float | None, req_id: int, method: str) -> str:
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl >= 0:
+                raw = bytes(self._buf[:nl])
+                del self._buf[: nl + 1]
+                return raw.decode("utf-8")
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+                    self._proc.terminate()
+                    message = f"MCP stdio call timed out waiting for id={req_id} ({method})"
+                    raise AssertionError(message)
+            chunk = os.read(fd, 4096)
+            require(chunk, f"unexpected EOF waiting for id={req_id} ({method})")
+            self._buf.extend(chunk)
+
+    def call(
+        self,
+        method: str,
+        params: Mapping[str, object] | None = None,
+        *,
+        deadline: float | None = None,
+    ) -> dict:
         req_id = next(self._ids)
         payload_params = dict(params or {})
         payload_params["_meta"] = MCP_META
@@ -95,11 +119,11 @@ class McpStdioClient:
             message = "MCP stdio pipes not attached"
             raise AssertionError(message)
         request = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": payload_params}
-        stdin.write(json.dumps(request) + "\n")
+        stdin.write((json.dumps(request) + "\n").encode("utf-8"))
         stdin.flush()
+        fd = stdout.fileno()
         while True:
-            line = stdout.readline()
-            require(line, f"unexpected EOF waiting for id={req_id} ({method})")
+            line = self._read_line(fd, deadline, req_id, method)
             msg = json.loads(line)
             if msg.get("id") == req_id:
                 return msg
@@ -383,7 +407,7 @@ def check_mcp_tasks_and_surfaces(client: McpStdioClient, work_dir: pathlib.Path)
     deadline = time.monotonic() + TASK_POLL_TIMEOUT_SECONDS
     tstate: dict = {}
     while time.monotonic() < deadline:
-        tresp = client.call("tasks/get", {"taskId": task_id})["result"]
+        tresp = client.call("tasks/get", {"taskId": task_id}, deadline=deadline)["result"]
         tstate = tresp.get("task", tresp)
         if tstate["status"] in ("completed", "failed", "cancelled"):
             require(tstate["status"] == "completed", tstate)
@@ -458,7 +482,6 @@ def check_mcp_stdio(
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
     ) as mcp_proc:
         try:
             client = McpStdioClient(mcp_proc)

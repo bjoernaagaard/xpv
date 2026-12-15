@@ -89,6 +89,18 @@ impl MeasuredFigure {
     pub(crate) fn location(&self) -> String {
         format!("{} [{}]", self.selector, self.backend)
     }
+
+    /// Chart facts when the probe succeeded without an error.
+    pub(crate) fn valid_facts(&self) -> Option<&ChartFacts> {
+        self.facts.as_ref().filter(|facts| facts.error.is_none())
+    }
+
+    /// Whether the figure's chart adapter or facts parser reported an error.
+    pub(crate) fn has_probe_error(&self) -> bool {
+        self.facts
+            .as_ref()
+            .is_some_and(|facts| facts.error.is_some())
+    }
 }
 
 /// Reads figure facts without failing the whole report: a figure whose facts do not fit

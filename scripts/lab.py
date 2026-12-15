@@ -160,15 +160,24 @@ def backend_of(report: dict, defect: dict) -> str:
     return fig.get("backend", "unknown") if fig else "page"
 
 
+def report_error(report: dict) -> str | None:
+    if "error" in report:
+        return str(report["error"])
+    probe_errors = report.get("probe_errors") or []
+    if probe_errors:
+        return "; ".join(str(err) for err in probe_errors)
+    return None
+
+
 def score_docs(results: dict[str, dict]) -> dict:
     by_rule: collections.Counter[str] = collections.Counter()
     by_rule_backend: collections.Counter[tuple[str, str]] = collections.Counter()
     by_page: dict[str, int] = {}
     examples: dict[str, list[str]] = collections.defaultdict(list)
     backends: collections.Counter[str] = collections.Counter()
-    errors = {p: r["error"] for p, r in results.items() if "error" in r}
+    errors = {p: err for p, r in results.items() if (err := report_error(r)) is not None}
     for path, report in results.items():
-        if "error" in report:
+        if report_error(report) is not None:
             continue
         for fig in (report.get("dom_metrics") or {}).get("figures") or []:
             backends[fig.get("backend", "unknown")] += 1
@@ -195,11 +204,10 @@ def score_lab(cases: list[dict], results: dict[str, dict]) -> dict:
     rows = []
     for case in cases:
         report = results.get(case["path"], {"error": "not run"})
-        if "error" in report:
+        err = report_error(report)
+        if err is not None:
             label = case.get("finding") or f"(clean {case.get('kind', '?')})"
-            rows.append(
-                {**case, "row": label, "outcome": "error", "emitted": [], "error": report["error"]}
-            )
+            rows.append({**case, "row": label, "outcome": "error", "emitted": [], "error": err})
             continue
         emitted = sorted({d["rule_id"] for d in report["defects"]})
         expected = case.get("finding")
@@ -314,7 +322,7 @@ def main() -> int:
     (run_dir / "reports.json").write_text(json.dumps(results))
     update_latest_symlink(state_dir, run_dir)
     print(f"\nwrote {run_dir}/summary.json")
-    has_errors = any("error" in r for r in results.values())
+    has_errors = any(report_error(r) is not None for r in results.values())
     return 1 if has_errors else 0
 
 

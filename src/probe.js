@@ -315,7 +315,7 @@ async function measureDom() {
       svgText = await view.toSVG();
     } catch (err) {
       // Surface detached or broken Vega views through ChartFacts.error instead of dropping them.
-      return String(err?.message ?? err).slice(0, 200);
+      return String(err?.message || err || "Vega view.toSVG() failed").slice(0, 200);
     }
     const canvas = root.querySelector("canvas");
     if (!canvas) return null;
@@ -352,7 +352,7 @@ async function measureDom() {
       if (figure.backend === "vega" && figure.kind === "canvas") {
         twinError = await attachVegaTwin(root, figure, twins);
       }
-      figure.facts = twinError
+      figure.facts = twinError !== null
         ? { ...xpvEmptyFacts(), error: twinError }
         : xpvChartFacts(root, figure.backend);
     }

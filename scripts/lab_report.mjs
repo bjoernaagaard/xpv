@@ -103,25 +103,44 @@ async function launchChrome() {
   const dir = mkdtempSync(join(tmpdir(), "xpv-lab-report-"));
   const proc = spawn(chromeBin, ["--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars",
     "--remote-debugging-port=0", `--user-data-dir=${dir}`, "about:blank"], { stdio: "ignore" });
-  const portFile = join(dir, "DevToolsActivePort");
-  await new Promise((ok, fail) => {
-    const started = Date.now();
-    proc.once("error", (err) => fail(new Error(`lab_report: failed to spawn ${chromeBin}: ${err.message}`)));
-    const check = () => {
-      if (existsSync(portFile) && readFileSync(portFile, "utf8").includes("\n")) return ok();
-      if (proc.exitCode !== null || Date.now() - started > 20_000) return fail(new Error(`lab_report: chrome (${chromeBin}) did not open a DevTools port`));
-      setTimeout(check, 50);
-    };
-    check();
+  const exited = new Promise((ok) => {
+    proc.once("exit", ok);
+    proc.once("error", ok);
   });
-  const port = readFileSync(portFile, "utf8").split("\n")[0];
+  const isAlive = () => proc.exitCode === null && proc.signalCode === null;
   const close = async () => {
-    const exited = proc.exitCode === null ? new Promise((ok) => proc.once("exit", ok)) : Promise.resolve();
-    proc.kill();
-    await exited;
+    if (isAlive()) {
+      proc.kill("SIGTERM");
+      await Promise.race([exited, new Promise((r) => setTimeout(r, 3000))]);
+      if (isAlive()) {
+        proc.kill("SIGKILL");
+        await Promise.race([exited, new Promise((r) => setTimeout(r, 2000))]);
+      }
+    }
     rmSync(dir, { recursive: true, force: true });
   };
-  return { port, close };
+  const portFile = join(dir, "DevToolsActivePort");
+  try {
+    await new Promise((ok, fail) => {
+      const started = Date.now();
+      proc.once("error", (err) => fail(new Error(`lab_report: failed to spawn ${chromeBin}: ${err.message}`)));
+      const check = () => {
+        try {
+          if (existsSync(portFile) && readFileSync(portFile, "utf8").includes("\n")) return ok();
+          if (!isAlive() || Date.now() - started > 20_000) return fail(new Error(`lab_report: chrome (${chromeBin}) did not open a DevTools port`));
+          setTimeout(check, 50);
+        } catch (err) {
+          fail(err);
+        }
+      };
+      check();
+    });
+    const port = readFileSync(portFile, "utf8").split("\n")[0];
+    return { port, close };
+  } catch (err) {
+    await close();
+    throw err;
+  }
 }
 
 function connect(url) {
@@ -373,7 +392,8 @@ function pane(label, c, expected) {
   const ids = c.emitted.length
     ? c.emitted.map((id) => `<code class="${id === expected ? "expected" : noise.has(id) ? "noise" : ""}">${esc(id)}</code>`).join(" ")
     : "none";
-  return `<div class="pane"><h4>${esc(label)} ${badge(c.outcome)} <a class="meta" href="${esc(c.path)}" target="_blank" rel="noopener">live page</a></h4>
+  const liveHref = BASE + c.path;
+  return `<div class="pane"><h4>${esc(label)} ${badge(c.outcome)} <a class="meta" href="${esc(liveHref)}" target="_blank" rel="noopener">live page</a></h4>
 ${imageTag(c.path, "../")}
 <div class="ids">emitted: ${ids}</div>${defectTable(c.path)}</div>`;
 }

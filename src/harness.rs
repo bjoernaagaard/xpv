@@ -304,11 +304,7 @@ fn render_script(path: &Path, harness: ScriptHarness) -> Result<PreparedTarget> 
         child.stderr.take().context("missing stderr pipe")?,
         "stderr",
     );
-    let status = wait_with_timeout(&mut child, SCRIPT_TIMEOUT)?;
-    let stdout = read_stdout()?;
-    let stderr = read_stderr()?;
-
-    let Some(status) = status else {
+    let Some(status) = wait_with_timeout(&mut child, SCRIPT_TIMEOUT)? else {
         bail!(
             "{} harness timed out after {}s on {}",
             harness.runtime,
@@ -316,6 +312,8 @@ fn render_script(path: &Path, harness: ScriptHarness) -> Result<PreparedTarget> 
             path.display()
         );
     };
+    let stdout = read_stdout()?;
+    let stderr = read_stderr()?;
     if !status.success() {
         let stderr = String::from_utf8_lossy(&stderr);
         bail!(

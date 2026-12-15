@@ -66,9 +66,7 @@ fn evaluate_rendered_rules(dom: &DomView<'_>, state: &mut RuleResults<'_>) {
             {
                 tables.push((figure.location(), TableContext::new(table)));
             }
-        } else if let Some(facts) = &figure.facts
-            && facts.error.is_none()
-        {
+        } else if let Some(facts) = figure.valid_facts() {
             charts.push((
                 figure.location(),
                 ChartContext::new(index, figure, facts, dom),
@@ -198,6 +196,20 @@ pub(crate) mod tests {
             (json!({"error":""}), false),
         ] {
             let mut metrics = chart_metrics(facts.clone());
+            metrics.palette_colors = vec![
+                crate::probe_metrics::MeasuredColor {
+                    color: "#ff0000".into(),
+                    selector: "path".into(),
+                    area: crate::ir::AreaPx(100.0),
+                    figure: Some(0),
+                },
+                crate::probe_metrics::MeasuredColor {
+                    color: "#00aa00".into(),
+                    selector: "path".into(),
+                    area: crate::ir::AreaPx(100.0),
+                    figure: Some(0),
+                },
+            ];
             let (defects, applied) = super::evaluate_dom(&mut metrics, catalog);
             for id in [FindingId::MissingTitle, FindingId::MissingSource] {
                 assert_eq!(
@@ -211,6 +223,16 @@ pub(crate) mod tests {
                     "{id} for {facts}"
                 );
             }
+            assert_eq!(
+                applied.contains(&FindingId::WastedWhitespace),
+                evaluated,
+                "single-view wasted-whitespace coverage for {facts}"
+            );
+            assert_eq!(
+                defects.iter().any(|d| d.rule_id == FindingId::CvdCollision),
+                evaluated,
+                "categorical palette check for {facts}"
+            );
         }
     }
 

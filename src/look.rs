@@ -248,25 +248,23 @@ fn sanitize_filename_stem(raw: &str) -> String {
 }
 
 fn default_screenshot(target: &str) -> std::io::Result<tempfile::NamedTempFile> {
-    let raw_stem = if is_http_url(target) {
-        target
-            .split_once("://")
-            .map_or(target, |(_, rest)| rest)
-            .trim_end_matches('/')
+    let prefix = if is_http_url(target) {
+        "xpv-url-".to_owned()
     } else {
-        Path::new(target)
+        let raw_stem = Path::new(target)
             .file_stem()
             .and_then(|s| s.to_str())
-            .unwrap_or("xpv-look")
-    };
-    let sanitized = sanitize_filename_stem(raw_stem);
-    let stem = if sanitized.is_empty() {
-        "xpv-look"
-    } else {
-        sanitized.as_str()
+            .unwrap_or("xpv-look");
+        let sanitized = sanitize_filename_stem(raw_stem);
+        let stem = if sanitized.is_empty() {
+            "xpv-look"
+        } else {
+            sanitized.as_str()
+        };
+        format!("{stem}-")
     };
     tempfile::Builder::new()
-        .prefix(&format!("{stem}-"))
+        .prefix(&prefix)
         .suffix(".xpv.png")
         .tempfile()
 }

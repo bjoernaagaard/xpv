@@ -203,15 +203,23 @@
   }
 
   // Observe only successful native calls. Reflect leaves locked prototypes untouched.
-  function observeDraw(proto, name, record) {
+  function observeMethod(proto, name, record, marksPaint) {
     const native = proto[name];
     if (typeof native !== "function") return;
     Reflect.set(proto, name, function (...args) {
       const result = native.apply(this, args);
-      canvasActivity.drawAt = performance.now();
-      record(this, args);
+      if (marksPaint) canvasActivity.drawAt = performance.now();
+      if (record) record(this, args);
       return result;
     });
+  }
+
+  function observeDraw(proto, name, record) {
+    observeMethod(proto, name, record, false);
+  }
+
+  function observePaint(proto, name, record) {
+    observeMethod(proto, name, record, true);
   }
 
   function installPathRecorder(NativePath) {
@@ -352,8 +360,8 @@
   function installCanvasRecorder(proto) {
     observeCanvasResize("width");
     observeCanvasResize("height");
-    observeDraw(proto, "reset", (ctx) => resetCanvas(ctx.canvas));
-    observeDraw(proto, "clearRect", (ctx, [x, y, w, h]) => {
+    observePaint(proto, "reset", (ctx) => resetCanvas(ctx.canvas));
+    observePaint(proto, "clearRect", (ctx, [x, y, w, h]) => {
       const rect = txRect(ctx.getTransform(), x, y, w, h);
       if (coversCanvas(ctx, rect)) canvasLogs.delete(ctx.canvas);
     });
@@ -377,11 +385,14 @@
       const [cx, cy] = txPt(m, x, y);
       pushArc(pathFor(ctx), cx, cy, r * matrixScale(m));
     });
-    observeDraw(proto, "stroke", recordStroke);
-    observeDraw(proto, "fill", recordFill);
-    observeDraw(proto, "fillRect", recordFillRect);
-    observeDraw(proto, "fillText", (ctx, args) => recordText(ctx, args, ctx.fillStyle));
-    observeDraw(proto, "strokeText", (ctx, args) => recordText(ctx, args, ctx.strokeStyle));
+    observePaint(proto, "stroke", recordStroke);
+    observePaint(proto, "fill", recordFill);
+    observePaint(proto, "fillRect", recordFillRect);
+    observePaint(proto, "strokeRect", null);
+    observePaint(proto, "fillText", (ctx, args) => recordText(ctx, args, ctx.fillStyle));
+    observePaint(proto, "strokeText", (ctx, args) => recordText(ctx, args, ctx.strokeStyle));
+    observePaint(proto, "drawImage", null);
+    observePaint(proto, "putImageData", null);
   }
 
   if (window.Path2D) installPathRecorder(window.Path2D);

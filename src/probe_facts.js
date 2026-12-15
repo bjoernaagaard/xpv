@@ -955,10 +955,11 @@ const probeFacts = (() => {
     const series = asList(o.series).filter(Boolean);
     const xAxis0 = asList(o.xAxis)[0];
     const yAxis0 = asList(o.yAxis)[0];
-    const xs = echartsCategoryLabels(xAxis0, model, "xAxis", 0);
-    const categories = xs.length ? xs : echartsCategoryLabels(yAxis0, model, "yAxis", 0);
     const horizontalBar = (yAxis0?.type || model?.getComponent?.("yAxis", 0)?.axis?.type) === "category"
       && (xAxis0?.type || model?.getComponent?.("xAxis", 0)?.axis?.type) !== "category";
+    const xs = echartsCategoryLabels(xAxis0, model, "xAxis", 0);
+    const ys = echartsCategoryLabels(yAxis0, model, "yAxis", 0);
+    const categories = horizontalBar ? (ys.length ? ys : xs) : (xs.length ? xs : ys);
     series.forEach((s, i) => {
       const color = stringOrNull(s.itemStyle?.color ?? s.lineStyle?.color ?? palette[i % palette.length]);
       if (isText(s.name)) facts.texts.push(s.name);
@@ -1019,7 +1020,7 @@ const probeFacts = (() => {
       }
     });
     const bars = series.filter((s) => s.type === "bar");
-    const bins = xs.every((label) => numericTextValue(label) !== null);
+    const bins = categories.length > 0 && categories.every((label) => numericTextValue(label) !== null);
     if (bars.length >= 2 && bins && bars.some((s) => s.stack || s.barGap === "-100%")) facts.overlaid_bar_groups = bars.length;
     echartsLegend(facts, inst, model, asList(o.legend)[0], series, palette, box);
     const drawn = echartsDrawnTexts(inst, box);
