@@ -5,11 +5,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::ir::{AxisDim, MarkKind, Ratio};
-use crate::primitives::{
-    CURRENCY_RE, ChartContext, EvalChain, HasMark, MinGroupSizeLens, MinOpacityAbove, MinPoints,
-    Outcome, Violation, any_text, focus,
-};
+use super::measurements::{CURRENCY_RE, ChartContext, any_text};
+use super::outcome::Outcome;
+use crate::ir::{AxisDim, MarkKind};
 
 static INTERVAL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)confidence|interval|standard (error|deviation)|\b(se|sd|ci|iqr)\b|±|percentile|quantile")
@@ -25,42 +23,55 @@ static NONNEGATIVE_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("non-negative quantity regex")
 });
 
-pub(crate) fn unlabeled_error_bars(ctx: &ChartContext<'_>) -> Outcome {
-    EvalChain::on(ctx.facts)
-        .require(&|f: &&crate::report::ChartFacts| f.error_bars > 0)
-        .deny(
-            &|_: &&crate::report::ChartFacts| !any_text(ctx.texts, &INTERVAL_RE),
-            |f| format!("{} error bars without a stated meaning", f.error_bars),
-        )
+pub(super) fn unlabeled_error_bars(ctx: &ChartContext<'_>) -> Outcome {
+    let count = ctx.facts.error_bars;
+    if count == 0 {
+        Outcome::NotApplicable
+    } else if any_text(ctx.texts, &INTERVAL_RE) {
+        Outcome::Pass
+    } else {
+        Outcome::fail(format!("{count} error bars without a stated meaning"))
+    }
 }
 
-pub(crate) fn dynamite_plot(ctx: &ChartContext<'_>) -> Outcome {
-    EvalChain::on(ctx.facts)
-        .require(&|f: &&crate::report::ChartFacts| f.error_bars > 0)
-        .deny(&|f: &&crate::report::ChartFacts| !f.bars.is_empty(), |f| {
-            format!("{} error bars on {} bars", f.error_bars, f.bars.len())
-        })
+pub(super) fn dynamite_plot(ctx: &ChartContext<'_>) -> Outcome {
+    let facts = ctx.facts;
+    if facts.error_bars == 0 {
+        Outcome::NotApplicable
+    } else if facts.bars.is_empty() {
+        Outcome::Pass
+    } else {
+        Outcome::fail(format!(
+            "{} error bars on {} bars",
+            facts.error_bars,
+            facts.bars.len()
+        ))
+    }
 }
 
-pub(crate) fn sparse_violin(ctx: &ChartContext<'_>) -> Outcome {
-    focus(
-        EvalChain::on(ctx.facts).require(&HasMark(MarkKind::Violin)),
-        &MinGroupSizeLens,
-    )
-    .deny(&|min: &usize| *min < 15, |min| {
-        format!("violin over {min} observations")
-    })
+pub(super) fn sparse_violin(ctx: &ChartContext<'_>) -> Outcome {
+    if ctx.facts.mark_count(&MarkKind::Violin) == 0 {
+        return Outcome::NotApplicable;
+    }
+    match ctx.facts.group_sizes.iter().min() {
+        None => Outcome::NotApplicable,
+        Some(&min) if min < 15 => Outcome::fail(format!("violin over {min} observations")),
+        Some(_) => Outcome::Pass,
+    }
 }
 
-pub(crate) fn overplotted_scatter(ctx: &ChartContext<'_>) -> Outcome {
-    EvalChain::on(ctx.facts)
-        .require(&MinPoints(1000))
-        .deny(&MinOpacityAbove(Ratio(0.75)), |c| {
-            format!("{} opaque points", c.points.count)
-        })
+pub(super) fn overplotted_scatter(ctx: &ChartContext<'_>) -> Outcome {
+    let points = &ctx.facts.points;
+    if points.count < 1000 {
+        Outcome::NotApplicable
+    } else if points.min_opacity > 0.75 {
+        Outcome::fail(format!("{} opaque points", points.count))
+    } else {
+        Outcome::Pass
+    }
 }
 
-pub(crate) fn kde_boundary_leak(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn kde_boundary_leak(ctx: &ChartContext<'_>) -> Outcome {
     let density = ctx.facts.mark_count(&MarkKind::Area) + ctx.facts.lines.len() > 0
         && ctx
             .texts
@@ -85,20 +96,18 @@ pub(crate) fn kde_boundary_leak(ctx: &ChartContext<'_>) -> Outcome {
         return Outcome::NotApplicable;
     }
     if lo < 0.0 {
-        Outcome::Fail(vec![Violation::measured(format!(
-            "density of \"{title}\" drawn down to {lo}"
-        ))])
+        Outcome::fail(format!("density of \"{title}\" drawn down to {lo}"))
     } else {
         Outcome::Pass
     }
 }
 
-pub(crate) fn stacked_or_overlapping_histogram(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn stacked_or_overlapping_histogram(ctx: &ChartContext<'_>) -> Outcome {
     if ctx.facts.overlaid_bar_groups >= 2 {
-        return Outcome::Fail(vec![Violation::measured(format!(
+        return Outcome::fail(format!(
             "{} bar series stacked or overlaid on shared bins",
             ctx.facts.overlaid_bar_groups
-        ))]);
+        ));
     }
     let drawn: Vec<_> = ctx.facts.bars.iter().filter(|b| b.width > 0.5).collect();
     if drawn.len() < 10 {
@@ -133,10 +142,7 @@ pub(crate) fn stacked_or_overlapping_histogram(ctx: &ChartContext<'_>) -> Outcom
         })
     });
     if shared {
-        Outcome::Fail(vec![Violation::measured(format!(
-            "{} histogram groups share bins",
-            fills.len()
-        ))])
+        Outcome::fail(format!("{} histogram groups share bins", fills.len()))
     } else {
         Outcome::Pass
     }

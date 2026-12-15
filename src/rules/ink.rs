@@ -2,15 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::measurements::{ChartContext, distinct_panels};
+use super::outcome::{Outcome, Violation};
 use crate::color::{contrast_ratio, oklch, parse_css_color};
-use crate::ir::{AxisDim, Contrast, MarkKind, Px};
-use crate::primitives::{
-    ChartContext, EvalChain, HasAnyMarks, HasLongLine, HasMark, Outcome, PredExt as _, Violation,
-    distinct_panels, max_line_width,
-};
-use crate::report::ChartFacts;
+use crate::ir::{AxisDim, Contrast, MarkKind};
 
-pub(crate) fn default_template(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn default_template(ctx: &ChartContext<'_>) -> Outcome {
     let violation = ctx
         .facts
         .background
@@ -29,15 +26,17 @@ pub(crate) fn default_template(ctx: &ChartContext<'_>) -> Outcome {
     Outcome::from_opt(violation)
 }
 
-pub(crate) fn boxed_frame(ctx: &ChartContext<'_>) -> Outcome {
-    EvalChain::on(ctx.facts)
-        .require(&|f: &&ChartFacts| !f.panels.is_empty() || f.frame)
-        .deny(&|f: &&ChartFacts| f.frame, |_| {
-            "plot drawn inside a full frame".to_string()
-        })
+pub(super) fn boxed_frame(ctx: &ChartContext<'_>) -> Outcome {
+    if ctx.facts.frame {
+        Outcome::fail("plot drawn inside a full frame")
+    } else if ctx.facts.panels.is_empty() {
+        Outcome::NotApplicable
+    } else {
+        Outcome::Pass
+    }
 }
 
-pub(crate) fn heavy_grid(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn heavy_grid(ctx: &ChartContext<'_>) -> Outcome {
     let x_grid = ctx.facts.axes.iter().any(|a| a.dim == AxisDim::X && a.grid);
     let y_grid = ctx.facts.axes.iter().any(|a| a.dim == AxisDim::Y && a.grid);
     if !x_grid && !y_grid {
@@ -67,13 +66,13 @@ pub(crate) fn heavy_grid(ctx: &ChartContext<'_>) -> Outcome {
             || "grid lines in both directions".to_string(),
             |c| format!("dark grid lines ({c})"),
         );
-        Outcome::Fail(vec![Violation::measured(what)])
+        Outcome::fail(what)
     } else {
         Outcome::Pass
     }
 }
 
-pub(crate) fn redundant_color(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn redundant_color(ctx: &ChartContext<'_>) -> Outcome {
     if ctx.facts.legend.is_some() {
         return Outcome::NotApplicable;
     }
@@ -92,51 +91,68 @@ pub(crate) fn redundant_color(ctx: &ChartContext<'_>) -> Outcome {
     for fills in by_panel.values() {
         let distinct: BTreeSet<&str> = fills.iter().copied().collect();
         if fills.len() >= 3 && distinct.len() == fills.len() {
-            return Outcome::Fail(vec![Violation::measured(format!(
+            return Outcome::fail(format!(
                 "{} bars in {} colours",
                 fills.len(),
                 distinct.len()
-            ))]);
+            ));
         }
     }
     Outcome::Pass
 }
 
-pub(crate) fn pattern_fill(ctx: &ChartContext<'_>) -> Outcome {
-    EvalChain::on(ctx.facts)
-        .require(&(|f: &&ChartFacts| !f.bars.is_empty() || f.pattern).or(HasMark(MarkKind::Area)))
-        .deny(&|f: &&ChartFacts| f.pattern, |_| {
-            "hatched or patterned fills".to_string()
-        })
+pub(super) fn pattern_fill(ctx: &ChartContext<'_>) -> Outcome {
+    let facts = ctx.facts;
+    if facts.pattern {
+        Outcome::fail("hatched or patterned fills")
+    } else if facts.bars.is_empty() && facts.mark_count(&MarkKind::Area) == 0 {
+        Outcome::NotApplicable
+    } else {
+        Outcome::Pass
+    }
 }
 
-pub(crate) fn decorative_gauge(ctx: &ChartContext<'_>) -> Outcome {
-    EvalChain::on(ctx.facts)
-        .require(&HasAnyMarks.or(|f: &&ChartFacts| f.gauge))
-        .deny(&|f: &&ChartFacts| f.gauge, |_| {
-            "gauge indicator".to_string()
-        })
+pub(super) fn decorative_gauge(ctx: &ChartContext<'_>) -> Outcome {
+    if ctx.facts.gauge {
+        Outcome::fail("gauge indicator")
+    } else if ctx.facts.marks.is_empty() {
+        Outcome::NotApplicable
+    } else {
+        Outcome::Pass
+    }
 }
 
-pub(crate) fn heavy_box_plot(ctx: &ChartContext<'_>) -> Outcome {
-    let has_box = HasMark(MarkKind::Box);
-    let has_whisker = HasMark(MarkKind::Rule).and(HasMark(MarkKind::Point));
-    EvalChain::on(ctx.facts)
-        .require(&has_box.or(has_whisker))
-        .deny(&HasMark(MarkKind::Box), |f| {
-            format!("{} filled boxes", f.mark_count(&MarkKind::Box))
-        })
+pub(super) fn heavy_box_plot(ctx: &ChartContext<'_>) -> Outcome {
+    let facts = ctx.facts;
+    let boxes = facts.mark_count(&MarkKind::Box);
+    if boxes > 0 {
+        Outcome::fail(format!("{boxes} filled boxes"))
+    } else if facts.mark_count(&MarkKind::Rule) > 0 && facts.mark_count(&MarkKind::Point) > 0 {
+        Outcome::Pass
+    } else {
+        Outcome::NotApplicable
+    }
 }
 
-pub(crate) fn thick_line(ctx: &ChartContext<'_>) -> Outcome {
-    EvalChain::on(ctx.facts)
-        .require(&HasLongLine(3))
-        .deny(&|f: &&ChartFacts| max_line_width(f, 3) > Px(4.0), |f| {
-            format!("{:.1}px data line", max_line_width(f, 3).value())
-        })
+pub(super) fn thick_line(ctx: &ChartContext<'_>) -> Outcome {
+    let Some(width) = ctx
+        .facts
+        .lines
+        .iter()
+        .filter(|line| line.points >= 3)
+        .map(|line| line.width.value())
+        .reduce(f64::max)
+    else {
+        return Outcome::NotApplicable;
+    };
+    if width > 4.0 {
+        Outcome::fail(format!("{width:.1}px data line"))
+    } else {
+        Outcome::Pass
+    }
 }
 
-pub(crate) fn inconsistent_compound_colors(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn inconsistent_compound_colors(ctx: &ChartContext<'_>) -> Outcome {
     if distinct_panels(ctx.facts).len() < 2 {
         return Outcome::NotApplicable;
     }

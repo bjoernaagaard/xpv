@@ -30,18 +30,15 @@ const FILE_URL_PATH_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b'~');
 
 /// Encodes an absolute filesystem path as a WHATWG `file://` URL.
-pub(crate) fn path_to_file_url(path: &Path) -> String {
+fn path_to_file_url(path: &Path) -> String {
     let raw = path.to_string_lossy();
-    let encoded: String = raw
-        .split('/')
-        .map(|segment| utf8_percent_encode(segment, FILE_URL_PATH_ENCODE_SET).to_string())
-        .collect::<Vec<_>>()
-        .join("/");
-    if encoded.starts_with('/') {
-        format!("file://{encoded}")
+    let encoded = utf8_percent_encode(&raw, FILE_URL_PATH_ENCODE_SET);
+    let prefix = if raw.starts_with('/') {
+        "file://"
     } else {
-        format!("file:///{encoded}")
-    }
+        "file:///"
+    };
+    format!("{prefix}{encoded}")
 }
 
 /// Resolved render target, cleaning up any temporary generated HTML on drop.
@@ -127,52 +124,14 @@ pub(crate) fn prepare_target(target: &str) -> Result<PreparedTarget> {
             );
             write_temp_html("img", &html)
         }
-        Some("py") => render_python(&abs),
-        Some("js" | "mjs" | "ts") => render_node(&abs),
+        Some("py") => render_script(&abs, "python3", &["-c", PY_RENDER_SHIM], "py"),
+        Some("js" | "mjs" | "ts") => render_script(&abs, "node", &[], "ts"),
         Some("tsx" | "jsx") => render_tsx_preview(&abs),
         _ => Ok(PreparedTarget {
             url: path_to_file_url(&abs),
             temp_file: None,
         }),
     }
-}
-
-fn render_python(abs: &Path) -> Result<PreparedTarget> {
-    let output = Command::new("python3")
-        .args(["-c", PY_RENDER_SHIM, &abs.display().to_string()])
-        .output()
-        .with_context(|| format!("failed to execute python3 harness on {}", abs.display()))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "python3 harness failed on {} (exit {:?}): {}",
-            abs.display(),
-            output.status.code(),
-            stderr.trim()
-        );
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let html = wrap_if_fragment(&stdout);
-    write_temp_html("py", &html)
-}
-
-fn render_node(abs: &Path) -> Result<PreparedTarget> {
-    let output = Command::new("node")
-        .arg(abs)
-        .output()
-        .with_context(|| format!("failed to execute node harness on {}", abs.display()))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "node harness failed on {} (exit {:?}): {}",
-            abs.display(),
-            output.status.code(),
-            stderr.trim()
-        );
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let html = wrap_if_fragment(&stdout);
-    write_temp_html("ts", &html)
 }
 
 fn render_tsx_preview(abs: &Path) -> Result<PreparedTarget> {
@@ -214,3 +173,32 @@ fn write_temp_html(prefix: &str, html: &str) -> Result<PreparedTarget> {
         temp_file: Some(path),
     })
 }
+
+fn render_script(
+    path: &Path,
+    runtime: &str,
+    args: &[&str],
+    prefix: &str,
+) -> Result<PreparedTarget> {
+    let output = Command::new(runtime)
+        .args(args)
+        .arg(path)
+        .output()
+        .with_context(|| format!("failed to execute {runtime} harness on {}", path.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!(
+            "{runtime} harness failed on {} (exit {:?}): {}",
+            path.display(),
+            output.status.code(),
+            stderr.trim()
+        );
+    }
+    write_temp_html(
+        prefix,
+        &wrap_if_fragment(&String::from_utf8_lossy(&output.stdout)),
+    )
+}
+
+#[cfg(test)]
+mod file_url_tests;

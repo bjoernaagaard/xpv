@@ -5,13 +5,13 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::measurements::{
+    ChartContext, ChromaticEntry, any_text, distinct_panels, is_ordinal_label, is_value_sorted,
+};
+use super::outcome::{Outcome, Violation};
 use crate::color::{cvd_collisions, is_oversaturated_fill, oklch, parse_css_color};
 use crate::ir::{AreaPx, AxisDim, AxisSide, MarkKind, ScaleKind};
-use crate::primitives::{
-    ChartContext, ChromaticEntry, EvalChain, HasLongLine, Outcome, Violation, any_text,
-    distinct_panels, is_ordinal_label,
-};
-use crate::report::{AxisFacts, ChartFacts};
+use crate::report::AxisFacts;
 
 static MISSING_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bn/?a\b|missing|no data|not available|not published|no published")
@@ -24,19 +24,19 @@ enum StopOrder {
     Unordered,
 }
 
-pub(crate) fn pie_chart(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn pie_chart(ctx: &ChartContext<'_>) -> Outcome {
     let arcs = ctx.facts.mark_count(&MarkKind::Arc);
     if arcs < 2 && ctx.facts.bars.is_empty() {
         return Outcome::NotApplicable;
     }
     if arcs >= 2 {
-        Outcome::Fail(vec![Violation::measured(format!("pie with {arcs} wedges"))])
+        Outcome::fail(format!("pie with {arcs} wedges"))
     } else {
         Outcome::Pass
     }
 }
 
-pub(crate) fn small_data_chart(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn small_data_chart(ctx: &ChartContext<'_>) -> Outcome {
     let f = ctx.facts;
     let data_marks = f.bars.len() + f.points.count;
     let summaries = f.mark_count(&MarkKind::Rule)
@@ -51,26 +51,24 @@ pub(crate) fn small_data_chart(ctx: &ChartContext<'_>) -> Outcome {
         return Outcome::NotApplicable;
     }
     if (1..=4).contains(&data_marks) {
-        Outcome::Fail(vec![Violation::measured(format!(
-            "{data_marks} values drawn"
-        ))])
+        Outcome::fail(format!("{data_marks} values drawn"))
     } else {
         Outcome::Pass
     }
 }
 
-pub(crate) fn animation_instead_of_multiples(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn animation_instead_of_multiples(ctx: &ChartContext<'_>) -> Outcome {
     if !ctx.facts.animated && distinct_panels(ctx.facts).len() < 2 {
         return Outcome::NotApplicable;
     }
     if ctx.facts.animated {
-        Outcome::Fail(vec![Violation::measured("animated frames or timeline")])
+        Outcome::fail("animated frames or timeline")
     } else {
         Outcome::Pass
     }
 }
 
-pub(crate) fn free_facet_scales(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn free_facet_scales(ctx: &ChartContext<'_>) -> Outcome {
     let mut domains: BTreeMap<usize, [f64; 2]> = BTreeMap::new();
     for axis in ctx
         .facts
@@ -92,16 +90,13 @@ pub(crate) fn free_facet_scales(ctx: &ChartContext<'_>) -> Outcome {
         .iter()
         .any(|d| ((d[0] - first[0]).abs() + (d[1] - first[1]).abs()) / span > 0.1)
     {
-        Outcome::Fail(vec![Violation::measured(format!(
-            "{} panels with different y ranges",
-            list.len()
-        ))])
+        Outcome::fail(format!("{} panels with different y ranges", list.len()))
     } else {
         Outcome::Pass
     }
 }
 
-pub(crate) fn rainbow_colorscale(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn rainbow_colorscale(ctx: &ChartContext<'_>) -> Outcome {
     let (stops, order): (Vec<&str>, StopOrder) = if !ctx.facts.continuous_colors.is_empty() {
         let order = if ctx.facts.continuous_ordered {
             StopOrder::Scale
@@ -141,10 +136,10 @@ pub(crate) fn rainbow_colorscale(ctx: &ChartContext<'_>) -> Outcome {
     if is_ordered_lightness_scale(&colors, order) {
         Outcome::Pass
     } else {
-        Outcome::Fail(vec![Violation::measured(format!(
+        Outcome::fail(format!(
             "{} colour stops sweep hue without ordered lightness",
             colors.len()
-        ))])
+        ))
     }
 }
 
@@ -178,7 +173,7 @@ fn is_ordered_lightness_scale(colors: &[(f64, f64, f64)], order: StopOrder) -> b
     travel < 200.0 || travel <= f64::abs(net_hue) * 1.3 + 20.0
 }
 
-pub(crate) fn too_many_colors(chromatic: &[ChromaticEntry<'_>]) -> Outcome {
+pub(super) fn too_many_colors(chromatic: &[ChromaticEntry<'_>]) -> Outcome {
     if chromatic.len() < 2 {
         return Outcome::NotApplicable;
     }
@@ -195,7 +190,7 @@ pub(crate) fn too_many_colors(chromatic: &[ChromaticEntry<'_>]) -> Outcome {
     }
 }
 
-pub(crate) fn oversaturated_fill(chromatic: &[ChromaticEntry<'_>]) -> Outcome {
+pub(super) fn oversaturated_fill(chromatic: &[ChromaticEntry<'_>]) -> Outcome {
     if !chromatic.iter().any(|c| c.area > AreaPx(4000.0)) {
         return Outcome::NotApplicable;
     }
@@ -214,7 +209,7 @@ pub(crate) fn oversaturated_fill(chromatic: &[ChromaticEntry<'_>]) -> Outcome {
     Outcome::from_violations(violations)
 }
 
-pub(crate) fn cvd_collision(chromatic: &[ChromaticEntry<'_>]) -> Outcome {
+pub(super) fn cvd_collision(chromatic: &[ChromaticEntry<'_>]) -> Outcome {
     if chromatic.len() < 2 {
         return Outcome::NotApplicable;
     }
@@ -239,18 +234,27 @@ pub(crate) fn cvd_collision(chromatic: &[ChromaticEntry<'_>]) -> Outcome {
     Outcome::from_violations(violations)
 }
 
-pub(crate) fn smoothed_data(ctx: &ChartContext<'_>) -> Outcome {
-    EvalChain::on(ctx.facts).require(&HasLongLine(3)).deny(
-        &|f: &&ChartFacts| f.lines.iter().any(|l| l.curved && l.points >= 3),
-        |_| "spline-smoothed line".to_string(),
-    )
+pub(super) fn smoothed_data(ctx: &ChartContext<'_>) -> Outcome {
+    let mut lines = ctx
+        .facts
+        .lines
+        .iter()
+        .filter(|line| line.points >= 3)
+        .peekable();
+    if lines.peek().is_none() {
+        Outcome::NotApplicable
+    } else if lines.any(|line| line.curved) {
+        Outcome::fail("spline-smoothed line")
+    } else {
+        Outcome::Pass
+    }
 }
 
 /// Cleveland (1994) p.39 finds "3 to 10 tick marks are generally sufficient", but library
 /// default time axes reach 11-23 on clean charts, so only clutter well past that fails.
 const MAX_TICKS: f64 = 30.0;
 
-pub(crate) fn excess_ticks(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn excess_ticks(ctx: &ChartContext<'_>) -> Outcome {
     if ctx.facts.axes.is_empty() {
         return Outcome::NotApplicable;
     }
@@ -269,10 +273,10 @@ pub(crate) fn excess_ticks(ctx: &ChartContext<'_>) -> Outcome {
             0.0
         };
         if ticks > MAX_TICKS || per_100 > 6.0 {
-            return Outcome::Fail(vec![Violation::measured(format!(
+            return Outcome::fail(format!(
                 "{} ticks on the {} axis ({per_100:.1} per 100px)",
                 axis.ticks, axis.dim
-            ))]);
+            ));
         }
     }
     Outcome::Pass
@@ -282,7 +286,7 @@ fn axis_ticks(axis: &AxisFacts) -> f64 {
     f64::from(u32::try_from(axis.ticks).unwrap_or(u32::MAX))
 }
 
-pub(crate) fn alphabetical_order(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn alphabetical_order(ctx: &ChartContext<'_>) -> Outcome {
     let mut bars: Vec<_> = ctx
         .facts
         .bars
@@ -304,10 +308,11 @@ pub(crate) fn alphabetical_order(ctx: &ChartContext<'_>) -> Outcome {
             bars.sort_by(|a, b| a.x.total_cmp(&b.x));
         }
     }
-    let labels: Vec<String> = bars
+    let alphabetical = bars
         .iter()
-        .map(|b| b.label.clone().unwrap_or_default().to_lowercase())
-        .collect();
+        .filter_map(|bar| bar.label.as_deref())
+        .map(str::to_lowercase)
+        .is_sorted_by(|left, right| left < right);
     let values: Vec<f64> = bars
         .iter()
         .map(|b| {
@@ -315,20 +320,14 @@ pub(crate) fn alphabetical_order(ctx: &ChartContext<'_>) -> Outcome {
                 .unwrap_or(if horizontal { b.width } else { b.height })
         })
         .collect();
-    let alphabetical = labels.windows(2).all(|w| w[0] < w[1]);
-    let monotonic =
-        values.windows(2).all(|w| w[0] >= w[1]) || values.windows(2).all(|w| w[0] <= w[1]);
-    if alphabetical && !monotonic {
-        Outcome::Fail(vec![Violation::measured(format!(
-            "{} bars in alphabetical order",
-            bars.len()
-        ))])
+    if alphabetical && !is_value_sorted(&values) {
+        Outcome::fail(format!("{} bars in alphabetical order", bars.len()))
     } else {
         Outcome::Pass
     }
 }
 
-pub(crate) fn zero_missing_ambiguity(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn zero_missing_ambiguity(ctx: &ChartContext<'_>) -> Outcome {
     if !ctx.facts.axes.iter().any(|a| a.scale == ScaleKind::Band) {
         return Outcome::NotApplicable;
     }
@@ -354,8 +353,6 @@ pub(crate) fn zero_missing_ambiguity(ctx: &ChartContext<'_>) -> Outcome {
     if any_text(ctx.texts, &MISSING_RE) {
         Outcome::Pass
     } else {
-        Outcome::Fail(vec![Violation::measured(format!(
-            "{zero} empty bars without a missing-value note"
-        ))])
+        Outcome::fail(format!("{zero} empty bars without a missing-value note"))
     }
 }

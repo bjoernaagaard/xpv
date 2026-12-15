@@ -13,7 +13,7 @@ use ast_grep_core::AstGrep;
 use ast_grep_language::SupportLang;
 use regex::Regex;
 
-use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, is_source_label};
+use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, ValueAxis, is_source_label};
 
 static TS_RAINBOW_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -139,13 +139,6 @@ const VIZ_CALLS: &[&str] = &[
 ];
 const THREE_D_TYPES: &[&str] = &["scatter3d", "surface", "mesh3d", "bar3d", "line3d"];
 const LOG_TYPES: &[&str] = &["log", "logarithmic", "symlog"];
-
-/// Which axis carries a bar chart's values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ValueAxis {
-    X,
-    Y,
-}
 
 impl ValueAxis {
     /// Config keys that name this axis across `ECharts`, Chart.js, Observable Plot, `uPlot`
@@ -629,9 +622,8 @@ pub(crate) fn lower_typescript_source(path: &Path, source: &str) -> AstFacts {
             "string" | "template_string" | "jsx_text" => lowerer.inspect_text(&node),
             _ => {}
         }
-        let in_plotly = node.ancestors().any(|a| plotly_call(&a));
-        if !in_plotly
-            && let Some(axis) = bar_marker(&node)
+        if let Some(axis) = bar_marker(&node)
+            && !node.ancestors().any(|a| plotly_call(&a))
             && let Some(config) = bar_config_root(&node)
             && !configs.iter().any(|(c, _)| c.range() == config.range())
         {

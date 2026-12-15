@@ -14,8 +14,7 @@ use rmcp::RoleServer;
 use rmcp::handler::server::tool::schema_for_input;
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
-    CreateTaskResult, InputRequiredResult, InputResponses, JsonObject, ListToolsResult, Tool,
-    ToolAnnotations,
+    CreateTaskResult, InputResponses, JsonObject, ListToolsResult, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::task_manager::{TaskExit, TaskManager, TaskOptions};
@@ -358,17 +357,21 @@ pub(crate) async fn call_tool(
         }
         "look_inspect" => {
             let input: LookInspectInput = parse_args(args)?;
-            let root = match resolve_or_return(policy, &context, responses).await? {
-                RootStep::Ready(r) => r,
-                RootStep::NeedInput(res) => return Ok(CallToolResponse::InputRequired(res)),
+            let root = match resolve_tool_root(policy, &context, responses).await? {
+                RootResolution::Ready(r) => r,
+                RootResolution::InputRequired(res) => {
+                    return Ok(CallToolResponse::InputRequired(res));
+                }
             };
             run_look_inspect(&root, input, &context, tasks).await
         }
         "look_compare" => {
             let input: LookCompareInput = parse_args(args)?;
-            let root = match resolve_or_return(policy, &context, responses).await? {
-                RootStep::Ready(r) => r,
-                RootStep::NeedInput(res) => return Ok(CallToolResponse::InputRequired(res)),
+            let root = match resolve_tool_root(policy, &context, responses).await? {
+                RootResolution::Ready(r) => r,
+                RootResolution::InputRequired(res) => {
+                    return Ok(CallToolResponse::InputRequired(res));
+                }
             };
             Ok(CallToolResponse::Complete(run_look_compare(&root, &input)?))
         }
@@ -378,9 +381,11 @@ pub(crate) async fn call_tool(
         }
         "sidecar" => {
             let input: SidecarInput = parse_args(args)?;
-            let root = match resolve_or_return(policy, &context, responses).await? {
-                RootStep::Ready(r) => r,
-                RootStep::NeedInput(res) => return Ok(CallToolResponse::InputRequired(res)),
+            let root = match resolve_tool_root(policy, &context, responses).await? {
+                RootResolution::Ready(r) => r,
+                RootResolution::InputRequired(res) => {
+                    return Ok(CallToolResponse::InputRequired(res));
+                }
             };
             Ok(CallToolResponse::Complete(result_to_tool(run_sidecar(
                 &root, &input,
@@ -405,21 +410,15 @@ fn run_sidecar(root: &ProjectRoot, input: &SidecarInput) -> Result<SidecarOutput
     })
 }
 
-enum RootStep {
-    Ready(ProjectRoot),
-    NeedInput(InputRequiredResult),
-}
-
-async fn resolve_or_return(
+async fn resolve_tool_root(
     policy: &ProjectPolicy,
     context: &RequestContext<RoleServer>,
     responses: Option<&InputResponses>,
-) -> Result<RootStep, McpError> {
-    match policy.resolve(context, responses).await {
-        Ok(RootResolution::Ready(root)) => Ok(RootStep::Ready(root)),
-        Ok(RootResolution::InputRequired(req)) => Ok(RootStep::NeedInput(req)),
-        Err(err) => Err(McpError::invalid_params(err.to_string(), None)),
-    }
+) -> Result<RootResolution, McpError> {
+    policy
+        .resolve(context, responses)
+        .await
+        .map_err(|err| McpError::invalid_params(err.to_string(), None))
 }
 
 async fn run_look_inspect(
@@ -428,16 +427,18 @@ async fn run_look_inspect(
     context: &RequestContext<RoleServer>,
     tasks: &Arc<TaskManager>,
 ) -> Result<CallToolResponse, McpError> {
-    let look_req = match build_look_request(root, &input) {
+    let background = input.background && client_supports_tasks(context);
+    let include_image = input.include_image;
+    let look_req = match build_look_request(root, input) {
         Ok(req) => req,
         Err(err) => return Ok(CallToolResponse::Complete(tool_error(&err))),
     };
-    let image_mode = if input.include_image {
+    let image_mode = if include_image {
         ImageAttachment::Inline
     } else {
         ImageAttachment::Omit
     };
-    if input.background && client_supports_tasks(context) {
+    if background {
         let task = tasks.spawn(
             TaskOptions::new().with_status_message(format!("Inspecting `{}`", look_req.target)),
             move |task_ctx| {
@@ -445,36 +446,34 @@ async fn run_look_inspect(
                     if task_ctx.is_cancel_requested() {
                         return Err(TaskExit::Cancelled);
                     }
-                    let res = tokio::task::spawn_blocking(move || inspect_visual_target(&look_req))
+                    inspect_for_mcp(look_req, image_mode)
                         .await
-                        .map_err(|err| {
-                            TaskExit::Error(McpError::internal_error(err.to_string(), None))
-                        })?;
-                    match res {
-                        Ok(report) => {
-                            build_look_result(&report, image_mode).map_err(TaskExit::Error)
-                        }
-                        Err(err) => Ok(tool_error(&err)),
-                    }
+                        .map_err(TaskExit::Error)
                 })
             },
         );
         return Ok(CallToolResponse::Task(CreateTaskResult::new(task)));
     }
-    let res = tokio::task::spawn_blocking(move || inspect_visual_target(&look_req))
+    inspect_for_mcp(look_req, image_mode)
         .await
-        .map_err(|err| McpError::internal_error(err.to_string(), None))?;
-    match res {
-        Ok(report) => Ok(CallToolResponse::Complete(build_look_result(
-            &report, image_mode,
-        )?)),
-        Err(err) => Ok(CallToolResponse::Complete(tool_error(&err))),
-    }
+        .map(CallToolResponse::Complete)
 }
 
-fn build_look_request(root: &ProjectRoot, input: &LookInspectInput) -> Result<LookRequest> {
+async fn inspect_for_mcp(
+    request: LookRequest,
+    image: ImageAttachment,
+) -> Result<CallToolResult, McpError> {
+    tokio::task::spawn_blocking(move || match inspect_visual_target(request) {
+        Ok(report) => build_look_result(&report, image),
+        Err(err) => Ok(tool_error(&err)),
+    })
+    .await
+    .map_err(|err| McpError::internal_error(err.to_string(), None))?
+}
+
+fn build_look_request(root: &ProjectRoot, input: LookInspectInput) -> Result<LookRequest> {
     let target = if is_http_url(&input.target) {
-        input.target.clone()
+        input.target
     } else {
         root.resolve_inside(&input.target)?.display().to_string()
     };
@@ -495,7 +494,7 @@ fn build_look_request(root: &ProjectRoot, input: &LookInspectInput) -> Result<Lo
         .transpose()?;
     Ok(LookRequest {
         target,
-        viewport: input.viewport.clone(),
+        viewport: input.viewport,
         theme: input.theme,
         screenshot,
         compare,
@@ -618,9 +617,9 @@ async fn run_starter_init(
         Err(err) => return Ok(CallToolResponse::Complete(tool_error(&err))),
     };
     let written_path = if let Some(raw_out) = &input.out {
-        let root = match resolve_or_return(policy, context, responses).await? {
-            RootStep::Ready(r) => r,
-            RootStep::NeedInput(res) => return Ok(CallToolResponse::InputRequired(res)),
+        let root = match resolve_tool_root(policy, context, responses).await? {
+            RootResolution::Ready(r) => r,
+            RootResolution::InputRequired(res) => return Ok(CallToolResponse::InputRequired(res)),
         };
         let target_path = match root.resolve_inside(raw_out) {
             Ok(p) => p,

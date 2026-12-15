@@ -23,6 +23,7 @@ static CATALOG: OnceLock<Result<BookCatalog, String>> = OnceLock::new();
     Eq,
     PartialOrd,
     Ord,
+    clap::ValueEnum,
     Hash,
     Deserialize,
     Serialize,

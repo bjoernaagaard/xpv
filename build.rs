@@ -8,6 +8,19 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
+use heck::ToUpperCamelCase as _;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Catalog {
+    findings: Vec<Finding>,
+}
+
+#[derive(Deserialize)]
+struct Finding {
+    id: String,
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=catalog/present.yml");
 
@@ -24,44 +37,18 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn parse_finding_ids(catalog: &str) -> Result<Vec<String>, Box<dyn Error>> {
-    let mut in_findings = false;
-    let mut ids = Vec::new();
+    let Catalog { findings } = serde_saphyr::from_str(catalog)?;
     let mut seen = BTreeSet::new();
-
-    for raw in catalog.lines() {
-        if !raw.starts_with(' ') && !raw.starts_with('\t') && raw.ends_with(':') {
-            in_findings = raw == "findings:";
-            continue;
+    for finding in &findings {
+        let id = &finding.id;
+        if id.trim().is_empty() {
+            return Err("empty finding id in catalog/present.yml".into());
         }
-        if !in_findings {
-            continue;
-        }
-        let trimmed = raw.trim();
-        if let Some(rest) = trimmed.strip_prefix("- id:") {
-            let id = rest.trim().trim_matches('"').trim_matches('\'');
-            if id.is_empty() {
-                return Err("empty finding id in catalog/present.yml".into());
-            }
-            if !seen.insert(id.to_string()) {
-                return Err(format!("duplicate finding id '{id}' in catalog/present.yml").into());
-            }
-            ids.push(id.to_string());
+        if !seen.insert(id) {
+            return Err(format!("duplicate finding id '{id}' in catalog/present.yml").into());
         }
     }
-
-    Ok(ids)
-}
-
-fn to_pascal_case(kebab: &str) -> String {
-    let mut out = String::with_capacity(kebab.len());
-    for part in kebab.split('-') {
-        let mut chars = part.chars();
-        if let Some(first) = chars.next() {
-            out.push(first.to_ascii_uppercase());
-            out.extend(chars);
-        }
-    }
-    out
+    Ok(findings.into_iter().map(|finding| finding.id).collect())
 }
 
 fn render_finding_id_enum(ids: &[String]) -> Result<String, Box<dyn Error>> {
@@ -77,7 +64,7 @@ fn render_finding_id_enum(ids: &[String]) -> Result<String, Box<dyn Error>> {
     writeln!(buf, "#[serde(rename_all = \"kebab-case\")]")?;
     writeln!(buf, "pub(crate) enum FindingId {{")?;
     for id in ids {
-        writeln!(buf, "    {},", to_pascal_case(id))?;
+        writeln!(buf, "    {},", id.to_upper_camel_case())?;
     }
     writeln!(buf, "}}\n")?;
 
@@ -85,7 +72,7 @@ fn render_finding_id_enum(ids: &[String]) -> Result<String, Box<dyn Error>> {
     writeln!(buf, "    /// Every canonical finding ID in catalog order.")?;
     writeln!(buf, "    pub(crate) const ALL: [Self; {}] = [", ids.len())?;
     for id in ids {
-        writeln!(buf, "        Self::{},", to_pascal_case(id))?;
+        writeln!(buf, "        Self::{},", id.to_upper_camel_case())?;
     }
     writeln!(buf, "    ];\n")?;
 
@@ -99,7 +86,11 @@ fn render_finding_id_enum(ids: &[String]) -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(buf, "        match self {{")?;
     for id in ids {
-        writeln!(buf, "            Self::{} => \"{id}\",", to_pascal_case(id))?;
+        writeln!(
+            buf,
+            "            Self::{} => \"{id}\",",
+            id.to_upper_camel_case()
+        )?;
     }
     writeln!(buf, "        }}")?;
     writeln!(buf, "    }}")?;

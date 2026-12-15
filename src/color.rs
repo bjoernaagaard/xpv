@@ -50,49 +50,18 @@ pub(crate) fn parse_css_color_alpha(input: &str) -> Option<(SrgbColor, f64)> {
     if let Some(hex) = trimmed.strip_prefix('#') {
         return parse_hex(hex);
     }
-    let function = |names: [&str; 2]| {
-        names
-            .iter()
-            .find_map(|name| trimmed.strip_prefix(name))
-            .and_then(|s| s.strip_suffix(')'))
-    };
-    if let Some(inner) = function(["rgb(", "rgba("]) {
-        return parse_rgb_fn(inner).map(|color| (color, alpha_of(inner)));
-    }
-    if let Some(inner) = function(["hsl(", "hsla("]) {
-        return parse_hsl_fn(inner).map(|color| (color, alpha_of(inner)));
-    }
-    if let Some(inner) = trimmed
-        .strip_prefix("oklch(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        return parse_oklch_fn(inner).map(|color| (color, alpha_of(inner)));
-    }
-    if let Some(inner) = trimmed
-        .strip_prefix("oklab(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        return parse_oklab_fn(inner).map(|color| (color, alpha_of(inner)));
-    }
-    if let Some(inner) = trimmed
-        .strip_prefix("color(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        return parse_color_fn(inner).map(|color| (color, alpha_of(inner)));
-    }
-    if let Some(inner) = trimmed
-        .strip_prefix("lab(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        return parse_lab_fn(inner).map(|color| (color, alpha_of(inner)));
-    }
-    if let Some(inner) = trimmed
-        .strip_prefix("lch(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        return parse_lch_fn(inner).map(|color| (color, alpha_of(inner)));
-    }
-    None
+    let (function, body) = trimmed.strip_suffix(')')?.split_once('(')?;
+    let color = match function {
+        "rgb" | "rgba" => parse_rgb_fn(body),
+        "hsl" | "hsla" => parse_hsl_fn(body),
+        "oklch" => parse_oklch_fn(body),
+        "oklab" => parse_oklab_fn(body),
+        "color" => parse_color_fn(body),
+        "lab" => parse_lab_fn(body),
+        "lch" => parse_lch_fn(body),
+        _ => None,
+    }?;
+    Some((color, alpha_of(body)))
 }
 
 /// Alpha of a functional colour body: the 4th comma value or the value after `/`.
@@ -315,12 +284,19 @@ fn oklab_to_srgb(light: f64, a_axis: f64, b_axis: f64) -> SrgbColor {
     }
 }
 
-fn parse_oklch_fn(inner: &str) -> Option<SrgbColor> {
+/// Modern CSS functions have a fixed number of components before optional slash alpha.
+fn color_components<const N: usize>(inner: &str) -> Option<[&str; N]> {
     let body = inner.split_once('/').map_or(inner, |(color, _)| color);
-    let tokens: Vec<&str> = body.split_whitespace().collect();
-    if tokens.len() != 3 {
-        return None;
+    let mut parts = body.split_whitespace();
+    let mut components = [""; N];
+    for component in &mut components {
+        *component = parts.next()?;
     }
+    parts.next().is_none().then_some(components)
+}
+
+fn parse_oklch_fn(inner: &str) -> Option<SrgbColor> {
+    let tokens = color_components::<3>(inner)?;
     let l = parse_channel(tokens[0], 1.0)?.clamp(0.0, 1.0);
     let c = parse_channel(tokens[1], 0.4)?.max(0.0);
     let h_rad = parse_css_angle(tokens[2])?.to_radians();
@@ -328,11 +304,7 @@ fn parse_oklch_fn(inner: &str) -> Option<SrgbColor> {
 }
 
 fn parse_oklab_fn(inner: &str) -> Option<SrgbColor> {
-    let body = inner.split_once('/').map_or(inner, |(color, _)| color);
-    let tokens: Vec<&str> = body.split_whitespace().collect();
-    if tokens.len() != 3 {
-        return None;
-    }
+    let tokens = color_components::<3>(inner)?;
     let l = parse_channel(tokens[0], 1.0)?.clamp(0.0, 1.0);
     let a = parse_channel(tokens[1], 0.4)?;
     let b = parse_channel(tokens[2], 0.4)?;
@@ -378,11 +350,7 @@ fn rec2020_to_linear(c: f64) -> f64 {
 }
 
 fn parse_color_fn(inner: &str) -> Option<SrgbColor> {
-    let body = inner.split_once('/').map_or(inner, |(color, _)| color);
-    let tokens: Vec<&str> = body.split_whitespace().collect();
-    if tokens.len() != 4 {
-        return None;
-    }
+    let tokens = color_components::<4>(inner)?;
     let c0 = parse_channel(tokens[1], 1.0)?;
     let c1 = parse_channel(tokens[2], 1.0)?;
     let c2 = parse_channel(tokens[3], 1.0)?;
@@ -490,11 +458,7 @@ fn cie_lab_to_srgb(l: f64, a: f64, b: f64) -> SrgbColor {
 }
 
 fn parse_lab_fn(inner: &str) -> Option<SrgbColor> {
-    let body = inner.split_once('/').map_or(inner, |(color, _)| color);
-    let tokens: Vec<&str> = body.split_whitespace().collect();
-    if tokens.len() != 3 {
-        return None;
-    }
+    let tokens = color_components::<3>(inner)?;
     let l = parse_channel(tokens[0], 100.0)?.clamp(0.0, 100.0);
     let a = parse_channel(tokens[1], 125.0)?;
     let b = parse_channel(tokens[2], 125.0)?;
@@ -502,11 +466,7 @@ fn parse_lab_fn(inner: &str) -> Option<SrgbColor> {
 }
 
 fn parse_lch_fn(inner: &str) -> Option<SrgbColor> {
-    let body = inner.split_once('/').map_or(inner, |(color, _)| color);
-    let tokens: Vec<&str> = body.split_whitespace().collect();
-    if tokens.len() != 3 {
-        return None;
-    }
+    let tokens = color_components::<3>(inner)?;
     let l = parse_channel(tokens[0], 100.0)?.clamp(0.0, 100.0);
     let c = parse_channel(tokens[1], 150.0)?.max(0.0);
     let h_rad = parse_css_angle(tokens[2])?.to_radians();
@@ -644,3 +604,6 @@ pub(crate) fn looks_sequential(colors: &[SrgbColor]) -> bool {
     }
     travel <= f64::abs(net) * 1.3 + 25.0
 }
+
+#[cfg(test)]
+mod css_color_tests;

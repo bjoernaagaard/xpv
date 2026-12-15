@@ -6,10 +6,9 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -362,16 +361,10 @@ pub(crate) struct DomMetrics {
     pub(crate) tables: Vec<MeasuredTable>,
 }
 
-/// Output serialization format for CLI commands.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum OutputFormat {
-    #[default]
-    Text,
-    Json,
-}
-
 /// Color theme emulated during headless Chrome rendering.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema, clap::ValueEnum,
+)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum RenderTheme {
     #[default]
@@ -385,18 +378,6 @@ impl RenderTheme {
         match self {
             Self::Light => "light",
             Self::Dark => "dark",
-        }
-    }
-}
-
-impl FromStr for RenderTheme {
-    type Err = anyhow::Error;
-
-    fn from_str(raw: &str) -> Result<Self> {
-        match raw {
-            "light" => Ok(Self::Light),
-            "dark" => Ok(Self::Dark),
-            other => bail!("invalid theme '{other}': expected 'light' or 'dark'"),
         }
     }
 }

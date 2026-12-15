@@ -42,7 +42,7 @@ pub(crate) fn parse_viewport(raw: &str) -> Result<(u32, u32)> {
 }
 
 /// Executes full `xpv look` inspection and returns the structured `LookReport`.
-pub(crate) fn inspect_visual_target(request: &LookRequest) -> Result<LookReport> {
+pub(crate) fn inspect_visual_target(request: LookRequest) -> Result<LookReport> {
     let catalog = BookCatalog::load_embedded()?;
     let (width, height) = parse_viewport(&request.viewport)?;
 
@@ -51,7 +51,7 @@ pub(crate) fn inspect_visual_target(request: &LookRequest) -> Result<LookReport>
     let (dom_metrics, screenshot_path, evaluated) = if request.static_only {
         (None, None, static_applied)
     } else {
-        let (mut metrics, shot_path) = render_target_and_save(request, width, height)?;
+        let (mut metrics, shot_path) = render_target_and_save(&request, width, height)?;
         let (dom_defects, dom_applied) = evaluate_dom(&mut metrics, catalog);
         defects.extend(dom_defects);
         let rendered_applied = !dom_applied.is_empty();
@@ -73,8 +73,8 @@ pub(crate) fn inspect_visual_target(request: &LookRequest) -> Result<LookReport>
     summary.evaluated = evaluated;
     let report = LookReport {
         schema_version: 1,
-        target: request.target.clone(),
-        viewport: request.viewport.clone(),
+        target: request.target,
+        viewport: request.viewport,
         theme: request.theme,
         screenshot_path,
         dom_metrics,
@@ -108,23 +108,14 @@ fn collect_static_defects(
         .extension()
         .and_then(|s| s.to_str())
         .map(str::to_ascii_lowercase);
-    match ext.as_deref() {
-        Some("py") => {
-            let source = fs::read_to_string(path).with_context(|| {
-                format!("xpv look failed to read source file {}", path.display())
-            })?;
-            let facts = lower_python_source(path, &source);
-            Ok(evaluate_ast_facts(&facts, catalog))
-        }
-        Some("ts" | "tsx" | "js" | "jsx") => {
-            let source = fs::read_to_string(path).with_context(|| {
-                format!("xpv look failed to read source file {}", path.display())
-            })?;
-            let facts = lower_typescript_source(path, &source);
-            Ok(evaluate_ast_facts(&facts, catalog))
-        }
-        _ => Ok((Vec::new(), BTreeSet::new())),
-    }
+    let lower = match ext.as_deref() {
+        Some("py") => lower_python_source,
+        Some("ts" | "tsx" | "js" | "jsx") => lower_typescript_source,
+        _ => return Ok((Vec::new(), BTreeSet::new())),
+    };
+    let source = fs::read_to_string(path)
+        .with_context(|| format!("xpv look failed to read source file {}", path.display()))?;
+    Ok(evaluate_ast_facts(lower(path, &source), catalog))
 }
 
 fn render_target_and_save(

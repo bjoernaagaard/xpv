@@ -7,7 +7,7 @@
 use std::fmt;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 include!(concat!(env!("OUT_DIR"), "/finding_ids.rs"));
 
@@ -120,7 +120,8 @@ pub(crate) enum SizeMode {
 }
 
 /// Typed visual mark geometry family reported by backend adapters.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum MarkKind {
     Bar,
     Area,
@@ -132,54 +133,9 @@ pub(crate) enum MarkKind {
     Violin,
     Rule,
     Geo,
+    /// Preserve mark names introduced by newer rendering backends.
+    #[serde(untagged)]
     Other(String),
-}
-
-impl MarkKind {
-    pub(crate) fn from_wire(raw: &str) -> Self {
-        match raw {
-            "bar" => Self::Bar,
-            "area" => Self::Area,
-            "line" => Self::Line,
-            "point" => Self::Point,
-            "arc" => Self::Arc,
-            "cell" => Self::Cell,
-            "box" => Self::Box,
-            "violin" => Self::Violin,
-            "rule" => Self::Rule,
-            "geo" => Self::Geo,
-            other => Self::Other(other.to_string()),
-        }
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
-        match self {
-            Self::Bar => "bar",
-            Self::Area => "area",
-            Self::Line => "line",
-            Self::Point => "point",
-            Self::Arc => "arc",
-            Self::Cell => "cell",
-            Self::Box => "box",
-            Self::Violin => "violin",
-            Self::Rule => "rule",
-            Self::Geo => "geo",
-            Self::Other(s) => s.as_str(),
-        }
-    }
-}
-
-impl Serialize for MarkKind {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for MarkKind {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        Ok(Self::from_wire(&raw))
-    }
 }
 
 impl JsonSchema for MarkKind {

@@ -1,6 +1,4 @@
 //! Discoverable CLI surface and stdout formatting for `xpv`.
-//!
-//! Strictly sits at the top of the module dependency graph; no domain module imports `cli`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -15,56 +13,14 @@ use crate::catalog::{BookCatalog, Rule, Tier};
 use crate::init::{bundled_starters, find_starter, write_starter_file};
 use crate::look::inspect_visual_target;
 use crate::mcp::{McpOptions, McpTransport, run_mcp_server};
-use crate::report::{LookReport, LookRequest, OutputFormat, RenderTheme};
+use crate::report::{LookReport, LookRequest, RenderTheme};
 use crate::sidecar::{build_sidecar_json, write_sidecar_file};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
-enum CliFormat {
+enum OutputFormat {
     #[default]
     Text,
     Json,
-}
-
-impl From<CliFormat> for OutputFormat {
-    fn from(value: CliFormat) -> Self {
-        match value {
-            CliFormat::Text => Self::Text,
-            CliFormat::Json => Self::Json,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
-enum CliTheme {
-    #[default]
-    Light,
-    Dark,
-}
-
-impl From<CliTheme> for RenderTheme {
-    fn from(value: CliTheme) -> Self {
-        match value {
-            CliTheme::Light => Self::Light,
-            CliTheme::Dark => Self::Dark,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum CliTier {
-    Wrong,
-    Bad,
-    Ugly,
-}
-
-impl From<CliTier> for Tier {
-    fn from(value: CliTier) -> Self {
-        match value {
-            CliTier::Wrong => Self::Wrong,
-            CliTier::Bad => Self::Bad,
-            CliTier::Ugly => Self::Ugly,
-        }
-    }
 }
 
 /// Top-level `xpv` command-line interface.
@@ -75,7 +31,7 @@ impl From<CliTier> for Tier {
     about = "Stateless, visual-first 19-book chart, table, and view inspector for Python, TypeScript, and coding agents",
     long_about = "Inspect rendered charts, tables, dashboards, and source files (.py, .tsx, .ts, .html, http://, .png) against 19 visualization and typography books using headless Chrome DOM/SVG/pixel checks and focused AST rules."
 )]
-pub(crate) struct Cli {
+struct Cli {
     #[command(subcommand)]
     command: Command,
 }
@@ -120,8 +76,8 @@ struct LookArgs {
     #[arg(long, default_value = "1280x720")]
     viewport: String,
     /// Color theme hint for rendered pages.
-    #[arg(long, value_enum, default_value_t = CliTheme::Light)]
-    theme: CliTheme,
+    #[arg(long, value_enum, default_value_t = RenderTheme::Light)]
+    theme: RenderTheme,
     /// Path where the captured PNG screenshot should be written.
     #[arg(long)]
     screenshot: Option<PathBuf>,
@@ -138,11 +94,11 @@ struct LookArgs {
     #[arg(long)]
     static_only: bool,
     /// Output format (`text` or `json`).
-    #[arg(long, value_enum, default_value_t = CliFormat::Text)]
-    format: CliFormat,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
     /// Exit 1 when any defect is at or above this tier, or when no rule could be evaluated.
     #[arg(long, value_enum)]
-    fail_on: Option<CliTier>,
+    fail_on: Option<Tier>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -154,13 +110,13 @@ struct BookArgs {
     search: Option<String>,
     /// Filter rules by Wilke severity tier.
     #[arg(long, value_enum)]
-    tier: Option<CliTier>,
+    tier: Option<Tier>,
     /// Filter rules by workflow (`charts`, `tables`, or `views`).
     #[arg(long)]
     workflow: Option<String>,
     /// Output format (`text` or `json`).
-    #[arg(long, value_enum, default_value_t = CliFormat::Text)]
-    format: CliFormat,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
 }
 
 #[derive(Debug, clap::Args)]
@@ -182,8 +138,8 @@ struct InitArgs {
 #[derive(Debug, clap::Args)]
 struct CommandsArgs {
     /// Output format (`text` or `json`).
-    #[arg(long, value_enum, default_value_t = CliFormat::Text)]
-    format: CliFormat,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
 }
 
 #[derive(Debug, clap::Args)]
@@ -237,41 +193,36 @@ fn command_specs() -> Vec<CommandSpec> {
 /// Parses CLI arguments and dispatches the selected `xpv` subcommand.
 pub(crate) fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
-    match &cli.command {
+    match cli.command {
         Command::Look(args) => return handle_look(args),
-        Command::Book(args) => handle_book(args),
-        Command::Init(args) => handle_init(args),
-        Command::Commands(args) => handle_commands(args),
-        Command::Sidecar(args) => handle_sidecar(args),
+        Command::Book(args) => handle_book(&args),
+        Command::Init(args) => handle_init(&args),
+        Command::Commands(args) => handle_commands(&args),
+        Command::Sidecar(args) => handle_sidecar(&args),
         Command::Mcp(args) => handle_mcp(args),
     }?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn handle_mcp(args: &McpArgs) -> Result<()> {
-    let (policy, options) = McpOptions::resolve(
-        args.root.clone(),
-        args.transport,
-        args.host.clone(),
-        args.port,
-    )?;
+fn handle_mcp(args: McpArgs) -> Result<()> {
+    let (policy, options) = McpOptions::resolve(args.root, args.transport, args.host, args.port)?;
     run_mcp_server(policy, options)
 }
 
-fn handle_look(args: &LookArgs) -> Result<ExitCode> {
+fn handle_look(args: LookArgs) -> Result<ExitCode> {
     let request = LookRequest {
-        target: args.target.clone(),
-        viewport: args.viewport.clone(),
-        theme: args.theme.into(),
-        screenshot: args.screenshot.clone(),
-        compare: args.compare.clone(),
-        session: args.session.clone(),
+        target: args.target,
+        viewport: args.viewport,
+        theme: args.theme,
+        screenshot: args.screenshot,
+        compare: args.compare,
+        session: args.session,
         checklist: args.checklist,
         static_only: args.static_only,
     };
-    let report = inspect_visual_target(&request)?;
-    emit_look_report(&report, args.format.into())?;
-    let Some(threshold) = args.fail_on.map(Tier::from) else {
+    let report = inspect_visual_target(request)?;
+    emit_look_report(&report, args.format)?;
+    let Some(threshold) = args.fail_on else {
         return Ok(ExitCode::SUCCESS);
     };
     let failing = report
@@ -348,7 +299,7 @@ fn emit_look_report(report: &LookReport, format: OutputFormat) -> Result<()> {
 
 fn handle_commands(args: &CommandsArgs) -> Result<()> {
     let mut out = anstream::stdout().lock();
-    match OutputFormat::from(args.format) {
+    match args.format {
         OutputFormat::Json => {
             let payload = serde_json::json!({
                 "schema_version": 1,
@@ -375,14 +326,14 @@ fn handle_commands(args: &CommandsArgs) -> Result<()> {
 
 fn handle_book(args: &BookArgs) -> Result<()> {
     let catalog = BookCatalog::load_embedded()?;
-    let format: OutputFormat = args.format.into();
+    let format = args.format;
     if let Some(id) = &args.id {
         return emit_book_lookup(catalog, id, format);
     }
     emit_book_list(
         catalog,
         args.workflow.as_deref(),
-        args.tier.map(Into::into),
+        args.tier,
         args.search.as_deref(),
         format,
     )

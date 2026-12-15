@@ -12,7 +12,7 @@ use ast_grep_core::AstGrep;
 use ast_grep_core::tree_sitter::StrDoc;
 use ast_grep_language::SupportLang;
 
-use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, is_source_label};
+use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, ValueAxis, is_source_label};
 
 type Node<'a> = ast_grep_core::Node<'a, StrDoc<SupportLang>>;
 
@@ -35,13 +35,6 @@ const THREE_D: &[&str] = &[
     "px.line_3d",
 ];
 const NOTE_CALLS: &[&str] = &["tab_source_note", "add_annotation", "figtext"];
-
-/// Value axis of a bar chart: `y` for vertical bars, `x` for horizontal ones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ValueAxis {
-    X,
-    Y,
-}
 
 impl ValueAxis {
     const fn letter(self) -> &'static str {
@@ -629,13 +622,13 @@ pub(crate) fn lower_python_source(path: &Path, source: &str) -> AstFacts {
         }
     }
     for call in &calls {
-        let receiver = call.receiver.clone().or_else(|| {
+        let receiver = call.receiver.as_deref().or_else(|| {
             call.canon
                 .as_deref()
                 .filter(|c| c.starts_with("plt."))
-                .map(|_| "plt".to_owned())
+                .map(|_| "plt")
         });
-        if let Some(axis) = receiver.and_then(|r| bar_figures.get(&r).copied()) {
+        if let Some(axis) = receiver.and_then(|r| bar_figures.get(r).copied()) {
             lowerer.inspect_axis_call(call, axis);
         }
     }

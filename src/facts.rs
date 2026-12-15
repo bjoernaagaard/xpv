@@ -1,9 +1,14 @@
-//! Unified, backend-neutral `FactView` IR lowered from all four `xpv` frontends:
-//! headless Chrome DOM (`probe.js`), library adapters (`probe_facts.js`),
-//! Python tree-sitter AST (`ast_py`), and TypeScript/JS tree-sitter AST (`ast_ts`).
+//! Static chart signals and rendered text measurements for the rule engine.
 
 use crate::ir::RuleSource;
 use crate::report::{DomMetrics, MeasuredFigure, MeasuredText, PageRect};
+
+/// Bar values run along the x axis for horizontal bars and y for vertical bars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ValueAxis {
+    X,
+    Y,
+}
 
 /// Static-source language provenance for lowered AST facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,25 +117,6 @@ impl<'a> DomView<'a> {
             texts,
             figure_texts,
         }
-    }
-}
-
-/// Single unified view consumed by typed `xpv` rules across rendered and static targets.
-#[derive(Debug)]
-pub(crate) enum FactView<'a> {
-    Dom(DomView<'a>),
-    Ast(&'a AstFacts),
-}
-
-impl<'a> FactView<'a> {
-    /// Lowers rendered `DomMetrics` into a `FactView::Dom`.
-    pub(crate) fn from_dom(metrics: &'a DomMetrics) -> Self {
-        Self::Dom(DomView::lower(metrics))
-    }
-
-    /// Wraps lowered `AstFacts` into a `FactView::Ast`.
-    pub(crate) const fn from_ast(facts: &'a AstFacts) -> Self {
-        Self::Ast(facts)
     }
 }
 

@@ -1,17 +1,19 @@
 ---
 title: Inspection pipeline architecture
-description: How xpv moves from source file or URL through Chrome CDP probes and FactView IR to deterministic 19-book findings.
+description: How xpv moves from source file or URL through static analysis and Chrome measurements to deterministic 19-book findings.
 ---
 
 `xpv` is a single stateless Rust binary with zero background daemon or database state.
 
 ```mermaid
 flowchart LR
-    A["Target file or URL"] --> B["Harness + AST checks"]
+    A["Target file or URL"] --> B["Render harness"]
+    A --> G["Python or TypeScript AST"] --> H["AstFacts"] --> E
     B --> C["Headless Chrome CDP"]
     C --> D["probe_hook + probe_facts"]
-    D --> E["FactView IR + 65 rules"]
-    E --> F["PNG + LookReport JSON"]
+    D --> I["DomView"] --> E["Rule evaluation"]
+    E --> F["LookReport JSON"]
+    C --> J["PNG screenshot"]
 ```
 
 ## Five runtime evaluators

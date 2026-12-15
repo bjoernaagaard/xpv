@@ -5,25 +5,21 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::measurements::{ChartContext, SOURCE_RE, any_text, distinct_panels, overlap_ratio};
+use super::outcome::{Outcome, PageCollector, Violation};
 use crate::color::{
     blend_over, contrast_ratio, oklab_distance, parse_css_color, parse_css_color_alpha,
 };
 use crate::facts::DomView;
 use crate::ir::{AxisDim, Contrast, Deg, FigureKind, MarkKind, Px, Ratio, RuleSource, ScaleKind};
-use crate::primitives::{
-    ChartContext, EvalChain, Outcome, PageCollector, SOURCE_RE, Violation, any_text,
-    distinct_panels, overlap_ratio,
-};
-use crate::report::{ChartFacts, MeasuredText, PageRect};
+use crate::report::{MeasuredText, PageRect};
 
 static IDENTIFIER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^([a-z][a-z0-9]*(_[a-z0-9]+)+|[a-z]+[A-Z][A-Za-z0-9]*)$")
         .expect("identifier regex")
 });
 
-// --- Chart-scoped legend, label, and aspect rules (11 findings) ---
-
-pub(crate) fn legend_instead_of_labels(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn legend_instead_of_labels(ctx: &ChartContext<'_>) -> Outcome {
     let multi_panel = distinct_panels(ctx.facts).len() >= 2;
     if multi_panel || ctx.facts.lines.len() < 2 {
         return Outcome::NotApplicable;
@@ -32,17 +28,17 @@ pub(crate) fn legend_instead_of_labels(ctx: &ChartContext<'_>) -> Outcome {
         && legend.entries.len() >= 2
         && !ctx.facts.direct_labels
     {
-        Outcome::Fail(vec![Violation::measured(format!(
+        Outcome::fail(format!(
             "legend with {} entries for {} lines",
             legend.entries.len(),
             ctx.facts.lines.len()
-        ))])
+        ))
     } else {
         Outcome::Pass
     }
 }
 
-pub(crate) fn legend_order_mismatch(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn legend_order_mismatch(ctx: &ChartContext<'_>) -> Outcome {
     let Some(legend) = &ctx.facts.legend else {
         return Outcome::NotApplicable;
     };
@@ -92,16 +88,16 @@ pub(crate) fn legend_order_mismatch(ctx: &ChartContext<'_>) -> Outcome {
     if line_order.len() < 3 {
         return Outcome::NotApplicable;
     }
-    if line_order.windows(2).any(|w| w[0] > w[1]) {
-        Outcome::Fail(vec![Violation::measured(format!(
-            "legend order {line_order:?} differs from line order"
-        ))])
-    } else {
+    if line_order.is_sorted() {
         Outcome::Pass
+    } else {
+        Outcome::fail(format!(
+            "legend order {line_order:?} differs from line order"
+        ))
     }
 }
 
-pub(crate) fn legend_inside_plot(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn legend_inside_plot(ctx: &ChartContext<'_>) -> Outcome {
     let Some(legend) = &ctx.facts.legend else {
         return Outcome::NotApplicable;
     };
@@ -117,23 +113,24 @@ pub(crate) fn legend_inside_plot(ctx: &ChartContext<'_>) -> Outcome {
         .iter()
         .any(|p| overlap_ratio(&rect, p) > Ratio(0.3))
     {
-        Outcome::Fail(vec![Violation::measured(
-            "legend box overlaps the plot area",
-        )])
+        Outcome::fail("legend box overlaps the plot area")
     } else {
         Outcome::Pass
     }
 }
 
-pub(crate) fn data_on_axis_line(ctx: &ChartContext<'_>) -> Outcome {
-    EvalChain::on(ctx.facts)
-        .require(&|f: &&ChartFacts| f.points.count > 0)
-        .deny(&|f: &&ChartFacts| f.points.edge_touching >= 2, |f| {
-            format!("{} points on the plot edge", f.points.edge_touching)
-        })
+pub(super) fn data_on_axis_line(ctx: &ChartContext<'_>) -> Outcome {
+    let points = &ctx.facts.points;
+    if points.count == 0 {
+        Outcome::NotApplicable
+    } else if points.edge_touching >= 2 {
+        Outcome::fail(format!("{} points on the plot edge", points.edge_touching))
+    } else {
+        Outcome::Pass
+    }
 }
 
-pub(crate) fn column_name_label(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn column_name_label(ctx: &ChartContext<'_>) -> Outcome {
     if !ctx.facts.axes.iter().any(|a| a.title.is_some()) {
         return Outcome::NotApplicable;
     }
@@ -147,7 +144,7 @@ pub(crate) fn column_name_label(ctx: &ChartContext<'_>) -> Outcome {
     Outcome::from_opt(violation)
 }
 
-pub(crate) fn vertical_aspect_ratio(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn vertical_aspect_ratio(ctx: &ChartContext<'_>) -> Outcome {
     let long_horizontal_bars = ctx
         .facts
         .axes
@@ -161,16 +158,16 @@ pub(crate) fn vertical_aspect_ratio(ctx: &ChartContext<'_>) -> Outcome {
         return Outcome::NotApplicable;
     }
     if panel.height > panel.width * 1.05 {
-        Outcome::Fail(vec![Violation::measured(format!(
+        Outcome::fail(format!(
             "plot area {:.0}x{:.0}px",
             panel.width, panel.height
-        ))])
+        ))
     } else {
         Outcome::Pass
     }
 }
 
-pub(crate) fn poor_banking(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn poor_banking(ctx: &ChartContext<'_>) -> Outcome {
     let is_step = |slopes: &[f64]| {
         let axis_aligned = slopes.iter().filter(|a| **a < 0.5 || **a > 89.5).count();
         axis_aligned * 10 > slopes.len() * 6
@@ -193,15 +190,13 @@ pub(crate) fn poor_banking(ctx: &ChartContext<'_>) -> Outcome {
         .first()
         .is_some_and(|p| p.width > p.height * 5.0);
     if median < 4.0 || median > 80.0 || squashed {
-        Outcome::Fail(vec![Violation::measured(format!(
-            "median line slope {median:.1} degrees"
-        ))])
+        Outcome::fail(format!("median line slope {median:.1} degrees"))
     } else {
         Outcome::Pass
     }
 }
 
-pub(crate) fn missing_labels(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn missing_labels(ctx: &ChartContext<'_>) -> Outcome {
     let cartesian = ctx.facts.axes.iter().any(|a| a.dim == AxisDim::X)
         && ctx.facts.axes.iter().any(|a| a.dim == AxisDim::Y);
     if !cartesian || ctx.facts.mark_count(&MarkKind::Cell) > 0 {
@@ -215,15 +210,13 @@ pub(crate) fn missing_labels(ctx: &ChartContext<'_>) -> Outcome {
     };
     if !titled(AxisDim::X) || !titled(AxisDim::Y) {
         let missing = if titled(AxisDim::X) { "y" } else { "x" };
-        Outcome::Fail(vec![Violation::measured(format!(
-            "{missing} axis has no title"
-        ))])
+        Outcome::fail(format!("{missing} axis has no title"))
     } else {
         Outcome::Pass
     }
 }
 
-pub(crate) fn missing_title(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn missing_title(ctx: &ChartContext<'_>) -> Outcome {
     let caption_title = ctx
         .figure
         .caption
@@ -236,23 +229,21 @@ pub(crate) fn missing_title(ctx: &ChartContext<'_>) -> Outcome {
         .is_none_or(|t| t.trim().is_empty())
         && !caption_title
     {
-        Outcome::Fail(vec![Violation::measured("chart has no title")])
+        Outcome::fail("chart has no title")
     } else {
         Outcome::Pass
     }
 }
 
-pub(crate) fn missing_source(ctx: &ChartContext<'_>) -> Outcome {
+pub(super) fn missing_source(ctx: &ChartContext<'_>) -> Outcome {
     if any_text(ctx.texts, &SOURCE_RE) {
         Outcome::Pass
     } else {
-        Outcome::Fail(vec![Violation::measured("no source note")])
+        Outcome::fail("no source note")
     }
 }
 
-// --- Page & DOM/Canvas Text Rules (6 findings) ---
-
-pub(crate) fn wasted_whitespace(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
+pub(super) fn wasted_whitespace(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
     let metrics = dom.metrics;
     let single_view = f64::from(metrics.scroll_height) <= f64::from(metrics.viewport_height) * 1.25
         && metrics.figures.len() == 1
@@ -260,16 +251,16 @@ pub(crate) fn wasted_whitespace(dom: &DomView<'_>, out: &mut PageCollector<'_>) 
     if single_view {
         let content_ratio = metrics.content_area_ratio.value();
         let outcome = if content_ratio > 0.0 && content_ratio < 0.15 {
-            Outcome::Fail(vec![Violation::measured(format!(
+            Outcome::fail(format!(
                 "content covers {:.1}% of {}x{} viewport",
                 content_ratio * 100.0,
                 metrics.viewport_width,
                 metrics.viewport_height
-            ))])
+            ))
         } else {
             Outcome::Pass
         };
-        out.record(Some(0), None, "document", outcome);
+        out.record_document_whitespace(outcome);
         return;
     }
     for (idx, fig) in metrics.figures.iter().enumerate() {
@@ -294,25 +285,25 @@ pub(crate) fn wasted_whitespace(dom: &DomView<'_>, out: &mut PageCollector<'_>) 
             Outcome::Pass
         };
         let loc = format!("{} [{}]", fig.selector, fig.backend);
-        out.record(Some(idx), Some(idx), &loc, outcome);
+        out.record(Some(idx), &loc, outcome);
     }
 }
 
-pub(crate) fn tiny_axis_labels(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
+pub(super) fn tiny_axis_labels(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
     for item in &dom.texts {
         if item.figure.is_none() {
             continue;
         }
         let outcome = if item.font_size_px < Px(9.0) {
-            Outcome::Fail(vec![Violation::measured(format!(
+            Outcome::fail(format!(
                 "{:.1}px font on \"{}\"",
                 item.font_size_px.value(),
                 item.text
-            ))])
+            ))
         } else {
             Outcome::Pass
         };
-        out.record(item.figure, item.figure, &item.selector, outcome);
+        out.record(item.figure, &item.selector, outcome);
     }
     for (idx, fig) in dom.metrics.figures.iter().enumerate() {
         let Some(facts) = &fig.facts else { continue };
@@ -333,25 +324,25 @@ pub(crate) fn tiny_axis_labels(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
             } else {
                 Outcome::Pass
             };
-            out.record(Some(idx), Some(idx), &loc, outcome);
+            out.record(Some(idx), &loc, outcome);
         }
     }
 }
 
-pub(crate) fn rotated_ticks(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
+pub(super) fn rotated_ticks(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
     for item in &dom.texts {
         let outcome = if item.rotation_deg > Deg(15.0) {
-            Outcome::Fail(vec![Violation::measured(format!(
+            Outcome::fail(format!(
                 "{:.0}deg rotation on \"{}\"",
                 item.rotation_deg.value(),
                 item.text
-            ))])
+            ))
         } else if item.figure.is_some() {
             Outcome::Pass
         } else {
             Outcome::NotApplicable
         };
-        out.record(item.figure, item.figure, &item.selector, outcome);
+        out.record(item.figure, &item.selector, outcome);
     }
     for (idx, fig) in dom.metrics.figures.iter().enumerate() {
         let Some(facts) = &fig.facts else { continue };
@@ -372,24 +363,24 @@ pub(crate) fn rotated_ticks(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
             } else {
                 Outcome::Pass
             };
-            out.record(Some(idx), Some(idx), &loc, outcome);
+            out.record(Some(idx), &loc, outcome);
         }
     }
 }
 
-pub(crate) fn clipped_text(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
+pub(super) fn clipped_text(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
     for item in &dom.texts {
         let outcome = if let Some(overflow) = clipped_overflow_px(item) {
-            Outcome::Fail(vec![Violation::measured(format!(
+            Outcome::fail(format!(
                 "text \"{}\" is cut off by {overflow:.0}px",
                 item.text
-            ))])
+            ))
         } else if item.figure.is_some() && item.clip.is_some() {
             Outcome::Pass
         } else {
             Outcome::NotApplicable
         };
-        out.record(item.figure, item.figure, &item.selector, outcome);
+        out.record(item.figure, &item.selector, outcome);
     }
 }
 
@@ -411,7 +402,7 @@ fn is_large_scale_text(size: Px, weight: f64) -> bool {
     size >= Px(24.0) || (weight >= 700.0 && size >= Px(18.66))
 }
 
-pub(crate) fn low_contrast(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
+pub(super) fn low_contrast(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
     for item in &dom.texts {
         let (Some((fg, alpha)), Some(bg)) = (
             parse_css_color_alpha(&item.color),
@@ -444,7 +435,7 @@ pub(crate) fn low_contrast(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
         } else {
             Outcome::NotApplicable
         };
-        out.record(item.figure, item.figure, &item.selector, outcome);
+        out.record(item.figure, &item.selector, outcome);
     }
     let white = parse_css_color("#ffffff");
     for (idx, fig) in dom.metrics.figures.iter().enumerate() {
@@ -471,12 +462,12 @@ pub(crate) fn low_contrast(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
             } else {
                 Outcome::Pass
             };
-            out.record(Some(idx), Some(idx), &loc, outcome);
+            out.record(Some(idx), &loc, outcome);
         }
     }
 }
 
-pub(crate) fn all_caps_text(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
+pub(super) fn all_caps_text(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
     for item in &dom.texts {
         let letters: Vec<char> = item.text.chars().filter(|c| c.is_alphabetic()).collect();
         let identifier = !item.text.trim().contains(' ');
@@ -484,16 +475,13 @@ pub(crate) fn all_caps_text(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
             continue;
         }
         let outcome = if letters.iter().all(|c| c.is_uppercase()) {
-            Outcome::Fail(vec![Violation::measured(format!(
-                "ALL CAPS label \"{}\"",
-                item.text
-            ))])
+            Outcome::fail(format!("ALL CAPS label \"{}\"", item.text))
         } else if item.figure.is_some() {
             Outcome::Pass
         } else {
             Outcome::NotApplicable
         };
-        out.record(item.figure, item.figure, &item.selector, outcome);
+        out.record(item.figure, &item.selector, outcome);
     }
     for (idx, fig) in dom.metrics.figures.iter().enumerate() {
         let Some(facts) = &fig.facts else { continue };
@@ -513,12 +501,12 @@ pub(crate) fn all_caps_text(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
             } else {
                 Outcome::Pass
             };
-            out.record(Some(idx), Some(idx), &loc, outcome);
+            out.record(Some(idx), &loc, outcome);
         }
     }
 }
 
-pub(crate) fn label_collision(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
+pub(super) fn label_collision(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
     let items = &dom.texts;
     let mut fig_text_counts: BTreeMap<usize, usize> = BTreeMap::new();
     for item in items {
@@ -530,7 +518,7 @@ pub(crate) fn label_collision(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
     }
     for (fi, count) in fig_text_counts {
         if count >= 2 {
-            out.record(Some(fi), Some(fi), "", Outcome::Pass);
+            out.record(Some(fi), "", Outcome::Pass);
         }
     }
     let mut order: Vec<usize> = (0..items.len()).collect();
@@ -553,7 +541,7 @@ pub(crate) fn label_collision(dom: &DomView<'_>, out: &mut PageCollector<'_>) {
                     "overlapping text \"{}\" and \"{}\"",
                     a.text, b.text
                 ));
-                out.record(a.figure, a.figure, &loc, Outcome::Fail(vec![v]));
+                out.record(a.figure, &loc, Outcome::Fail(vec![v]));
             }
         }
     }
