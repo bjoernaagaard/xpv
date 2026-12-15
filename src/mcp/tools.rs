@@ -2,7 +2,8 @@
 //! pixel comparison, 19-book catalog queries, clean starter scaffolding, WCAG/CVD
 //! color-science checks, and SEP-2663 async task execution.
 
-use std::fs;
+use std::fs::File;
+use std::io::Read as _;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -11,7 +12,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use rmcp::ErrorData as McpError;
 use rmcp::RoleServer;
-use rmcp::handler::server::tool::schema_for_input;
+use rmcp::handler::server::tool::{parse_json_object, schema_for_input};
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
     CreateTaskResult, InputResponses, JsonObject, ListToolsResult, Tool, ToolAnnotations,
@@ -20,9 +21,10 @@ use rmcp::service::RequestContext;
 use rmcp::task_manager::{TaskExit, TaskManager, TaskOptions};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::catalog::{BookCatalog, BookMeta, Rule, Tier};
+use super::{internal_error, invalid_params, mcp_message, starter_library_description};
+use crate::catalog::{BookCatalog, BookMeta, Rule, Tier, Workflow};
 use crate::color::{
     contrast_ratio, cvd_collisions, is_oversaturated_fill, looks_sequential, oklab_distance, oklch,
     parse_css_color,
@@ -36,7 +38,7 @@ use crate::report::{LookReport, LookRequest, RenderTheme};
 use crate::sidecar::write_sidecar_file;
 use crate::target_io::is_http_url;
 
-const MAX_INLINE_PNG_BYTES: usize = 10 * 1024 * 1024;
+const MAX_INLINE_PNG_BYTES: u64 = 10 * 1024 * 1024;
 const DEFAULT_SIDECAR: &str = ".xpd/indexes/xpv.json";
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -127,7 +129,7 @@ struct BookRuleInput {
     tier: Option<Tier>,
     /// Filter by workflow (`charts`, `tables`, or `views`).
     #[serde(default)]
-    workflow: Option<String>,
+    workflow: Option<Workflow>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -145,7 +147,7 @@ struct StarterInitInput {
     /// Target language (`py` or `ts`). Omit both `lang` and `lib` to list all bundled starters.
     #[serde(default)]
     lang: Option<String>,
-    /// Target library (`recharts`, `observable-plot`, `echarts`, `uplot`, `plotly`, `tanstack-table`, `ag-grid`, `altair`, `great-tables`).
+    #[schemars(description = starter_library_description())]
     #[serde(default)]
     lib: Option<String>,
     /// Optional output file path inside project root; returns source text without writing when omitted.
@@ -242,19 +244,11 @@ fn look_annotations() -> ToolAnnotations {
         .open_world(true)
 }
 
-fn starter_annotations() -> ToolAnnotations {
-    ToolAnnotations::with_title("Scaffold Visualization Starter")
+fn file_write_annotations(title: &str) -> ToolAnnotations {
+    ToolAnnotations::with_title(title)
         .read_only(false)
         .destructive(false)
         .idempotent(true)
-        .open_world(false)
-}
-
-fn sidecar_annotations() -> ToolAnnotations {
-    ToolAnnotations::with_title("Write xpd Sidecar Index")
-        .read_only(false)
-        .destructive(false)
-        .idempotent(false)
         .open_world(false)
 }
 
@@ -300,7 +294,7 @@ fn all_tools() -> &'static [Tool] {
             )
             .with_title("Scaffold Visualization Starter")
             .with_output_schema::<StarterInitOutput>()
-            .with_annotations(starter_annotations()),
+            .with_annotations(file_write_annotations("Scaffold Visualization Starter")),
             Tool::new(
                 "color_check",
                 "Evaluate CSS/hex chart colors for WCAG 2.1 contrast, OKLCH saturation, pairwise OKLab distance, and Machado (2009) deuteranomaly/protanomaly/tritanomaly CVD collisions.",
@@ -316,13 +310,13 @@ fn all_tools() -> &'static [Tool] {
             )
             .with_title("Write xpd Sidecar Index")
             .with_output_schema::<SidecarOutput>()
-            .with_annotations(sidecar_annotations()),
+            .with_annotations(file_write_annotations("Write xpd Sidecar Index")),
         ]
     })
 }
 
 /// Builds the full `tools/list` catalog with JSON Schema 2020-12 input and output schemas.
-pub(crate) fn list_tools() -> ListToolsResult {
+pub(super) fn list_tools() -> ListToolsResult {
     let mut result = ListToolsResult::with_all_items(all_tools().to_vec());
     result.ttl_ms = Some(super::STATIC_CACHE_TTL_MS);
     result.cache_scope = Some(CacheScope::Public);
@@ -330,52 +324,41 @@ pub(crate) fn list_tools() -> ListToolsResult {
 }
 
 /// Looks up one static tool definition by name for `ServerHandler::get_tool`.
-pub(crate) fn get_tool(name: &str) -> Option<Tool> {
+pub(super) fn get_tool(name: &str) -> Option<Tool> {
     all_tools().iter().find(|tool| tool.name == name).cloned()
 }
 
 /// Dispatches a `tools/call` request with root sandboxing, inline PNG output, and tasks.
-pub(crate) async fn call_tool(
+pub(super) async fn call_tool(
     request: CallToolRequestParams,
     context: RequestContext<RoleServer>,
     policy: &ProjectPolicy,
-    tasks: &Arc<TaskManager>,
+    tasks: &TaskManager,
 ) -> Result<CallToolResponse, McpError> {
-    let args = Value::Object(request.arguments.unwrap_or_default());
+    let args = request.arguments.unwrap_or_default();
     let responses = request.input_responses.as_ref();
 
     match request.name.as_ref() {
         "book_rule" => {
             let input: BookRuleInput = parse_args(args)?;
-            Ok(CallToolResponse::Complete(result_to_tool(run_book_rule(
-                &input,
-            ))?))
+            result_to_tool(run_book_rule(&input)).map(CallToolResponse::Complete)
         }
         "color_check" => {
             let input: ColorCheckInput = parse_args(args)?;
-            Ok(CallToolResponse::Complete(result_to_tool(
-                run_color_check(&input),
-            )?))
+            blocking_tool(move || result_to_tool(run_color_check(&input)))
+                .await
+                .map(CallToolResponse::Complete)
         }
         "look_inspect" => {
             let input: LookInspectInput = parse_args(args)?;
-            let root = match resolve_tool_root(policy, &context, responses).await? {
-                RootResolution::Ready(r) => r,
-                RootResolution::InputRequired(res) => {
-                    return Ok(CallToolResponse::InputRequired(res));
-                }
-            };
-            run_look_inspect(&root, input, &context, tasks).await
+            run_look_inspect(policy, input, &context, responses, tasks).await
         }
         "look_compare" => {
             let input: LookCompareInput = parse_args(args)?;
-            let root = match resolve_tool_root(policy, &context, responses).await? {
-                RootResolution::Ready(r) => r,
-                RootResolution::InputRequired(res) => {
-                    return Ok(CallToolResponse::InputRequired(res));
-                }
-            };
-            Ok(CallToolResponse::Complete(run_look_compare(&root, &input)?))
+            run_file_tool(policy, &context, responses, move |root| {
+                run_look_compare(root, &input)
+            })
+            .await
         }
         "starter_init" => {
             let input: StarterInitInput = parse_args(args)?;
@@ -383,15 +366,10 @@ pub(crate) async fn call_tool(
         }
         "sidecar" => {
             let input: SidecarInput = parse_args(args)?;
-            let root = match resolve_tool_root(policy, &context, responses).await? {
-                RootResolution::Ready(r) => r,
-                RootResolution::InputRequired(res) => {
-                    return Ok(CallToolResponse::InputRequired(res));
-                }
-            };
-            Ok(CallToolResponse::Complete(result_to_tool(run_sidecar(
-                &root, &input,
-            ))?))
+            run_file_tool(policy, &context, responses, move |root| {
+                result_to_tool(run_sidecar(root, &input))
+            })
+            .await
         }
         other => Err(McpError::new(
             rmcp::model::ErrorCode::METHOD_NOT_FOUND,
@@ -412,33 +390,67 @@ fn run_sidecar(root: &ProjectRoot, input: &SidecarInput) -> Result<SidecarOutput
     })
 }
 
-async fn resolve_tool_root(
+async fn run_file_tool(
     policy: &ProjectPolicy,
     context: &RequestContext<RoleServer>,
     responses: Option<&InputResponses>,
-) -> Result<RootResolution, McpError> {
-    policy
+    operation: impl FnOnce(&ProjectRoot) -> Result<CallToolResult, McpError> + Send + 'static,
+) -> Result<CallToolResponse, McpError> {
+    match policy
         .resolve(context, responses)
         .await
-        .map_err(|err| McpError::invalid_params(err.to_string(), None))
+        .map_err(invalid_params)?
+    {
+        RootResolution::InputRequired(res) => Ok(CallToolResponse::InputRequired(res)),
+        RootResolution::Ready(root) => blocking_tool(move || operation(&root))
+            .await
+            .map(CallToolResponse::Complete),
+    }
+}
+
+async fn blocking_tool(
+    operation: impl FnOnce() -> Result<CallToolResult, McpError> + Send + 'static,
+) -> Result<CallToolResult, McpError> {
+    tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(internal_error)?
 }
 
 async fn run_look_inspect(
-    root: &ProjectRoot,
+    policy: &ProjectPolicy,
     input: LookInspectInput,
     context: &RequestContext<RoleServer>,
-    tasks: &Arc<TaskManager>,
+    responses: Option<&InputResponses>,
+    tasks: &TaskManager,
 ) -> Result<CallToolResponse, McpError> {
     let background = input.background && client_supports_tasks(context);
-    let include_image = input.include_image;
-    let look_req = match build_look_request(root, input) {
-        Ok(req) => req,
-        Err(err) => return Ok(CallToolResponse::Complete(tool_error(&err))),
-    };
-    let image_mode = if include_image {
+    let image_mode = if input.include_image {
         ImageAttachment::Inline
     } else {
         ImageAttachment::Omit
+    };
+    let look_req = if is_http_url(&input.target)
+        && input.screenshot.is_none()
+        && input.compare.is_none()
+        && input.session.is_none()
+    {
+        build_look_request(None, input)
+    } else {
+        let root = match policy
+            .resolve(context, responses)
+            .await
+            .map_err(invalid_params)?
+        {
+            RootResolution::Ready(root) => root,
+            RootResolution::InputRequired(res) => return Ok(CallToolResponse::InputRequired(res)),
+        };
+        tokio::task::spawn_blocking(move || build_look_request(Some(&root), input))
+            .await
+            .map_err(internal_error)?
+    };
+    let look_req = match look_req {
+        Ok(req) => req,
+        Err(err) => return Ok(CallToolResponse::Complete(tool_error(&err))),
     };
     if background {
         let task = tasks.spawn(
@@ -465,42 +477,33 @@ async fn inspect_for_mcp(
     request: LookRequest,
     image: ImageAttachment,
 ) -> Result<CallToolResult, McpError> {
-    tokio::task::spawn_blocking(move || match inspect_visual_target(request) {
+    blocking_tool(move || match inspect_visual_target(request) {
         Ok(report) => build_look_result(&report, image),
         Err(err) => Ok(tool_error(&err)),
     })
     .await
-    .map_err(|err| McpError::internal_error(err.to_string(), None))?
 }
 
-fn build_look_request(root: &ProjectRoot, input: LookInspectInput) -> Result<LookRequest> {
+fn build_look_request(root: Option<&ProjectRoot>, input: LookInspectInput) -> Result<LookRequest> {
+    let resolve = |raw: &str| {
+        root.context("xpv-mcp: local path requires a project root")?
+            .resolve_inside(raw)
+    };
     let target = if is_http_url(&input.target) {
         input.target
     } else {
-        root.resolve_inside(&input.target)?.display().to_string()
+        resolve(&input.target)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("xpv-mcp: target path is not valid UTF-8"))?
     };
-    let screenshot = input
-        .screenshot
-        .as_deref()
-        .map(|p| root.resolve_inside(p))
-        .transpose()?;
-    let compare = input
-        .compare
-        .as_deref()
-        .map(|p| root.resolve_inside(p))
-        .transpose()?;
-    let session = input
-        .session
-        .as_deref()
-        .map(|p| root.resolve_inside(p))
-        .transpose()?;
     Ok(LookRequest {
         target,
         viewport: input.viewport,
         theme: input.theme,
-        screenshot,
-        compare,
-        session,
+        screenshot: input.screenshot.as_deref().map(resolve).transpose()?,
+        compare: input.compare.as_deref().map(resolve).transpose()?,
+        session: input.session.as_deref().map(resolve).transpose()?,
         checklist: input.checklist,
         static_only: input.static_only,
     })
@@ -571,11 +574,11 @@ fn run_book_rule(input: &BookRuleInput) -> Result<BookRuleOutput> {
                 rules: None,
             });
         }
-        anyhow::bail!("xpv unknown rule, finding, or book id '{id}'");
+        anyhow::bail!("xpv-mcp: unknown rule, finding, or book id '{id}'");
     }
     let rules = catalog
         .filter_rules(
-            input.workflow.as_deref(),
+            input.workflow.map(Workflow::as_str),
             input.tier,
             input.query.as_deref(),
         )
@@ -618,31 +621,25 @@ async fn run_starter_init(
         Ok(s) => s,
         Err(err) => return Ok(CallToolResponse::Complete(tool_error(&err))),
     };
-    let written_path = if let Some(raw_out) = &input.out {
-        let root = match resolve_tool_root(policy, context, responses).await? {
-            RootResolution::Ready(r) => r,
-            RootResolution::InputRequired(res) => return Ok(CallToolResponse::InputRequired(res)),
-        };
-        let target_path = match root.resolve_inside(raw_out) {
-            Ok(p) => p,
-            Err(err) => return Ok(CallToolResponse::Complete(tool_error(&err))),
-        };
-        if let Err(err) = write_starter_file(starter, &target_path) {
-            return Ok(CallToolResponse::Complete(tool_error(&err)));
-        }
-        Some(target_path.display().to_string())
-    } else {
-        None
-    };
-    let out = StarterInitOutput {
+    let mut out = StarterInitOutput {
         starters: None,
         lang: Some(starter.lang.to_string()),
         lib: Some(starter.lib.to_string()),
         summary: Some(starter.summary.to_string()),
         code: Some(starter.body.to_string()),
-        written_path,
+        written_path: None,
     };
-    Ok(CallToolResponse::Complete(structured_ok(&out)?))
+    let Some(raw) = input.out else {
+        return structured_ok(&out).map(CallToolResponse::Complete);
+    };
+    run_file_tool(policy, context, responses, move |root| {
+        result_to_tool(root.resolve_inside(&raw).and_then(|path| {
+            write_starter_file(starter, &path)?;
+            out.written_path = Some(path.display().to_string());
+            Ok(out)
+        }))
+    })
+    .await
 }
 
 fn run_color_check(input: &ColorCheckInput) -> Result<ColorCheckOutput> {
@@ -709,9 +706,16 @@ fn run_color_check(input: &ColorCheckInput) -> Result<ColorCheckOutput> {
 }
 
 fn png_image_block(path: &Path) -> Result<ContentBlock> {
-    let bytes =
-        fs::read(path).with_context(|| format!("xpv-mcp: failed to read {}", path.display()))?;
-    if bytes.len() > MAX_INLINE_PNG_BYTES {
+    let file =
+        File::open(path).with_context(|| format!("xpv-mcp: failed to open {}", path.display()))?;
+    if file.metadata()?.len() > MAX_INLINE_PNG_BYTES {
+        anyhow::bail!("xpv-mcp: screenshot exceeds inline limit");
+    }
+    // The file can grow between the metadata check and the read.
+    let mut bytes = Vec::new();
+    let mut limited = file.take(MAX_INLINE_PNG_BYTES + 1);
+    limited.read_to_end(&mut bytes)?;
+    if limited.limit() == 0 {
         anyhow::bail!("xpv-mcp: screenshot exceeds inline limit");
     }
     Ok(ContentBlock::image(
@@ -726,19 +730,17 @@ fn client_supports_tasks(context: &RequestContext<RoleServer>) -> bool {
         .is_some_and(|caps| caps.supports_tasks())
 }
 
-fn parse_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, McpError> {
-    serde_json::from_value(args)
-        .map_err(|err| McpError::invalid_params(format!("xpv-mcp: validation error: {err}"), None))
+fn parse_args<T: serde::de::DeserializeOwned>(args: JsonObject) -> Result<T, McpError> {
+    parse_json_object(args).map_err(|err| invalid_params(err.message))
 }
 
 fn structured_ok<T: Serialize>(value: &T) -> Result<CallToolResult, McpError> {
-    let json_val = serde_json::to_value(value)
-        .map_err(|err| McpError::internal_error(err.to_string(), None))?;
+    let json_val = serde_json::to_value(value).map_err(internal_error)?;
     Ok(CallToolResult::structured(json_val))
 }
 
 fn tool_error(err: &anyhow::Error) -> CallToolResult {
-    CallToolResult::structured_error(json!({ "error": err.to_string() }))
+    CallToolResult::structured_error(json!({ "error": mcp_message(err) }))
 }
 
 fn result_to_tool<T: Serialize>(res: Result<T>) -> Result<CallToolResult, McpError> {

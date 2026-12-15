@@ -10,11 +10,12 @@ mod root;
 mod surfaces;
 mod tools;
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context as _, Result, bail};
 use clap::ValueEnum;
@@ -23,9 +24,10 @@ use rmcp::handler::server::common::reject_cursor;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CancelTaskParams, CompleteRequestParams,
     CompleteResult, GetPromptRequestParams, GetPromptResponse, GetTaskParams, GetTaskResult,
-    Implementation, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
-    ListToolsResult, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams,
-    ReadResourceResponse, ServerCapabilities, ServerConfig, Tool, UpdateTaskParams,
+    Implementation, InitializeRequestParams, InitializeResult, ListPromptsResult,
+    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities,
+    ServerConfig, Tool, UpdateTaskParams,
 };
 use rmcp::service::{RequestContext, RoleServer, ServerInitializeError};
 use rmcp::task_manager::TaskManager;
@@ -33,9 +35,43 @@ use rmcp::{ServerHandler, ServiceExt as _};
 
 use self::http_server::{HttpOptions, run_http_server};
 use self::root::{ProjectPolicy, ProjectRoot};
+use crate::init::bundled_starters;
 
 const WEBSITE_URL: &str = "https://xpv.dynd.ai/";
-pub(super) const STATIC_CACHE_TTL_MS: u64 = 3_600_000;
+const STATIC_CACHE_TTL_MS: u64 = 3_600_000;
+
+fn starter_libraries(lang: Option<&str>) -> BTreeSet<&'static str> {
+    bundled_starters()
+        .iter()
+        .filter(|s| lang.is_none_or(|lang| s.lang.eq_ignore_ascii_case(lang)))
+        .map(|s| s.lib)
+        .collect()
+}
+
+fn starter_library_description() -> String {
+    let libraries = starter_libraries(None)
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("Target library ({libraries}).")
+}
+
+fn mcp_message(error: impl fmt::Display) -> String {
+    let message = error.to_string();
+    if message.starts_with("xpv-mcp: ") {
+        message
+    } else {
+        format!("xpv-mcp: {message}")
+    }
+}
+
+fn internal_error(error: impl fmt::Display) -> McpError {
+    McpError::internal_error(mcp_message(error), None)
+}
+
+fn invalid_params(error: impl fmt::Display) -> McpError {
+    McpError::invalid_params(mcp_message(error), None)
+}
 
 /// Wire transport for `xpv mcp`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -46,6 +82,7 @@ pub(crate) enum McpTransport {
 }
 
 /// Runtime options for `xpv mcp`, resolved from CLI flags and environment variables.
+#[derive(Debug)]
 pub(crate) enum McpOptions {
     Stdio,
     Http(HttpOptions),
@@ -93,29 +130,57 @@ impl McpOptions {
     }
 }
 
-/// MCP `ServerHandler` implementation for `xpv`.
-#[derive(Clone)]
 struct XpvMcpServer {
     policy: Arc<ProjectPolicy>,
-    tasks: Arc<TaskManager>,
+    stateless_tasks: Arc<TaskManager>,
+    session_tasks: OnceLock<TaskManager>,
 }
 
 impl fmt::Debug for XpvMcpServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("XpvMcpServer")
             .field("policy", &self.policy)
-            .field("running_tasks", &self.tasks.running_task_count())
-            .finish()
+            .field("running_tasks", &self.tasks().running_task_count())
+            .finish_non_exhaustive()
     }
 }
 
 impl XpvMcpServer {
-    fn new(policy: Arc<ProjectPolicy>, tasks: Arc<TaskManager>) -> Self {
-        Self { policy, tasks }
+    fn new(policy: Arc<ProjectPolicy>, stateless_tasks: Arc<TaskManager>) -> Self {
+        Self {
+            policy,
+            stateless_tasks,
+            session_tasks: OnceLock::new(),
+        }
+    }
+
+    fn tasks(&self) -> &TaskManager {
+        // SEP-2567 gives each 2026 HTTP request a fresh handler, so polling
+        // must share the task registry. Legacy sessions own one handler each.
+        self.session_tasks.get().unwrap_or(&self.stateless_tasks)
+    }
+}
+
+impl Drop for XpvMcpServer {
+    fn drop(&mut self) {
+        if let Some(tasks) = self.session_tasks.get() {
+            tasks.shutdown();
+        }
     }
 }
 
 impl ServerHandler for XpvMcpServer {
+    fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<InitializeResult, McpError>> + Send + '_ {
+        let response = self.negotiate_initialize(&request);
+        context.peer.set_peer_info(request);
+        self.session_tasks.get_or_init(TaskManager::new);
+        std::future::ready(response)
+    }
+
     fn get_info(&self) -> ServerConfig {
         let capabilities = ServerCapabilities::builder()
             .enable_tools()
@@ -150,7 +215,7 @@ impl ServerHandler for XpvMcpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        tools::call_tool(request, context, &self.policy, &self.tasks).await
+        tools::call_tool(request, context, &self.policy, self.tasks()).await
     }
 
     fn list_resources(
@@ -209,7 +274,7 @@ impl ServerHandler for XpvMcpServer {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<GetTaskResult, McpError>> + Send + '_ {
         std::future::ready(
-            self.tasks
+            self.tasks()
                 .get_task(&request.task_id)
                 .map(GetTaskResult::new),
         )
@@ -221,7 +286,7 @@ impl ServerHandler for XpvMcpServer {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<(), McpError>> + Send + '_ {
         std::future::ready(
-            self.tasks
+            self.tasks()
                 .update_task(&request.task_id, request.input_responses),
         )
     }
@@ -231,7 +296,7 @@ impl ServerHandler for XpvMcpServer {
         request: CancelTaskParams,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<(), McpError>> + Send + '_ {
-        std::future::ready(self.tasks.cancel_task(&request.task_id))
+        std::future::ready(self.tasks().cancel_task(&request.task_id))
     }
 }
 
@@ -264,35 +329,36 @@ pub(crate) fn run_mcp_server(policy: ProjectPolicy, options: McpOptions) -> Resu
         .enable_all()
         .build()
         .context("xpv-mcp: failed to build tokio runtime")?;
-    runtime.block_on(run_mcp_async(policy, options))
+    let http = matches!(options, McpOptions::Http(_));
+    let result = runtime.block_on(run_mcp_async(policy, options));
+    if http {
+        // Tokio cannot abort a running spawn_blocking closure after the HTTP drain.
+        runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    }
+    result
 }
 
 async fn run_mcp_async(policy: ProjectPolicy, options: McpOptions) -> Result<()> {
     let policy = Arc::new(policy);
     let tasks = Arc::new(TaskManager::new());
-    match options {
+    let result = match options {
         McpOptions::Stdio => {
             let server = XpvMcpServer::new(policy, Arc::clone(&tasks));
             match server.serve(rmcp::transport::stdio()).await {
                 Ok(running) => {
                     let _ = running.waiting().await;
-                    tasks.shutdown();
                     Ok(())
                 }
-                Err(ServerInitializeError::ConnectionClosed(_)) => {
-                    tasks.shutdown();
-                    Ok(())
-                }
-                Err(err) => {
-                    tasks.shutdown();
-                    Err(anyhow::anyhow!(
-                        "xpv-mcp: stdio initialization failed: {err}"
-                    ))
-                }
+                Err(ServerInitializeError::ConnectionClosed(_)) => Ok(()),
+                Err(err) => Err(anyhow::anyhow!(
+                    "xpv-mcp: stdio initialization failed: {err}"
+                )),
             }
         }
-        McpOptions::Http(options) => run_http_server(policy, tasks, options).await,
-    }
+        McpOptions::Http(options) => run_http_server(policy, Arc::clone(&tasks), options).await,
+    };
+    tasks.shutdown();
+    result
 }
 
 #[cfg(test)]

@@ -4,6 +4,8 @@
 //! while `http://` and `https://` URLs remain permitted for `look_inspect`.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -15,7 +17,6 @@ use rmcp::RoleServer;
 )]
 use rmcp::model::{
     InputRequest, InputRequiredResult, InputResponses, ListRootsRequest, ListRootsResult,
-    ProtocolVersion,
 };
 use rmcp::service::RequestContext;
 
@@ -34,7 +35,7 @@ impl ProjectRoot {
     /// # Errors
     ///
     /// Returns an error if `path` does not exist or is not a directory.
-    pub(crate) fn at(path: &Path) -> Result<Self> {
+    pub(super) fn at(path: &Path) -> Result<Self> {
         let canonical = path
             .canonicalize()
             .with_context(|| format!("xpv-mcp: invalid project root '{}'", path.display()))?;
@@ -53,13 +54,9 @@ impl ProjectRoot {
     /// # Errors
     ///
     /// Returns an error if `raw` escapes the project root or cannot be canonicalized.
-    pub(crate) fn resolve_inside(&self, raw: &str) -> Result<PathBuf> {
-        let candidate = if Path::new(raw).is_absolute() {
-            PathBuf::from(raw)
-        } else {
-            self.path.join(raw)
-        };
-        let normalized = canonicalize_allowing_missing(&candidate)?;
+    pub(super) fn resolve_inside(&self, raw: &str) -> Result<PathBuf> {
+        let normalized = canonicalize_allowing_missing(&self.path.join(raw))
+            .with_context(|| format!("xpv-mcp: cannot resolve path '{raw}'"))?;
         if !normalized.starts_with(&self.path) {
             bail!(
                 "xpv-mcp: path '{raw}' resolves outside project root '{}'",
@@ -79,7 +76,7 @@ pub(crate) enum ProjectPolicy {
 
 /// Outcome of resolving a project root for an incoming MCP request.
 #[derive(Debug)]
-pub(crate) enum RootResolution {
+pub(super) enum RootResolution {
     Ready(ProjectRoot),
     InputRequired(InputRequiredResult),
 }
@@ -95,46 +92,42 @@ impl ProjectPolicy {
         deprecated,
         reason = "supports client roots on both MCP 2026-07-28 MRTR and legacy <= 2025-11-25 sessions"
     )]
-    pub(crate) async fn resolve(
+    pub(super) async fn resolve(
         &self,
         context: &RequestContext<RoleServer>,
         input_responses: Option<&InputResponses>,
     ) -> Result<RootResolution> {
-        match self {
-            Self::Fixed(root) => Ok(RootResolution::Ready(root.clone())),
-            Self::ClientRoots => {
-                if uses_mrtr(context) {
-                    let Some(val) = input_responses.and_then(|map| map.get(ROOTS_INPUT_KEY)) else {
-                        let mut requests = BTreeMap::new();
-                        requests.insert(
-                            ROOTS_INPUT_KEY.to_string(),
-                            InputRequest::ListRoots(ListRootsRequest::default()),
-                        );
-                        return Ok(RootResolution::InputRequired(InputRequiredResult::new(
-                            Some(requests),
-                            None,
-                        )));
-                    };
-                    let listed: ListRootsResult = serde_json::from_value(val.clone())
-                        .context("xpv-mcp: invalid roots/list response in inputResponses")?;
-                    Ok(RootResolution::Ready(first_local_root(&listed)?))
-                } else {
-                    let listed = context
-                        .peer
-                        .list_roots()
-                        .await
-                        .map_err(|err| anyhow::anyhow!("{NO_ROOTS_MSG} ({err})"))?;
-                    Ok(RootResolution::Ready(first_local_root(&listed)?))
-                }
-            }
+        if let Self::Fixed(root) = self {
+            return Ok(RootResolution::Ready(root.clone()));
         }
+        let listed = if context
+            .protocol_version()
+            .is_some_and(|v| !v.has_initialize())
+        {
+            let Some(val) = input_responses.and_then(|map| map.get(ROOTS_INPUT_KEY)) else {
+                let requests = BTreeMap::from([(
+                    ROOTS_INPUT_KEY.to_string(),
+                    InputRequest::ListRoots(ListRootsRequest::default()),
+                )]);
+                return Ok(RootResolution::InputRequired(InputRequiredResult::new(
+                    Some(requests),
+                    None,
+                )));
+            };
+            serde_json::from_value(val.clone())
+                .context("xpv-mcp: invalid roots/list response in inputResponses")?
+        } else {
+            context
+                .peer
+                .list_roots()
+                .await
+                .map_err(|err| anyhow::anyhow!("{NO_ROOTS_MSG} ({err})"))?
+        };
+        tokio::task::spawn_blocking(move || first_local_root(&listed))
+            .await
+            .context("xpv-mcp: client root lookup failed")?
+            .map(RootResolution::Ready)
     }
-}
-
-fn uses_mrtr(context: &RequestContext<RoleServer>) -> bool {
-    context
-        .protocol_version()
-        .is_some_and(|v| v.as_str() >= ProtocolVersion::V_2026_07_28.as_str())
 }
 
 #[expect(
@@ -152,40 +145,50 @@ fn first_local_root(listed: &ListRootsResult) -> Result<ProjectRoot> {
 
 fn file_uri_to_dir(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
-    let raw_path = rest.strip_prefix("localhost").unwrap_or(rest);
-    if !raw_path.starts_with('/') {
+    let (authority, _) = rest.split_once('/')?;
+    if !authority.is_empty() && !authority.eq_ignore_ascii_case("localhost") {
         return None;
     }
-    let decoded = percent_decode_str(raw_path).decode_utf8().ok()?;
-    let path = PathBuf::from(decoded.as_ref());
+    let decoded = percent_decode_str(&rest[authority.len()..])
+        .decode_utf8()
+        .ok()?;
+    let path = decoded.as_ref();
+    #[cfg(windows)]
+    let path = path
+        .strip_prefix('/')
+        .filter(|p| matches!(p.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'/', ..]))?;
+    let path = PathBuf::from(path);
     path.is_dir().then_some(path)
 }
 
-fn canonicalize_allowing_missing(path: &Path) -> Result<PathBuf> {
-    if let Ok(canon) = path.canonicalize() {
-        return Ok(canon);
+fn canonicalize_allowing_missing(path: &Path) -> std::io::Result<PathBuf> {
+    match path.canonicalize() {
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        result => return result,
     }
-    let mut existing = path.to_path_buf();
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    while !existing.exists() {
-        let Some(name) = existing.file_name() else {
-            bail!("xpv-mcp: cannot resolve path '{}'", path.display());
-        };
-        tail.push(name.to_os_string());
-        if !existing.pop() {
-            bail!("xpv-mcp: cannot resolve path '{}'", path.display());
-        }
-    }
-    let mut resolved = existing
-        .canonicalize()
-        .with_context(|| format!("xpv-mcp: cannot canonicalize '{}'", existing.display()))?;
-    for part in tail.into_iter().rev() {
-        match Path::new(&part).components().next() {
-            Some(Component::ParentDir) => {
+
+    // After missing/.. the next component can be an existing link again.
+    // A dangling link has metadata but must fail canonicalization.
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
                 resolved.pop();
             }
-            Some(Component::CurDir) | None => {}
-            _ => resolved.push(part),
+            Component::Normal(name) => {
+                resolved.push(name);
+                match fs::symlink_metadata(&resolved) {
+                    // Windows junctions also need canonicalization.
+                    Ok(meta) if cfg!(windows) || meta.is_symlink() => {
+                        resolved = resolved.canonicalize()?;
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            Component::CurDir => {}
+            Component::RootDir | Component::Prefix(_) => resolved.push(component),
         }
     }
     Ok(resolved)

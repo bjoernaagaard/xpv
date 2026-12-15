@@ -1,11 +1,13 @@
 //! MCP resources, resource templates, prompts, and argument completions for `xpv`.
 
+use std::collections::BTreeSet;
+
 use rmcp::ErrorData as McpError;
 use rmcp::model::{
     Annotations, CacheScope, CompleteRequestParams, CompleteResult, CompletionInfo,
     GetPromptRequestParams, GetPromptResult, ListPromptsResult, ListResourceTemplatesResult,
-    ListResourcesResult, Prompt, PromptArgument, PromptMessage, ReadResourceResult, Reference,
-    Resource, ResourceContents, ResourceTemplate, Role,
+    ListResourcesResult, Prompt, PromptArgument, PromptMessage, ReadResourceResult, Resource,
+    ResourceContents, ResourceTemplate, Role,
 };
 use serde::Serialize;
 
@@ -13,7 +15,10 @@ use crate::catalog::BookCatalog;
 use crate::init::{bundled_starters, find_starter};
 use crate::ir::{DEFAULT_VIEWPORT, Viewport};
 
-use super::STATIC_CACHE_TTL_MS;
+use super::{
+    STATIC_CACHE_TTL_MS, internal_error, invalid_params, mcp_message, starter_libraries,
+    starter_library_description,
+};
 
 const VERSION_URI: &str = "xpv://version";
 const BOOKS_URI: &str = "xpv://books";
@@ -39,7 +44,7 @@ fn assistant_annotations(priority: f32) -> Annotations {
 }
 
 /// Lists static MCP resources.
-pub(crate) fn list_resources() -> ListResourcesResult {
+pub(super) fn list_resources() -> ListResourcesResult {
     let resources = vec![
         Resource::new(VERSION_URI, "version")
             .with_title("xpv Version")
@@ -86,7 +91,7 @@ pub(crate) fn list_resources() -> ListResourcesResult {
 }
 
 /// Lists parameterized MCP resource templates.
-pub(crate) fn list_resource_templates() -> ListResourceTemplatesResult {
+pub(super) fn list_resource_templates() -> ListResourceTemplatesResult {
     let templates = vec![
         ResourceTemplate::new(BOOK_TEMPLATE, "book-meta")
             .with_title("Reference Book Entry")
@@ -115,7 +120,7 @@ pub(crate) fn list_resource_templates() -> ListResourceTemplatesResult {
 }
 
 /// Reads any static resource or template-matched URI.
-pub(crate) fn read_resource(uri: &str) -> Result<ReadResourceResult, McpError> {
+pub(super) fn read_resource(uri: &str) -> Result<ReadResourceResult, McpError> {
     match uri {
         VERSION_URI => Ok(text_resource(
             uri,
@@ -178,7 +183,7 @@ fn read_templated_resource(uri: &str) -> Result<ReadResourceResult, McpError> {
             ));
         };
         let starter = find_starter(Some(lang), Some(lib))
-            .map_err(|err| McpError::resource_not_found(err.to_string(), None))?;
+            .map_err(|err| McpError::resource_not_found(mcp_message(err), None))?;
         return Ok(text_resource(uri, "text/plain", starter.body.to_string()));
     }
     Err(McpError::resource_not_found(
@@ -188,7 +193,7 @@ fn read_templated_resource(uri: &str) -> Result<ReadResourceResult, McpError> {
 }
 
 /// Lists all visual-inspection prompts exposed by `xpv`.
-pub(crate) fn list_prompts() -> ListPromptsResult {
+pub(super) fn list_prompts() -> ListPromptsResult {
     let prompts = vec![
         Prompt::new(
             "inspect_visual",
@@ -234,7 +239,7 @@ pub(crate) fn list_prompts() -> ListPromptsResult {
                     .with_required(true),
                 PromptArgument::new("lib")
                     .with_title("Library")
-                    .with_description("e.g. recharts, observable-plot, echarts, uplot, plotly, tanstack-table, ag-grid, altair, great-tables.")
+                    .with_description(starter_library_description())
                     .with_required(true),
                 PromptArgument::new("goal")
                     .with_title("Chart Goal")
@@ -266,7 +271,7 @@ pub(crate) fn list_prompts() -> ListPromptsResult {
 }
 
 /// Renders one requested prompt with argument validation.
-pub(crate) fn get_prompt(request: &GetPromptRequestParams) -> Result<GetPromptResult, McpError> {
+pub(super) fn get_prompt(request: &GetPromptRequestParams) -> Result<GetPromptResult, McpError> {
     let arg = |key: &str| -> Option<&str> {
         request
             .arguments
@@ -280,10 +285,7 @@ pub(crate) fn get_prompt(request: &GetPromptRequestParams) -> Result<GetPromptRe
         "fix_visual_defects" => render_fix_prompt(arg("target"), arg("baseline")),
         "scaffold_chart" => render_scaffold_prompt(arg("lang"), arg("lib"), arg("goal")),
         "audit_palette" => render_palette_prompt(arg("colors"), arg("background")),
-        other => Err(McpError::invalid_params(
-            format!("xpv-mcp: unknown prompt '{other}'"),
-            None,
-        )),
+        other => Err(invalid_params(format!("unknown prompt '{other}'"))),
     }
 }
 
@@ -292,12 +294,11 @@ fn render_inspect_prompt(
     viewport: Option<&str>,
     theme: Option<&str>,
 ) -> Result<GetPromptResult, McpError> {
-    let target =
-        target.ok_or_else(|| McpError::invalid_params("inspect_visual requires `target`", None))?;
+    let target = target.ok_or_else(|| invalid_params("inspect_visual requires `target`"))?;
     let viewport = viewport
         .unwrap_or(DEFAULT_VIEWPORT)
         .parse::<Viewport>()
-        .map_err(|err| McpError::invalid_params(err.to_string(), None))?;
+        .map_err(invalid_params)?;
     let theme = theme.unwrap_or("light");
     let text = format!(
         "Inspect `{target}` at `{viewport}` ({theme} theme) using `xpv`.\n\n\
@@ -316,8 +317,7 @@ fn render_fix_prompt(
     target: Option<&str>,
     baseline: Option<&str>,
 ) -> Result<GetPromptResult, McpError> {
-    let target = target
-        .ok_or_else(|| McpError::invalid_params("fix_visual_defects requires `target`", None))?;
+    let target = target.ok_or_else(|| invalid_params("fix_visual_defects requires `target`"))?;
     let compare_step = baseline.map_or_else(
         || "Save the first screenshot and pass it to `compare` on the post-fix `look_inspect` call.".to_string(),
         |b| format!("Pass compare=\"{b}\" on the post-fix `look_inspect` call (or call `look_compare`)."),
@@ -340,11 +340,9 @@ fn render_scaffold_prompt(
     lib: Option<&str>,
     goal: Option<&str>,
 ) -> Result<GetPromptResult, McpError> {
-    let lang =
-        lang.ok_or_else(|| McpError::invalid_params("scaffold_chart requires `lang`", None))?;
-    let lib = lib.ok_or_else(|| McpError::invalid_params("scaffold_chart requires `lib`", None))?;
-    let starter = find_starter(Some(lang), Some(lib))
-        .map_err(|err| McpError::invalid_params(err.to_string(), None))?;
+    let lang = lang.ok_or_else(|| invalid_params("scaffold_chart requires `lang`"))?;
+    let lib = lib.ok_or_else(|| invalid_params("scaffold_chart requires `lib`"))?;
+    let starter = find_starter(Some(lang), Some(lib)).map_err(invalid_params)?;
     let goal_line = goal.map_or_else(String::new, |g| format!("Goal: {g}\n\n"));
     let text = format!(
         "{goal_line}Start from the clean `{}/{}` 19-book starter (`xpv://starters/{}/{}`):\n\n\
@@ -363,8 +361,7 @@ fn render_palette_prompt(
     colors: Option<&str>,
     background: Option<&str>,
 ) -> Result<GetPromptResult, McpError> {
-    let colors =
-        colors.ok_or_else(|| McpError::invalid_params("audit_palette requires `colors`", None))?;
+    let colors = colors.ok_or_else(|| invalid_params("audit_palette requires `colors`"))?;
     let bg = background.unwrap_or("#ffffff");
     let text = format!(
         "Audit the palette [{colors}] against background `{bg}`.\n\n\
@@ -380,52 +377,55 @@ fn render_palette_prompt(
 }
 
 /// Provides autocompletion for prompt arguments and resource template parameters.
-pub(crate) fn complete(request: &CompleteRequestParams) -> Result<CompleteResult, McpError> {
-    let catalog = load_catalog()?;
+pub(super) fn complete(request: &CompleteRequestParams) -> Result<CompleteResult, McpError> {
     let prefix = request.argument.value.as_str();
-    let candidates = completion_candidates(catalog, request);
-    let filtered: Vec<String> = candidates
+    let mut candidates = completion_candidates(request)?;
+    candidates.retain(|item| item.starts_with(prefix));
+    let total = candidates.len();
+    let values = candidates
         .into_iter()
-        .filter(|item| item.starts_with(prefix))
-        .take(100)
+        .take(CompletionInfo::MAX_VALUES)
+        .map(str::to_owned)
         .collect();
-    let info = CompletionInfo::with_all_values(filtered)
-        .map_err(|err| McpError::internal_error(err, None))?;
+    let info = CompletionInfo::with_pagination(
+        values,
+        u32::try_from(total).ok(),
+        total > CompletionInfo::MAX_VALUES,
+    )
+    .map_err(internal_error)?;
     Ok(CompleteResult::new(info))
 }
 
-fn completion_candidates(catalog: &BookCatalog, request: &CompleteRequestParams) -> Vec<String> {
-    let chosen_lang = request
-        .context
-        .as_ref()
-        .and_then(|ctx| ctx.arguments.as_ref())
-        .and_then(|args| args.get("lang"))
-        .map(String::as_str);
-    match (&request.r#ref, request.argument.name.as_str()) {
-        (Reference::Prompt(_) | Reference::Resource(_), "book") => {
-            catalog.books.keys().cloned().collect()
+fn completion_candidates(
+    request: &CompleteRequestParams,
+) -> Result<BTreeSet<&'static str>, McpError> {
+    Ok(match request.argument.name.as_str() {
+        "book" => load_catalog()?.books.keys().map(String::as_str).collect(),
+        "id" => {
+            let catalog = load_catalog()?;
+            catalog
+                .rules
+                .iter()
+                .map(|r| r.id.as_str())
+                .chain(catalog.findings.iter().map(|f| f.id.as_str()))
+                .collect()
         }
-        (Reference::Prompt(_) | Reference::Resource(_), "id") => {
-            let mut ids: Vec<String> = catalog.rules.iter().map(|r| r.id.clone()).collect();
-            ids.extend(catalog.findings.iter().map(|f| f.id.to_string()));
-            ids.sort();
-            ids.dedup();
-            ids
+        "lang" => bundled_starters().iter().map(|s| s.lang).collect(),
+        "lib" => {
+            let chosen_lang = request
+                .context
+                .as_ref()
+                .and_then(|ctx| ctx.arguments.as_ref())
+                .and_then(|args| args.get("lang"))
+                .map(String::as_str);
+            starter_libraries(chosen_lang)
         }
-        (_, "tier") => vec!["wrong".into(), "bad".into(), "ugly".into()],
-        (_, "workflow") => vec!["charts".into(), "tables".into(), "views".into()],
-        (_, "lang") => vec!["py".into(), "ts".into()],
-        (_, "lib") => bundled_starters()
-            .iter()
-            .filter(|s| chosen_lang.is_none_or(|l| s.lang == l))
-            .map(|s| s.lib.to_string())
-            .collect(),
-        _ => Vec::new(),
-    }
+        _ => BTreeSet::new(),
+    })
 }
 
 fn load_catalog() -> Result<&'static BookCatalog, McpError> {
-    BookCatalog::load_embedded().map_err(|err| McpError::internal_error(err.to_string(), None))
+    BookCatalog::load_embedded().map_err(internal_error)
 }
 
 fn text_resource(uri: &str, mime_type: &str, text: String) -> ReadResourceResult {
@@ -437,6 +437,5 @@ fn text_resource(uri: &str, mime_type: &str, text: String) -> ReadResourceResult
 }
 
 fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<String, McpError> {
-    serde_json::to_string_pretty(value)
-        .map_err(|err| McpError::internal_error(err.to_string(), None))
+    serde_json::to_string_pretty(value).map_err(internal_error)
 }
