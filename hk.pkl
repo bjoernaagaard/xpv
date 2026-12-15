@@ -5,6 +5,14 @@ local py_sources = List("scripts/**/*.py")
 local rust_inputs = List("**/*.rs", "src/**", "Cargo.toml", "Cargo.lock", "clippy.toml", "catalog/**")
 
 steps {
+  ["ci_contract"] {
+    check = new CommandSpec {
+      command = new Command {
+        argv = List("pkl", "test", "--external-module-reader", "hk=hk read", "ci-contract.pkl")
+      }
+      effect = "read"
+    }
+  }
   ["cargo_fmt"] = Builtins.cargo_fmt
   ["tombi"] = Builtins.tombi
   ["jactionlint"] = Builtins.jactionlint
@@ -116,9 +124,19 @@ steps {
       effect = "write"
     }
   }
-  ["cargo_nextest"] {
+  ["cargo_doctest"] {
     profiles = List("ci")
     depends = "cargo_doc"
+    glob = rust_inputs
+    clean_git_env = true
+    check = new CommandSpec {
+      command = "cargo test --doc --quiet"
+      effect = "write"
+    }
+  }
+  ["cargo_nextest"] {
+    profiles = List("ci")
+    depends = "cargo_doctest"
     clean_git_env = true
     check = new CommandSpec {
       command = "cargo nextest run --no-fail-fast"
@@ -138,7 +156,7 @@ steps {
     depends = "build"
     clean_git_env = true
     check = new CommandSpec {
-      command = "XPV_SKIP_BUILD=1 mise run fidelity"
+      command = #"XPV_BIN="${CARGO_TARGET_DIR:-target}/debug/xpv" mise run fidelity"#
       effect = "write"
     }
   }
@@ -147,7 +165,7 @@ steps {
     depends = "build"
     clean_git_env = true
     check = new CommandSpec {
-      command = "mise run smoke"
+      command = #"XPV_BIN="${CARGO_TARGET_DIR:-target}/debug/xpv" mise run smoke"#
       effect = "write"
     }
   }
@@ -156,6 +174,7 @@ steps {
 hooks {
   ["pre-push"] {
     steps {
+      ["ci_contract"] = module.steps["ci_contract"]
       ["cargo_deny"] = (Builtins.cargo_deny) {
         glob = List("Cargo.toml", "Cargo.lock", "deny.toml")
         check = new CommandSpec {
@@ -163,22 +182,24 @@ hooks {
           effect = "read"
         }
       }
-      ["cargo_nextest"] {
-        glob = rust_inputs
-        clean_git_env = true
-        check = new CommandSpec {
-          command = "cargo nextest run --no-fail-fast"
-          effect = "write"
-        }
+      ["cargo_doc"] = (module.steps["cargo_doc"]) {
+        profiles = null
+        depends = List()
       }
-      ["smoke"] {
+      ["cargo_doctest"] = (module.steps["cargo_doctest"]) {
+        profiles = null
+      }
+      ["cargo_nextest"] = (module.steps["cargo_nextest"]) {
+        profiles = null
         glob = rust_inputs
-        depends = "cargo_nextest"
-        clean_git_env = true
-        check = new CommandSpec {
-          command = "mise run smoke"
-          effect = "write"
-        }
+      }
+      ["build"] = (module.steps["build"]) {
+        profiles = null
+        glob = rust_inputs
+      }
+      ["smoke"] = (module.steps["smoke"]) {
+        profiles = null
+        glob = rust_inputs
       }
       ["xpd_audit"] {
         glob = py_sources

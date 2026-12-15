@@ -15,15 +15,11 @@ concurrency:
   group: release
   cancel-in-progress: false
 
-env:
-  MATURIN_VERSION: "1.16.0"
-
 jobs:
   plan:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 5
     outputs:
-      rust: ${{ steps.read.outputs.rust }}
       version: ${{ steps.read.outputs.version }}
       tag: ${{ steps.read.outputs.tag }}
       publish: ${{ steps.read.outputs.publish }}
@@ -41,8 +37,6 @@ jobs:
           import json, os, subprocess, sys, tomllib
           from pathlib import Path
 
-          rust = tomllib.loads(Path("mise.toml").read_text())["tools"]["rust"]
-          rust_version = rust if isinstance(rust, str) else rust["version"]
           cargo_version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
           pyproject_project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
           pyproject_dynamic = pyproject_project.get("dynamic", [])
@@ -86,7 +80,6 @@ jobs:
                   print(f"::error title=Tag exists::Tag {tag} already exists on origin; bump version before releasing", file=sys.stderr)
                   sys.exit(1)
 
-          print(f"rust={rust_version}")
           print(f"version={cargo_version}")
           print(f"tag={tag}")
           print(f"publish={'true' if publish else 'false'}")
@@ -101,108 +94,48 @@ jobs:
           CAFE_REPO: ${{ github.repository }}
           CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
 
-  wheels:
+  wheels-linux:
     name: ${{ matrix.name }}
     needs: [plan]
-    runs-on: ${{ fromJSON(matrix.runner) }}
+    runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 15
-    env:
-      RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: linux (x86_64)
-            runner: '["self-hosted", "Linux", "X64"]'
             rust_target: x86_64-unknown-linux-gnu
             manylinux: "2014"
-            artifact: wheels-linux-x86_64
             smoke: true
           - name: linux (aarch64)
-            runner: '["self-hosted", "Linux", "X64"]'
             rust_target: aarch64-unknown-linux-gnu
             manylinux: "2014"
-            artifact: wheels-linux-aarch64
             smoke: false
           - name: musllinux (x86_64)
-            runner: '["self-hosted", "Linux", "X64"]'
             rust_target: x86_64-unknown-linux-musl
             manylinux: musllinux_1_2
-            artifact: wheels-musllinux-x86_64
             smoke: false
           - name: musllinux (aarch64)
-            runner: '["self-hosted", "Linux", "X64"]'
             rust_target: aarch64-unknown-linux-musl
             manylinux: musllinux_1_2
-            artifact: wheels-musllinux-aarch64
             smoke: false
-          - name: macos (aarch64)
-            runner: '["self-hosted", "macOS", "ARM64"]'
-            rust_target: ""
-            manylinux: ""
-            artifact: wheels-macos-aarch64
-            smoke: true
     steps:
-      - name: Configure target dir
-        shell: bash
-        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust toolchain
-        if: runner.os == 'Linux'
-        shell: bash
-        env:
-          RUST_TOOLCHAIN: ${{ needs.plan.outputs.rust }}
-          RUST_TARGET: ${{ matrix.rust_target }}
-        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$RUST_TARGET"
-      - name: Install Rust toolchain on macOS
-        if: runner.os != 'Linux'
-        shell: bash
-        env:
-          RUST_TOOLCHAIN: ${{ needs.plan.outputs.rust }}
-        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
+      - &setup-package
+        name: Install pinned packaging tools
+        run: |
+          mise trust --quiet
+          mise install --yes rust mr-boxington uv
       - name: Build Linux wheel
-        if: runner.os == 'Linux'
-        shell: bash
         env:
           RUST_TARGET: ${{ matrix.rust_target }}
           MANYLINUX: ${{ matrix.manylinux }}
-        run: |
-          export CARGO_ZIGBUILD_CACHE_DIR="$RUNNER_TEMP/zigbuild"
-          export CARGO_ZIGBUILD_PYTHON_PATH="$RUNNER_TEMP/maturin/bin/python"
-          uv venv "$RUNNER_TEMP/maturin" --python /usr/bin/python3
-          uv pip install --python "$CARGO_ZIGBUILD_PYTHON_PATH" \
-            "maturin==${MATURIN_VERSION}" ziglang==0.17.1 patchelf==0.19.3.0
-          export PATH="$RUNNER_TEMP/maturin/bin:$PATH"
-          maturin build \
-            --target "$RUST_TARGET" \
-            --manylinux "$MANYLINUX" \
-            --release --out dist --zig
-      - name: Build macOS wheel
-        if: runner.os != 'Linux'
-        shell: bash
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: uvx --from "maturin==${MATURIN_VERSION}" maturin build --release --out dist
+        run: mise run wheel-linux
       - name: Smoke-test wheel
         if: matrix.smoke
-        shell: bash
-        run: |
-          shopt -s nullglob
-          wheels=(dist/*.whl)
-          (( ${#wheels[@]} == 1 )) || { echo "Expected 1 wheel in dist/, found ${#wheels[@]}" >&2; exit 1; }
-          wheel="${wheels[0]}"
-          uv run --isolated --no-project --with "$wheel" -- xpv commands --format json >/dev/null
-          uv run --isolated --no-project --with "$wheel" -- xpv book zero-baseline --format json >/dev/null
-          meta='{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"release-smoke","version":"1.0"},"io.modelcontextprotocol/clientCapabilities":{}}'
-          mcp_out=$(printf '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":%s}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":%s}}\n' "$meta" "$meta" | uv run --isolated --no-project --with "$wheel" -- xpv mcp)
-          grep -q '2026-07-28' <<< "$mcp_out"
-          grep -q 'look_inspect' <<< "$mcp_out"
-          grep -q 'color_check' <<< "$mcp_out"
-      - name: Stage wheels on GitCafe draft release
+        run: mise run smoke-wheel
+      - &stage-package
+        name: Stage package on GitCafe draft release
         if: needs.plan.outputs.publish == 'true'
         uses: ./.github/actions/gitcafe-release
         with:
@@ -212,6 +145,20 @@ jobs:
         env:
           CAFE_REPO: ${{ github.repository }}
           CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
+
+  wheel-macos:
+    name: macos (aarch64)
+    needs: [plan]
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *setup-package
+      - name: Build macOS wheel
+        run: mise run wheel-macos
+      - name: Smoke-test wheel
+        run: mise run smoke-wheel
+      - *stage-package
 
   sdist:
     needs: [plan]
@@ -219,32 +166,17 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
+      - *setup-package
       - name: Build sdist
-        shell: bash
-        run: |
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
-          uvx --from "maturin==${MATURIN_VERSION}" maturin sdist --out dist
-      - name: Stage sdist on GitCafe draft release
-        if: needs.plan.outputs.publish == 'true'
-        uses: ./.github/actions/gitcafe-release
-        with:
-          mode: upload
-          tag: ${{ needs.plan.outputs.tag }}
-          files: "dist/*"
-        env:
-          CAFE_REPO: ${{ github.repository }}
-          CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
+        run: mise run sdist
+      - *stage-package
 
   publish:
     name: Publish to PyPI
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
     if: ${{ needs.plan.outputs.publish == 'true' }}
-    needs: [plan, wheels, sdist]
+    needs: [plan, wheels-linux, wheel-macos, sdist]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download build artifacts from GitCafe draft release
@@ -310,7 +242,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
     if: ${{ needs.plan.outputs.publish == 'true' }}
-    needs: [plan, wheels, sdist, publish, promote-docs]
+    needs: [plan, wheels-linux, wheel-macos, sdist, publish, promote-docs]
     permissions:
       contents: write
     steps:

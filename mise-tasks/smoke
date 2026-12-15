@@ -2,9 +2,10 @@
 #MISE description="Run real E2E CLI, starter, catalog, sidecar, and MCP smoke checks"
 set -euo pipefail
 BIN="${XPV_BIN:-${CARGO_TARGET_DIR:-target}/debug/xpv}"
-if [ ! -x "$BIN" ]; then
+if [[ ! -x "$BIN" && -z "${XPV_BIN:-}" && -z "${CI:-}" ]]; then
   cargo build --quiet --bin xpv
 fi
+[[ -x "$BIN" ]] || { echo "Missing xpv binary: $BIN" >&2; exit 1; }
 if [ -z "${XPV_CHROME:-}" ] && ! command -v chrome >/dev/null 2>&1; then
   CHROME_CANDIDATE="${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs/http-chrome-for-testing/latest/chrome-linux64/chrome"
   if [ -x "$CHROME_CANDIDATE" ]; then
