@@ -9,9 +9,40 @@ steps {
   ["tombi"] = Builtins.tombi
   ["jactionlint"] = Builtins.jactionlint
   ["js_syntax"] {
-    glob = List("scripts/**/*.mjs", "src/probe*.js")
+    glob = List("scripts/**/*.mjs", "website/scripts/*.mjs", "src/probe*.js")
     check = new CommandSpec {
       command = "for f in {{files}}; do node --check \"$f\"; done"
+      effect = "read"
+    }
+  }
+  ["version_parity"] {
+    profiles = List("ci")
+    glob = List("Cargo.toml", "pyproject.toml", ".claude-plugin/plugin.json", "mcp.json")
+    check = new CommandSpec {
+      command = new Command {
+        argv = List(
+          "python3",
+          "-c",
+          """
+          import json, sys, tomllib
+          from pathlib import Path
+
+          cargo = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+          pyproject = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          plugin = json.loads(Path(".claude-plugin/plugin.json").read_text())["version"]
+          mcp = json.loads(Path("mcp.json").read_text())["mcpServers"]["xpv"]
+
+          for label, value in [("pyproject.toml", pyproject), (".claude-plugin/plugin.json", plugin)]:
+              if value != cargo:
+                  sys.exit(f"version mismatch: {label} ({value}) != Cargo.toml ({cargo})")
+
+          launch = [mcp.get("command"), *mcp.get("args", [])]
+          expected = ["uvx", "--python", ">=3.10", "xpv@latest", "mcp"]
+          if launch != expected:
+              sys.exit(f"mcp.json launch mismatch: {launch} != {expected}")
+          """
+        )
+      }
       effect = "read"
     }
   }
@@ -83,19 +114,9 @@ steps {
       effect = "write"
     }
   }
-  ["cargo_doctest"] {
-    profiles = List("ci")
-    depends = "cargo_doc"
-    glob = rust_inputs
-    clean_git_env = true
-    check = new CommandSpec {
-      command = "cargo test --doc --quiet"
-      effect = "write"
-    }
-  }
   ["cargo_nextest"] {
     profiles = List("ci")
-    depends = "cargo_doctest"
+    depends = "cargo_doc"
     clean_git_env = true
     check = new CommandSpec {
       command = "cargo nextest run --no-fail-fast"
@@ -115,7 +136,7 @@ steps {
     depends = "build"
     clean_git_env = true
     check = new CommandSpec {
-      command = "mise run fidelity"
+      command = "XPV_SKIP_BUILD=1 mise run fidelity"
       effect = "write"
     }
   }

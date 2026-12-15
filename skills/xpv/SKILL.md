@@ -15,16 +15,19 @@ Render what the reader sees, inspect the captured PNG and metrics, and fix defec
 
 | Goal | Command |
 | --- | --- |
-| Render and inspect a target | `uvx xpv@latest look <target> --viewport 1280x720 --format json` |
+| Render and inspect a target | `uvx xpv@latest look <target> --viewport 1280x720 --theme light\|dark --format json` |
+| Gate CI or log review passes | `uvx xpv@latest look <target> --fail-on wrong\|bad\|ugly --checklist --session <file.jsonl> --format json` |
 | Compare against a baseline PNG | `uvx xpv@latest look <target> --compare <before.png> --format json` |
 | Static AST checks without Chrome | `uvx xpv@latest look <target> --static-only --format json` |
 | Look up a 19-book rule | `uvx xpv@latest book <id> --format json` |
-| Generate a clean library starter | `uvx xpv@latest init --lang py\|ts --lib <lib>` |
+| List or generate a clean starter | `uvx xpv@latest init --list` / `uvx xpv@latest init --lang py\|ts --lib <lib> [--out <file>]` |
+| Export sidecar index for `xpd find` | `uvx xpv@latest sidecar [--out <path>]` |
+| Machine-readable CLI manifest | `uvx xpv@latest commands --format json` |
 | Start MCP 2026-07-28 server | `uvx xpv@latest mcp --root .` (or `--transport http`) |
 
 ## MCP Surfaces
 
-`xpv mcp` exposes 6 structured tools (`look_inspect` with inline PNG image blocks & SEP-2663 `background: true` tasks, `look_compare`, `book_rule`, `starter_init`, `color_check`, `sidecar`), `xpv://` resources (`books`, `rules/{id}`, `conflicts`, `starters/{lang}/{lib}`), 4 guided prompts, and completions.
+`xpv mcp` exposes 6 structured tools (`look_inspect` with inline PNG image blocks & SEP-2663 `background: true` tasks, `look_compare`, `book_rule`, `starter_init`, `color_check`, `sidecar`), 5 static resources (`xpv://version`, `xpv://books`, `xpv://rules`, `xpv://conflicts`, `xpv://starters`), 3 URI templates (`xpv://books/{book}`, `xpv://rules/{id}`, `xpv://starters/{lang}/{lib}`), 4 guided prompts, and completions.
 
 ## Workflow
 

@@ -15,6 +15,7 @@ on:
       - .github/workflows/docs.yml
       - .github/workflows/release.yml
       - .github/actions/promote-docs/**
+      - .github/actions/setup-mise/**
   push:
     branches: [main]
     paths: *inputs
@@ -40,12 +41,9 @@ jobs:
         with:
           clean: false
       - name: Configure environment
-        run: |
-          git clean -fd
-          mise trust --quiet
-          mise install --yes
-          mise bin-paths >> "$GITHUB_PATH"
-          mise env --dotenv >> "$GITHUB_ENV"
+        uses: ./.github/actions/setup-mise
+        with:
+          clean: "true"
       - name: Build Fumadocs site
         run: mise run docs
         env:
@@ -85,10 +83,9 @@ jobs:
           clean: false
           persist-credentials: false
       - name: Configure environment
-        run: |
-          mise trust --quiet
-          mise install --yes
-          mise bin-paths >> "$GITHUB_PATH"
+        uses: ./.github/actions/setup-mise
+        with:
+          export-env: "false"
       - name: Compare public pages with uvx xpv@latest
         working-directory: website
         run: |

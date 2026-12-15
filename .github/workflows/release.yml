@@ -15,6 +15,9 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+env:
+  MATURIN_VERSION: "1.16.0"
+
 jobs:
   plan:
     runs-on: [self-hosted, Linux, X64]
@@ -168,7 +171,7 @@ jobs:
           export CARGO_ZIGBUILD_PYTHON_PATH="$RUNNER_TEMP/maturin/bin/python"
           uv venv "$RUNNER_TEMP/maturin" --python /usr/bin/python3
           uv pip install --python "$CARGO_ZIGBUILD_PYTHON_PATH" \
-            maturin==1.16.0 ziglang==0.17.1 patchelf==0.19.3.0
+            "maturin==${MATURIN_VERSION}" ziglang==0.17.1 patchelf==0.19.3.0
           export PATH="$RUNNER_TEMP/maturin/bin:$PATH"
           maturin build \
             --target "$RUST_TARGET" \
@@ -179,12 +182,15 @@ jobs:
         shell: bash
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: uvx --from maturin==1.16.0 maturin build --release --out dist
+        run: uvx --from "maturin==${MATURIN_VERSION}" maturin build --release --out dist
       - name: Smoke-test wheel
         if: matrix.smoke
         shell: bash
         run: |
-          wheel=$(ls dist/*.whl)
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          (( ${#wheels[@]} == 1 )) || { echo "Expected 1 wheel in dist/, found ${#wheels[@]}" >&2; exit 1; }
+          wheel="${wheels[0]}"
           uv run --isolated --no-project --with "$wheel" -- xpv commands --format json >/dev/null
           uv run --isolated --no-project --with "$wheel" -- xpv book zero-baseline --format json >/dev/null
           meta='{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"release-smoke","version":"1.0"},"io.modelcontextprotocol/clientCapabilities":{}}'
@@ -217,7 +223,7 @@ jobs:
         shell: bash
         run: |
           export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
-          uvx --from maturin==1.16.0 maturin sdist --out dist
+          uvx --from "maturin==${MATURIN_VERSION}" maturin sdist --out dist
       - name: Stage sdist on GitCafe draft release
         if: needs.plan.outputs.publish == 'true'
         uses: ./.github/actions/gitcafe-release
@@ -280,15 +286,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Configure a cache-free docs build
-        run: |
-          mise trust --quiet
-          mise install --yes
-          mise bin-paths >> "$GITHUB_PATH"
-          mise env --dotenv >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+        uses: ./.github/actions/setup-mise
       - name: Build docs at the release revision
         run: mise run docs
         env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
           MISE_TASK_RUN_AUTO_INSTALL: "false"
       - name: Publish documentation for this release
         uses: ./.github/actions/promote-docs
@@ -308,9 +310,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Publish GitCafe release
+        uses: ./.github/actions/gitcafe-release
+        with:
+          mode: publish
+          tag: ${{ needs.plan.outputs.tag }}
         env:
           CAFE_REPO: ${{ github.repository }}
           CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
-          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
-        run: cafe release publish "$RELEASE_TAG"

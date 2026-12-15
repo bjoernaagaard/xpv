@@ -2,97 +2,78 @@ books:
   tufte:
     short: "Tufte 2001"
     title: "Edward Tufte, \"The Visual Display of Quantitative Information\", second edition"
-    path: "~/library/docs/statistics/tufte2001visual/tufte2001visual.md"
     sha256: "58d78b6db25499158af51eab3a367799b19dfebca3cb623a505e0753e196f0e5"
   cleveland:
     short: "Cleveland 1994"
     title: "William S. Cleveland, \"The Elements of Graphing Data\", revised edition"
-    path: "~/library/docs/statistics/cleveland1994elements/cleveland1994elements.md"
     sha256: "bb2dca9e53d24337ec7ff3010eb6bf9502f2969ba566eda4b2227148cc042a67"
   wilke:
     short: "Wilke 2019"
     title: "Claus O. Wilke, \"Fundamentals of Data Visualization\""
-    path: "~/library/docs/statistics/wilke2019fundamentals/wilke2019fundamentals.md"
     sha256: "ed8286c65b14d29add32c84d1ec3e5506c677f6a7da7c77be953764c3e27ef0d"
   knaflic:
     short: "Knaflic 2015"
     title: "Cole Nussbaumer Knaflic, \"Storytelling with Data\""
-    path: "~/library/docs/statistics/knaflic2015storytelling/knaflic2015storytelling.md"
     sha256: "f1ced25d108cbe0bf5c6fa33afa7b71eeb5e4d27af6b06b1f2e220e29ace773c"
   tufte1997:
     short: "Tufte 1997"
     title: "Edward Tufte, \"Visual Explanations\""
-    path: "~/library/docs/statistics/tufte1997visual/tufte1997visual.md"
     sha256: "028f6b7a8b84d96c7cf9f153a3ddf9af8b18a0dc7f1900bb7752e6f8b97c7f3a"
   few:
     short: "Few 2012"
     title: "Stephen Few, \"Show Me the Numbers\", second edition"
-    path: "~/library/docs/statistics/few2012show/few2012show.md"
     sha256: "dfbf4f8c6a506023d0ed73df9130cc772e0fe3f9bcd9b0cb39334eaf22de1477"
   jenkinson:
     short: "Jenkinson 1949"
     title: "Bruce L. Jenkinson, \"Bureau of the Census Manual of Tabular Presentation\""
-    path: "~/library/docs/statistics/jenkinson1949bureau/jenkinson1949bureau.md"
     sha256: "022a5088c1bada1b897b670ace4542d7462c9bf1e2780d5096ce1903b847a4ac"
   munzner:
     short: "Munzner 2014"
     title: "Tamara Munzner, \"Visualization Analysis and Design\""
-    path: "~/library/docs/statistics/munzner2014visualization/munzner2014visualization.md"
     sha256: "1f464c2c1a0006eb672f094033df834e71c60e502bb6c15247cff89e13c8784e"
   miller:
     short: "Miller 2013"
     title: "Jane E. Miller, \"The Chicago Guide to Writing about Multivariate Analysis\", second edition"
-    path: "~/library/docs/statistics/miller2013chicago/miller2013chicago.md"
     sha256: "5e8e2ccb341503b80e998867a15b3bc946bd6722f37d4bb56ad4ac25b511ddb8"
   aigner:
     short: "Aigner 2023"
     title: "Wolfgang Aigner, Silvia Miksch, Heidrun Schumann, and Christian Tominski, \"Visualization of Time-Oriented Data\", second edition"
-    path: "~/library/docs/statistics/aigner2023visualization/aigner2023visualization.md"
     sha256: "39ef75bac7a216e7f0fb8f39a1bdc9d097a3248e88f0a4077a663c3bd742d198"
   few2006:
     short: "Few 2006"
     title: "Stephen Few, \"Information Dashboard Design\" (cited by page of the library PDF)"
-    path: "~/library/docs/statistics/few2006information/few2006information.md"
     sha256: "47a65a1527a8c581e0111860a1e0802651508f9f03d0af35f8899bf6bd553044"
   wexler:
     short: "Wexler 2017"
     title: "Steve Wexler, Jeffrey Shaffer, and Andy Cotgreave, \"The Big Book of Dashboards\""
-    path: "~/library/docs/statistics/wexler2017big/wexler2017big.md"
     sha256: "12f47ff8239218e9fc7b36bb41e10ed0fd26fe637b1b513d25744b4e609e4377"
   ware:
     short: "Ware 2021"
     title: "Colin Ware, \"Information Visualization: Perception for Design\", fourth edition"
-    path: "~/library/docs/statistics/ware2021information/ware2021information.md"
     sha256: "2e320aa6d79455b0b4a672accbfdb2cf6fd93b8164c01722ad2af853e46a7665"
   tufte1990:
     short: "Tufte 1990"
     title: "Edward Tufte, \"Envisioning Information\""
-    path: "~/library/docs/statistics/tufte1990envisioning/tufte1990envisioning.md"
     sha256: "1f260189dc18b265d034a825f63a3d57c35c666252059e14a4929fd4adbbf5e1"
   butterick:
     short: "Butterick 2018"
     title: "Matthew Butterick, \"Butterick's Practical Typography\", second edition (cited by page of the library PDF)"
-    path: "~/library/docs/statistics/butterick2018buttericks/butterick2018buttericks.md"
     sha256: "119d9ff8a42db7f1525abe78f3bc41a04212b7880719a9906d6c9d1ba163c737"
   brewer:
     short: "Brewer 2024"
     title: "Cynthia A. Brewer, \"Designing Better Maps: A Guide for GIS Users\", third edition (cited by page of the library PDF)"
-    path: "~/library/docs/statistics/brewer2024designing/brewer2024designing.md"
     sha256: "83e4761b8c97f4577c3147047005eeab482a553c75ddb3817260c9922517eab2"
   monmonier:
     short: "Monmonier 2018"
     title: "Mark Monmonier, \"How to Lie with Maps\", third edition (cited by page of the library PDF)"
-    path: "~/library/docs/statistics/monmonier2018how/monmonier2018how.md"
     sha256: "7863bce3a4150b21c44ed8c44be4684d75f28eac5cdd21ac45180dd90b5b8f9f"
   lanum:
     short: "Lanum 2017"
     title: "Corey L. Lanum, \"Visualizing Graph Data\" (cited by page of the library PDF)"
-    path: "~/library/docs/statistics/lanum2017visualizing/lanum2017visualizing.md"
     sha256: "ff6031848732f0a319ed263ba419c443b1643125939753006baf0402a4c82bc3"
   slocum:
     short: "Slocum 2023"
     title: "Terry A. Slocum, Robert B. McMaster, Fritz C. Kessler, and Hugh H. Howard, \"Thematic Cartography and Geovisualization\", fourth edition"
-    path: "~/library/docs/statistics/slocum2023thematic/slocum2023thematic.md"
     sha256: "38fe0908f11511c397833c1ae6ec94d257b178a29926652e70ac5b339608b640"
 groups:
   - id: graphical-integrity

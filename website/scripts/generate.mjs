@@ -4,9 +4,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const websiteDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const websiteDir = resolve(import.meta.dirname, '..');
 const repoDir = resolve(websiteDir, '..');
 const docsDir = join(websiteDir, 'content', 'docs');
 const refDir = join(docsDir, 'reference');
@@ -64,7 +63,13 @@ function writeMeta(relDir, title, pages) {
   writeFileSync(full, `${JSON.stringify({ title, pages }, null, 2)}\n`);
 }
 
-function introspectMcp(bin) {
+/** Formats a catalog SourceRef as `<short> p.<page>`, matching BookCatalog::format_source. */
+function formatSourceCitation(books, source) {
+  const short = books[source.book]?.short ?? source.book;
+  return source.page != null ? `${short} p.${source.page}` : short;
+}
+
+function introspectMcp(bin, version) {
   const tempRoot = mkdtempSync(join(tmpdir(), 'xpv-docs-mcp-'));
   try {
     const meta = {
@@ -81,6 +86,7 @@ function introspectMcp(bin) {
       { id: 4, method: 'resources/templates/list', params: { _meta: meta } },
       { id: 5, method: 'prompts/list', params: { _meta: meta } },
       { id: 7, method: 'resources/read', params: { uri: 'xpv://conflicts', _meta: meta } },
+      { id: 8, method: 'resources/read', params: { uri: 'xpv://starters', _meta: meta } },
     ];
     const input = requests.map((r) => JSON.stringify({ jsonrpc: '2.0', ...r })).join('\n') + '\n';
     const proc = spawnSync(bin, ['mcp', '--root', tempRoot], {
@@ -100,6 +106,8 @@ function introspectMcp(bin) {
     }
     const conflictsText = byId.get(7)?.contents?.[0]?.text ?? '[]';
     const parsedConflicts = JSON.parse(conflictsText);
+    const startersText = byId.get(8)?.contents?.[0]?.text ?? '[]';
+    const parsedStarters = JSON.parse(startersText);
     assert.equal(byId.get(1)?._meta?.['io.modelcontextprotocol/serverInfo']?.version, version, 'MCP server version');
     return {
       discover: byId.get(1),
@@ -108,6 +116,7 @@ function introspectMcp(bin) {
       templates: byId.get(4)?.resourceTemplates ?? [],
       prompts: byId.get(5)?.prompts ?? [],
       conflicts: Array.isArray(parsedConflicts) ? parsedConflicts : (parsedConflicts.conflicts ?? []),
+      starters: Array.isArray(parsedStarters) ? parsedStarters : [],
     };
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
@@ -216,6 +225,7 @@ function renderShowcases(bin) {
 
 function generateCatalog(bookData, conflicts) {
   const books = bookData.books ?? {};
+  const bookCount = Object.keys(books).length;
   const groups = bookData.groups ?? [];
   const rules = bookData.rules ?? [];
   const findings = bookData.findings ?? [];
@@ -244,11 +254,11 @@ function generateCatalog(bookData, conflicts) {
   writePage(
     'catalog/index.mdx',
     {
-      title: '19-Book Catalog Explorer',
-      description: `Search and filter all ${rules.length} principles, ${findings.length} mechanical findings, ${Object.keys(books).length} reference books, and ${conflicts.length} documented book conflicts.`,
+      title: `${bookCount}-Book Catalog Explorer`,
+      description: `Search and filter all ${rules.length} principles, ${findings.length} mechanical findings, ${bookCount} reference books, and ${conflicts.length} documented book conflicts.`,
       editUrl: 'https://git.cafe/dynd/xpv/blob/main/catalog/present.yml',
     },
-    `Every \`xpv\` finding traces back to \`catalog/present.yml\`: **${Object.keys(books).length} books**, **${groups.length} thematic groups**, **${rules.length} presentation principles**, **${findings.length} compiled mechanical findings**, and **${conflicts.length} documented conflicts**.
+    `Every \`xpv\` finding traces back to \`catalog/present.yml\`: **${bookCount} books**, **${groups.length} thematic groups**, **${rules.length} presentation principles**, **${findings.length} compiled mechanical findings**, and **${conflicts.length} documented conflicts**.
 
 <RuleExplorer />
 
@@ -256,7 +266,7 @@ function generateCatalog(bookData, conflicts) {
 
 | Section | Coverage |
 | --- | --- |
-| [Reference books](/reference/catalog/books/) | All ${Object.keys(books).length} visualization and typography books |
+| [Reference books](/reference/catalog/books/) | All ${bookCount} visualization and typography books |
 | [Book conflicts](/reference/catalog/conflicts/) | ${conflicts.length} disagreements where authors differ and how \`xpv\` resolves them |
 | [Chart principles](/reference/catalog/rules/charts/) | ${rules.filter((r) => r.primary_workflow === 'charts').length} chart principles |
 | [Table principles](/reference/catalog/rules/tables/) | ${rules.filter((r) => r.primary_workflow === 'tables').length} tabular presentation principles |
@@ -284,11 +294,11 @@ function generateCatalog(bookData, conflicts) {
   writePage(
     'catalog/books.md',
     {
-      title: '19 Reference Books',
-      description: 'The 19 visualization, perception, cartography, and typography books embedded in xpv.',
+      title: `${bookCount} Reference Books`,
+      description: `The ${bookCount} visualization, perception, cartography, and typography books embedded in xpv.`,
       editUrl: 'https://git.cafe/dynd/xpv/blob/main/catalog/present.yml',
     },
-    `Query any book from the CLI with \`xpv book <key> --format json\` or via MCP resource \`xpv://books/{book}\`.
+    `Query any book from the CLI with \`uvx xpv@latest book <key> --format json\` or via MCP resource \`xpv://books/{book}\`.
 
 | Key | Short citation | Author and title | Rules citing |
 | --- | --- | --- | ---: |
@@ -306,8 +316,8 @@ ${bookRows.join('\n')}
   writePage(
     'catalog/conflicts.md',
     {
-      title: '14 Documented Book Conflicts',
-      description: 'Cases where the 19 reference authors disagree and the default stance xpv applies.',
+      title: `${conflicts.length} Documented Book Conflicts`,
+      description: `Cases where the ${bookCount} reference authors disagree and the default stance xpv applies.`,
       editUrl: 'https://git.cafe/dynd/xpv/blob/main/catalog/present.yml',
     },
     `When canonical authors disagree, \`xpv\` records every position and makes its default explicit. Read live via MCP resource \`xpv://conflicts\`.
@@ -329,7 +339,7 @@ ${conflictBlocks.join('\n\n')}
           return `[\`${qid}\`](/reference/catalog/rules/${wf}/#${qid})`;
         })
         .join(', ');
-      const cite = f.cite ? escCell(f.cite) : 'Inherited from linked principles';
+      const cite = f.cite ? escCell(formatSourceCitation(books, f.cite)) : 'Inherited from linked principles';
       return `| \`${f.id}\` | ${linked || 'None'} | ${cite} |`;
     });
     writePage(
@@ -361,7 +371,7 @@ ${rows.join('\n')}
     const wfRules = rules.filter((r) => r.primary_workflow === wf.id);
     const sections = wfRules.map((r) => {
       const cites = (r.sources ?? [])
-        .map((s) => `${books[s.book]?.short ?? s.book}${s.pages ? ` p. ${s.pages}` : ''}`)
+        .map((s) => formatSourceCitation(books, s))
         .join(', ');
       return [
         `## ${r.id}`,
@@ -382,33 +392,31 @@ ${rows.join('\n')}
       `catalog/rules/${wf.id}.md`,
       {
         title: wf.title,
-        description: `${wfRules.length} presentation principles for ${wf.id} from the 19-book xpv catalog.`,
+        description: `${wfRules.length} presentation principles for ${wf.id} from the ${bookCount}-book xpv catalog.`,
         editUrl: 'https://git.cafe/dynd/xpv/blob/main/catalog/present.yml',
       },
-      `Total **${wfRules.length}** principles in the \`${wf.id}\` primary workflow. Inspect any single principle from the CLI with \`xpv book <id> --format json\`.
+      `Total **${wfRules.length}** principles in the \`${wf.id}\` primary workflow. Inspect any single principle from the CLI with \`uvx xpv@latest book <id> --format json\`.
 
 ${sections.join('\n\n')}
 `,
     );
   }
   writeMeta('catalog/rules', 'Principles by Workflow', ['charts', 'tables', 'views']);
-  writeMeta('catalog', '19-Book Catalog', ['index', 'books', 'conflicts', 'groups', 'rules']);
+  writeMeta('catalog', `${bookCount}-Book Catalog`, ['index', 'books', 'conflicts', 'groups', 'rules']);
 }
 
-function generateStarters(bin) {
-  const listRaw = runXpv(bin, ['init', '--list']);
-  const starters = [];
-  for (const line of listRaw.split('\n')) {
-    const m = line.trim().match(/^(py|ts)\s+(\S+)\s+(.+)$/);
-    if (!m) continue;
-    const [, lang, lib, desc] = m;
-    const code = runXpv(bin, ['init', '--lang', lang, '--lib', lib]);
-    starters.push({ lang, lib, desc: desc.trim(), code });
-  }
+function generateStarters(bin, starterSummaries) {
+  assert.ok(starterSummaries.length > 0, 'MCP xpv://starters returned no starters');
+  const starters = starterSummaries.map((s) => ({
+    lang: s.lang,
+    lib: s.lib,
+    desc: String(s.summary ?? '').trim(),
+    code: runXpv(bin, ['init', '--lang', s.lang, '--lib', s.lib]),
+  }));
 
   const matrixRows = starters.map(
     (s) =>
-      `| \`${s.lang}\` | \`${s.lib}\` | ${escCell(s.desc)} | \`xpv init --lang ${s.lang} --lib ${s.lib}\` |`,
+      `| \`${s.lang}\` | \`${s.lib}\` | ${escCell(s.desc)} | \`uvx xpv@latest init --lang ${s.lang} --lib ${s.lib}\` |`,
   );
   writePage(
     'starters/index.md',
@@ -432,7 +440,7 @@ ${matrixRows.join('\n')}
     const items = starters.filter((s) => s.lang === lang);
     const blocks = items.map(
       (s) =>
-        `## ${s.lib}\n\n${s.desc}\n\n\`\`\`sh\nxpv init --lang ${s.lang} --lib ${s.lib}\n\`\`\`\n\n\`\`\`${fence} title="${s.lib}"\n${s.code.trimEnd()}\n\`\`\``,
+        `## ${s.lib}\n\n${s.desc}\n\n\`\`\`sh\nuvx xpv@latest init --lang ${s.lang} --lib ${s.lib}\n\`\`\`\n\n\`\`\`${fence} title="${s.lib}"\n${s.code.trimEnd()}\n\`\`\``,
     );
     writePage(
       `starters/${lang === 'py' ? 'python' : 'typescript'}.md`,
@@ -447,7 +455,7 @@ ${matrixRows.join('\n')}
   writeMeta('starters', 'Starters', ['index', 'python', 'typescript']);
 }
 
-function generateCli(bin) {
+function generateCli(bin, version) {
   const manifest = JSON.parse(runXpv(bin, ['commands', '--format', 'json']));
   assert.equal(manifest.version, version, 'commands version');
   const commands = manifest.commands ?? [];
@@ -472,8 +480,8 @@ ${rows.join('\n')}
 
 | Code | Meaning |
 | ---: | --- |
-| \`0\` | Command succeeded (including when \`xpv look\` reports visual defects; gate CI on JSON \`summary\`) |
-| \`1\` | Runtime, IO, Chrome CDP, PNG decode, or lookup error |
+| \`0\` | Command succeeded (without \`--fail-on\`, \`uvx xpv@latest look\` exits \`0\` even when visual defects are reported; with \`--fail-on <tier>\`, exits \`0\` only when the surface was evaluated with no defects at or above \`<tier>\`) |
+| \`1\` | Runtime, IO, Chrome CDP, PNG decode, or lookup error, or \`--fail-on <tier>\` gate failure (defect at or above \`<tier>\`, or no rule applied to the inspected surface) |
 | \`2\` | Invalid CLI arguments |
 
 ## Environment variables
@@ -481,9 +489,11 @@ ${rows.join('\n')}
 | Variable | Purpose |
 | --- | --- |
 | \`XPV_CHROME\` | Explicit path to Chrome or Chromium binary for CDP rendering |
-| \`XPV_MCP_ROOT\` | Default sandbox root for \`xpv mcp\` when \`--root\` is omitted |
+| \`XPV_MCP_ROOT\` | Default sandbox root for \`uvx xpv@latest mcp\` when \`--root\` is omitted |
 | \`XPV_MCP_USE_CLIENT_ROOTS\` | Set to \`1\` on stdio MCP to query client roots via MRTR or \`roots/list\` |
-| \`XPV_MCP_AUTH_TOKEN\` | Required Bearer token for \`uvx xpv@latest mcp --transport http\` on non-loopback hosts |
+| \`XPV_MCP_AUTH_TOKEN\` | Required Bearer token for \`uvx xpv@latest mcp --transport http\` on non-loopback hosts or with non-loopback \`XPV_MCP_ALLOWED_HOSTS\` |
+| \`XPV_MCP_ALLOWED_HOSTS\` | Comma-separated extra \`Host\` header allow-list for \`--transport http\` DNS-rebinding checks |
+| \`XPV_MCP_ALLOWED_ORIGINS\` | Comma-separated extra \`Origin\` header allow-list for \`--transport http\` browser/CORS checks |
 `,
   );
 
@@ -631,11 +641,11 @@ rmSync(refDir, { recursive: true, force: true });
 mkdirSync(refDir, { recursive: true });
 
 const bookData = JSON.parse(runXpv(bin, ['book', '--format', 'json']));
-const mcpData = introspectMcp(bin);
+const mcpData = introspectMcp(bin, version);
 renderShowcases(bin);
 generateCatalog(bookData, mcpData.conflicts);
-generateStarters(bin);
-generateCli(bin);
+generateStarters(bin, mcpData.starters);
+generateCli(bin, version);
 generateMcp(mcpData);
 writeMeta('.', 'Reference', ['catalog', 'starters', 'cli', 'mcp']);
 

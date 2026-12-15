@@ -22,12 +22,9 @@ jobs:
         with:
           clean: false
       - name: Configure environment
-        run: |
-          git clean -fd
-          mise trust --quiet
-          mise install --yes
-          mise bin-paths >> "$GITHUB_PATH"
-          mise env --dotenv >> "$GITHUB_ENV"
+        uses: ./.github/actions/setup-mise
+        with:
+          clean: "true"
       - name: Run hk CI suite
         run: hk check --all --profile ci --no-fail-fast --github-annotations
       - name: Build and smoke-test release binary

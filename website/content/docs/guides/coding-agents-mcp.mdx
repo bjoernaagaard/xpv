@@ -7,14 +7,15 @@ description: Connect Claude Code, Codex, OpenCode, or T3 Code to xpv mcp over st
 
 ## Connect over stdio
 
-Add `xpv` to your client's MCP configuration (mirrors `mcp.json`):
+Add `xpv` to your client's MCP configuration (mirrors `mcp.json`; pass `--root <dir>` or set `XPV_MCP_ROOT` to pin a sandbox root):
 
 ```json title="mcp.json"
 {
   "mcpServers": {
     "xpv": {
+      "type": "stdio",
       "command": "uvx",
-      "args": ["--python", ">=3.10", "xpv@latest", "mcp", "--root", "."]
+      "args": ["--python", ">=3.10", "xpv@latest", "mcp"]
     }
   }
 }
@@ -25,7 +26,7 @@ Add `xpv` to your client's MCP configuration (mirrors `mcp.json`):
 Non-loopback hosts require a Bearer token via `XPV_MCP_AUTH_TOKEN` (checked with constant-time comparison; unauthenticated requests receive `401`). HTTP transport enforces `Host` and `Origin` validation against DNS rebinding: loopback binds allow loopback hosts by default, and custom reverse-proxy hosts or browser origins can be allow-listed with comma-separated `XPV_MCP_ALLOWED_HOSTS` and `XPV_MCP_ALLOWED_ORIGINS` (non-loopback allowed hosts require `XPV_MCP_AUTH_TOKEN`):
 
 ```sh
-XPV_MCP_AUTH_TOKEN="replace-with-secret" xpv mcp --root . --transport http --host 0.0.0.0 --port 8000
+XPV_MCP_AUTH_TOKEN="replace-with-secret" uvx xpv@latest mcp --root . --transport http --host 0.0.0.0 --port 8000
 ```
 
 ## Security and sandboxing

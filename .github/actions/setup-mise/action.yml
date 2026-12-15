@@ -1,0 +1,30 @@
+name: Configure mise environment
+description: Trust and install mise tools and export bin paths and environment variables.
+inputs:
+  clean:
+    description: Run git clean -fd before installing tools (true | false)
+    required: false
+    default: "false"
+  export-env:
+    description: Export mise env --dotenv into GITHUB_ENV (true | false)
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Bootstrap mise toolchain
+      shell: bash
+      env:
+        CLEAN: ${{ inputs.clean }}
+        EXPORT_ENV: ${{ inputs.export-env }}
+      run: |
+        set -euo pipefail
+        if [ "$CLEAN" = "true" ]; then
+          git clean -fd
+        fi
+        mise trust --quiet
+        mise install --yes
+        mise bin-paths >> "$GITHUB_PATH"
+        if [ "$EXPORT_ENV" = "true" ]; then
+          mise env --dotenv >> "$GITHUB_ENV"
+        fi

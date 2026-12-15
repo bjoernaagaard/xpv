@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import collections
 import concurrent.futures
+import datetime as dt
 import json
 import os
 import pathlib
@@ -26,6 +27,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from xml.etree import ElementTree as ET
 
 
 def fetch_url_bytes(url: str) -> bytes:
@@ -33,13 +35,25 @@ def fetch_url_bytes(url: str) -> bytes:
         return resp.read()
 
 
+def extract_sitemap_locs(xml_bytes: bytes) -> list[str]:
+    """Extracts `<loc>` URLs from a sitemap or sitemap-index XML document."""
+    root = ET.fromstring(xml_bytes)  # noqa: S314
+    locs: list[str] = []
+    for elem in root.iter():
+        if elem.tag.rsplit("}", 1)[-1] == "loc" and elem.text:
+            text = elem.text.strip()
+            if text:
+                locs.append(text)
+    return locs
+
+
 def sitemap_paths(base: str) -> list[str]:
-    index = fetch_url_bytes(f"{base}/sitemap-index.xml").decode()
+    index = fetch_url_bytes(f"{base}/sitemap-index.xml")
     paths: list[str] = []
-    for loc in re.findall(r"<loc>([^<]+)</loc>", index):
+    for loc in extract_sitemap_locs(index):
         sub = urllib.parse.urlparse(loc).path
-        body = fetch_url_bytes(f"{base}{sub}").decode()
-        paths += [urllib.parse.urlparse(u).path for u in re.findall(r"<loc>([^<]+)</loc>", body)]
+        body = fetch_url_bytes(f"{base}{sub}")
+        paths.extend(urllib.parse.urlparse(u).path for u in extract_sitemap_locs(body))
     return [p for p in paths if not p.startswith("/lab/")]
 
 
@@ -63,19 +77,74 @@ def slug_of(path: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", path.lower()).strip("-") or "home"
 
 
-def run_look(xpv: str, url: str, shot: pathlib.Path) -> dict:
-    started = time.monotonic()
-    proc = subprocess.run(
-        [xpv, "look", url, "--format", "json", "--screenshot", str(shot)],
-        capture_output=True,
-        text=True,
-        timeout=180,
-        check=False,
+def default_xpv_bin() -> str:
+    """Resolves the default xpv binary path respecting XPV_BIN and CARGO_TARGET_DIR."""
+    return os.environ.get("XPV_BIN") or str(
+        pathlib.Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "release" / "xpv"
     )
+
+
+def make_unique_run_dir(state_dir: pathlib.Path) -> pathlib.Path:
+    """Creates a collision-free timestamped run directory with millisecond and PID suffix."""
+    now = dt.datetime.now(tz=dt.UTC)
+    stamp = f"{now.strftime('%Y%m%dT%H%M%S')}-{now.microsecond // 1000:03d}-{os.getpid()}"
+    run_dir = state_dir / stamp
+    (run_dir / "shots").mkdir(parents=True, exist_ok=True)
+    return run_dir
+
+
+def update_latest_symlink(state_dir: pathlib.Path, run_dir: pathlib.Path) -> None:
+    """Atomically points `<state_dir>/latest` at `run_dir`."""
+    tmp_link = state_dir / f".latest-{os.getpid()}-{time.time_ns()}"
+    tmp_link.symlink_to(run_dir)
+    try:
+        tmp_link.replace(state_dir / "latest")
+    except OSError:
+        tmp_link.unlink(missing_ok=True)
+        raise
+
+
+def run_look(xpv: str, url: str, shot: pathlib.Path) -> dict[str, object]:
+    started = time.monotonic()
+    try:
+        proc = subprocess.run(
+            [xpv, "look", url, "--format", "json", "--screenshot", str(shot)],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        return {
+            "error": f"xpv look timed out after {exc.timeout}s",
+            "rc": -1,
+            "seconds": time.monotonic() - started,
+        }
+    except OSError as exc:
+        return {
+            "error": f"xpv look failed to launch: {exc}",
+            "rc": -1,
+            "seconds": time.monotonic() - started,
+        }
     elapsed = time.monotonic() - started
     if proc.returncode != 0:
-        return {"error": proc.stderr.strip()[-400:], "rc": proc.returncode, "seconds": elapsed}
-    report = json.loads(proc.stdout)
+        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+        return {"error": detail[-400:], "rc": proc.returncode, "seconds": elapsed}
+    try:
+        report = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        snippet = proc.stdout.strip()[-300:]
+        return {
+            "error": f"xpv look emitted invalid JSON ({exc}): {snippet}",
+            "rc": proc.returncode,
+            "seconds": elapsed,
+        }
+    if not isinstance(report, dict):
+        return {
+            "error": f"xpv look emitted non-object JSON ({type(report).__name__})",
+            "rc": proc.returncode,
+            "seconds": elapsed,
+        }
     report["seconds"] = elapsed
     return report
 
@@ -195,9 +264,9 @@ def print_lab(summary: dict) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("--base", default=os.environ.get("XPV_LAB_BASE", "http://127.0.0.1:3023"))
-    ap.add_argument("--xpv", default=os.environ.get("XPV_BIN", "target/release/xpv"))
+    ap.add_argument("--xpv", default=default_xpv_bin())
     ap.add_argument("--docs", type=int, default=3, help="api pages per subpackage (0 skips docs)")
     ap.add_argument("--no-lab", action="store_true")
     ap.add_argument("--only", default="", help="keep pages whose path contains this text")
@@ -209,8 +278,7 @@ def main() -> int:
         pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state"))
         / "xpv-lab"
     )
-    run_dir = state_dir / time.strftime("%Y%m%dT%H%M%S")
-    (run_dir / "shots").mkdir(parents=True, exist_ok=True)
+    run_dir = make_unique_run_dir(state_dir)
 
     docs = sample_docs(sitemap_paths(base), args.docs) if args.docs > 0 else []
     cases: list[dict] = []
@@ -233,21 +301,21 @@ def main() -> int:
         for fut in concurrent.futures.as_completed(futures):
             results[futures[fut]] = fut.result()
 
-    out = {"base": base, "xpv": args.xpv}
+    out: dict[str, object] = {"base": base, "xpv": args.xpv}
     if docs:
-        out["docs"] = score_docs({p: results[p] for p in docs})
-        print_docs(out["docs"])
+        docs_summary = score_docs({p: results[p] for p in docs})
+        out["docs"] = docs_summary
+        print_docs(docs_summary)
     if cases:
-        out["lab"] = score_lab(cases, results)
-        print_lab(out["lab"])
+        lab_summary = score_lab(cases, results)
+        out["lab"] = lab_summary
+        print_lab(lab_summary)
     (run_dir / "summary.json").write_text(json.dumps(out, indent=2))
     (run_dir / "reports.json").write_text(json.dumps(results))
-    latest = state_dir / "latest"
-    if latest.is_symlink() or latest.exists():
-        latest.unlink()
-    latest.symlink_to(run_dir)
+    update_latest_symlink(state_dir, run_dir)
     print(f"\nwrote {run_dir}/summary.json")
-    return 0
+    has_errors = any("error" in r for r in results.values())
+    return 1 if has_errors else 0
 
 
 if __name__ == "__main__":

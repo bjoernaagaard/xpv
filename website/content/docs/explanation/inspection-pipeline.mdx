@@ -10,7 +10,7 @@ flowchart LR
     A["Target file or URL"] --> B["Render harness"]
     A --> G["Python or TypeScript AST"] --> H["AstFacts"] --> E
     B --> C["Headless Chrome CDP"]
-    C --> D["probe_hook + probe_facts"]
+    C --> D["probe_hook.js + probe.js + probe_facts.js"]
     D --> I["DomView"] --> E["Rule evaluation"]
     E --> F["LookReport JSON"]
     C --> J["PNG screenshot"]

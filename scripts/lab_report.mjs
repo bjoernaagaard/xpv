@@ -1,37 +1,78 @@
 // Render the xpv lab progress site: crisp 2x figure screenshots plus a finding x backend matrix.
 // Usage: node scripts/lab_report.mjs [--run <dir>] [--base <url>] [--out <dir>] [--tabs <n>]
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+
+const STATE = join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "xpv-lab");
+const DEFAULT_BASE = process.env.XPV_LAB_BASE || "http://127.0.0.1:3023";
+const DEFAULT_OUT = process.env.XPV_LAB_REPORT_OUT || join(STATE, "report");
 
 const { values: opts } = parseArgs({
   options: {
     run: { type: "string" },
-    base: { type: "string", default: "http://127.0.0.1:3091" },
-    out: { type: "string", default: "/home/bsa/src/scikit-power/website/public/lab/report" },
+    base: { type: "string", default: DEFAULT_BASE },
+    out: { type: "string", default: DEFAULT_OUT },
     tabs: { type: "string", default: "6" },
   },
 });
 const BASE = opts.base.replace(/\/$/, "");
 const OUT = resolve(opts.out);
-const TABS = Number(opts.tabs);
+const TABS = Math.max(1, Number(opts.tabs) || 6);
 const QUIET_MS = 500;
 const QUIET_CAP_MS = 10_000;
+const TAB_TIMEOUT_MS = 30_000;
 const PAD = 16;
 
-const STATE = join(homedir(), ".local/state/xpv-lab");
 const BACKENDS = ["vega-svg", "vega-canvas", "plotly", "echarts", "observable-plot", "matplotlib-svg", "matplotlib-png", "great-tables", "html-table"];
+const RUN_DIR_RE = /^\d{8}T\d{6}(?:-\d+-\d+)?$/;
+
+function isExecutableFile(candidate) {
+  try {
+    accessSync(candidate, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Resolves the Chrome binary from XPV_CHROME, PATH, or mise chrome-for-testing fallback. */
+function resolveChromeBinary() {
+  if (process.env.XPV_CHROME?.trim()) return process.env.XPV_CHROME.trim();
+  const pathDirs = (process.env.PATH || "").split(delimiter).filter(Boolean);
+  for (const name of ["chrome", "google-chrome", "chromium", "chromium-browser"]) {
+    for (const dir of pathDirs) {
+      const full = join(dir, name);
+      if (isExecutableFile(full)) return full;
+    }
+  }
+  const miseData = process.env.MISE_DATA_DIR || join(homedir(), ".local/share/mise");
+  const miseChrome = join(miseData, "installs/http-chrome-for-testing/latest/chrome-linux64/chrome");
+  if (isExecutableFile(miseChrome)) return miseChrome;
+  return "chrome";
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, fail) => {
+      timer = setTimeout(() => fail(new Error(`lab_report: ${label} timed out after ${ms}ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 // Newest run that scored every page in the live manifest; filtered (partial) runs only as a fallback.
 async function newestLabRun() {
-  const res = await fetch(`${BASE}/lab/manifest.json`);
+  const res = await fetch(`${BASE}/lab/manifest.json`, { signal: AbortSignal.timeout(15_000) });
   const text = await res.text();
   if (!res.ok || !text.trim()) throw new Error(`lab_report: ${BASE}/lab/manifest.json returned HTTP ${res.status} with ${text.length} bytes; is the lab being rebuilt?`);
   const manifest = JSON.parse(text);
   const live = new Set(manifest.cases.map((c) => c.path));
-  const runs = readdirSync(STATE).filter((d) => /^\d{8}T\d{6}$/.test(d)).sort().reverse();
+  if (!existsSync(STATE)) throw new Error(`lab_report: state directory ${STATE} does not exist; run \`mise run lab\` first`);
+  const runs = readdirSync(STATE).filter((d) => RUN_DIR_RE.test(d)).sort().reverse();
   let partial = null;
   for (const d of runs) {
     const file = join(STATE, d, "summary.json");
@@ -53,20 +94,22 @@ const summary = JSON.parse(readFileSync(join(RUN, "summary.json"), "utf8"));
 if (!summary.lab) throw new Error(`lab_report: ${RUN}/summary.json has no "lab" key`);
 const reports = JSON.parse(readFileSync(join(RUN, "reports.json"), "utf8"));
 const cases = summary.lab.cases;
-const slug = (path) => path.replace(/^\/|\/$/g, "").replaceAll("/", "-");
+const slug = (path) => path.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "home";
 
 // ---------- headless Chrome over CDP ----------
 
 async function launchChrome() {
+  const chromeBin = resolveChromeBinary();
   const dir = mkdtempSync(join(tmpdir(), "xpv-lab-report-"));
-  const proc = spawn("chrome", ["--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars",
+  const proc = spawn(chromeBin, ["--headless=new", "--disable-gpu", "--no-sandbox", "--hide-scrollbars",
     "--remote-debugging-port=0", `--user-data-dir=${dir}`, "about:blank"], { stdio: "ignore" });
   const portFile = join(dir, "DevToolsActivePort");
   await new Promise((ok, fail) => {
     const started = Date.now();
+    proc.once("error", (err) => fail(new Error(`lab_report: failed to spawn ${chromeBin}: ${err.message}`)));
     const check = () => {
       if (existsSync(portFile) && readFileSync(portFile, "utf8").includes("\n")) return ok();
-      if (proc.exitCode !== null || Date.now() - started > 20_000) return fail(new Error("lab_report: chrome did not open a DevTools port"));
+      if (proc.exitCode !== null || Date.now() - started > 20_000) return fail(new Error(`lab_report: chrome (${chromeBin}) did not open a DevTools port`));
       setTimeout(check, 50);
     };
     check();
@@ -86,6 +129,12 @@ function connect(url) {
   let id = 0;
   const pending = new Map();
   const listeners = new Set();
+  const abortAll = (err) => {
+    for (const { fail } of pending.values()) fail(err);
+    pending.clear();
+  };
+  ws.addEventListener("close", () => abortAll(new Error("lab_report: CDP socket closed")));
+  ws.addEventListener("error", () => abortAll(new Error("lab_report: CDP socket error")));
   ws.addEventListener("message", (m) => {
     const msg = JSON.parse(m.data);
     if (msg.id && pending.has(msg.id)) {
@@ -94,9 +143,39 @@ function connect(url) {
       if (msg.error) fail(new Error(`${msg.error.message} (${msg.error.code})`)); else ok(msg.result);
     } else for (const l of listeners) l(msg);
   });
-  const call = (method, params = {}) => new Promise((ok, fail) => { id += 1; pending.set(id, { ok, fail }); ws.send(JSON.stringify({ id, method, params })); });
-  const once = (method) => new Promise((ok) => { const l = (msg) => { if (msg.method === method) { listeners.delete(l); ok(msg.params); } }; listeners.add(l); });
-  const opened = new Promise((ok, fail) => { ws.addEventListener("open", ok); ws.addEventListener("error", fail); });
+  const call = (method, params = {}, timeoutMs = TAB_TIMEOUT_MS) =>
+    withTimeout(
+      new Promise((ok, fail) => {
+        id += 1;
+        pending.set(id, { ok, fail });
+        ws.send(JSON.stringify({ id, method, params }));
+      }),
+      timeoutMs,
+      `CDP ${method}`,
+    );
+  const once = (method, timeoutMs = TAB_TIMEOUT_MS) => {
+    let handler;
+    return withTimeout(
+      new Promise((ok) => {
+        handler = (msg) => {
+          if (msg.method === method) {
+            listeners.delete(handler);
+            ok(msg.params);
+          }
+        };
+        listeners.add(handler);
+      }),
+      timeoutMs,
+      `CDP event ${method}`,
+    ).finally(() => {
+      if (handler) listeners.delete(handler);
+    });
+  };
+  const opened = withTimeout(
+    new Promise((ok, fail) => { ws.addEventListener("open", ok); ws.addEventListener("error", fail); }),
+    TAB_TIMEOUT_MS,
+    "CDP socket open",
+  );
   return { opened, call, once, close: () => ws.close() };
 }
 
@@ -119,7 +198,11 @@ const BOUNDS_JS = `(() => {
 })()`;
 
 async function shoot(port, path) {
-  const target = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" })).json();
+  const targetRes = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, {
+    method: "PUT",
+    signal: AbortSignal.timeout(15_000),
+  });
+  const target = await targetRes.json();
   const page = connect(target.webSocketDebuggerUrl);
   await page.opened;
   try {
@@ -135,17 +218,19 @@ async function shoot(port, path) {
     const y = Math.max(0, Math.floor(b.y - PAD));
     const clip = { x, y, width: Math.ceil(b.x + b.w + PAD) - x, height: Math.ceil(b.y + b.h + PAD) - y, scale: 1 };
     const shot = await page.call("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip });
-    // scikit-power's build_lab.py wipes public/lab on rebuild, so recreate the folder per write.
     mkdirSync(join(OUT, "img"), { recursive: true });
     writeFileSync(join(OUT, "img", `${slug(path)}@2x.png`), Buffer.from(shot.data, "base64"));
     return { found: b.found };
   } finally {
     page.close();
-    await fetch(`http://127.0.0.1:${port}/json/close/${target.id}`);
+    await fetch(`http://127.0.0.1:${port}/json/close/${target.id}`, {
+      signal: AbortSignal.timeout(5_000),
+    }).catch(() => {});
   }
 }
 
 async function screenshotAll(paths) {
+  if (!paths.length) return { failures: [], missingFigure: [] };
   const chrome = await launchChrome();
   const failures = [];
   const missingFigure = [];
@@ -339,7 +424,13 @@ function indexPage() {
     const q = clean.filter((c) => c.backend === be);
     return `<td data-be="${esc(be)}" title="clean quiet ${count(q, "clean")}/${q.length}">${count(b, "hit")}/${b.length}<br><span class="meta">${pct(count(b, "hit"), b.length)}</span></td>`;
   }).join("");
-  const docs = summary.docs ? `<p class="meta">This run also scored ${Array.isArray(summary.docs.pages) ? summary.docs.pages.length : "the"} docs pages; see summary.json.</p>` : "";
+  const docsPageCount =
+    typeof summary.docs?.pages === "number"
+      ? summary.docs.pages
+      : Array.isArray(summary.docs?.pages)
+        ? summary.docs.pages.length
+        : "the";
+  const docs = summary.docs ? `<p class="meta">This run also scored ${docsPageCount} docs pages; see summary.json.</p>` : "";
   const script = `
 const rowsEl = [...document.querySelectorAll("table.m tbody tr")];
 const misses = document.getElementById("f-miss"), fas = document.getElementById("f-fa"), be = document.getElementById("f-be");
@@ -379,6 +470,7 @@ apply();`;
 const paths = cases.map((c) => c.path);
 for (const sub of ["img", "finding"]) rmSync(join(OUT, sub), { recursive: true, force: true });
 const { failures, missingFigure } = await screenshotAll(paths);
+mkdirSync(join(OUT, "img"), { recursive: true });
 mkdirSync(join(OUT, "finding"), { recursive: true });
 writeFileSync(join(OUT, "index.html"), indexPage());
 for (const row of rows) writeFileSync(join(OUT, "finding", `${row}.html`), findingPage(row));

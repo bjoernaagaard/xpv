@@ -1,8 +1,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { parse } from 'node-html-parser';
 
-const websiteDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const websiteDir = resolve(import.meta.dirname, '..');
 const outDir = join(websiteDir, 'out');
 const SKIP_DIRS = new Set(['_next', 'api', 'llms.mdx']);
 
@@ -20,31 +20,53 @@ function walkHtml(dir, acc = []) {
 }
 
 const htmlFiles = walkHtml(outDir);
+const parsedByFile = new Map();
 const idsByFile = new Map();
 
+function parseHtmlFile(filePath) {
+  let doc = parsedByFile.get(filePath);
+  if (!doc) {
+    doc = parse(readFileSync(filePath, 'utf8'));
+    parsedByFile.set(filePath, doc);
+  }
+  return doc;
+}
+
 function getIds(filePath) {
-  if (!idsByFile.has(filePath)) {
-    const html = readFileSync(filePath, 'utf8');
-    const ids = new Set();
-    for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
-      ids.add(m[1]);
+  let ids = idsByFile.get(filePath);
+  if (!ids) {
+    ids = new Set();
+    for (const el of parseHtmlFile(filePath).querySelectorAll('[id]')) {
+      const id = el.getAttribute('id');
+      if (id) ids.add(id);
     }
     idsByFile.set(filePath, ids);
   }
-  return idsByFile.get(filePath);
+  return ids;
 }
 
-function resolveTarget(pathname) {
-  const clean = decodeURIComponent(pathname).replace(/^\//, '');
+function resolveTarget(pathname, sourceFile) {
+  const decoded = decodeURIComponent(pathname);
+  const baseDir = decoded.startsWith('/') ? outDir : dirname(sourceFile);
+  const clean = decoded.replace(/^\//, '');
   const candidates = [
-    join(outDir, clean),
-    join(outDir, clean, 'index.html'),
-    join(outDir, `${clean}.html`),
+    join(baseDir, clean),
+    join(baseDir, clean, 'index.html'),
+    join(baseDir, `${clean}.html`),
   ];
   for (const c of candidates) {
     if (existsSync(c) && statSync(c).isFile()) return c;
   }
   return null;
+}
+
+function splitHref(raw) {
+  const hashIdx = raw.indexOf('#');
+  const beforeHash = hashIdx === -1 ? raw : raw.slice(0, hashIdx);
+  const hash = hashIdx === -1 ? '' : raw.slice(hashIdx + 1);
+  const queryIdx = beforeHash.indexOf('?');
+  const pathname = queryIdx === -1 ? beforeHash : beforeHash.slice(0, queryIdx);
+  return { pathname, hash };
 }
 
 let checked = 0;
@@ -57,30 +79,33 @@ for (const file of htmlFiles) {
     rel === '/404/index.html' ||
     rel === '/_not-found.html' ||
     rel === '/_not-found/index.html';
-  const html = readFileSync(file, 'utf8');
-  for (const m of html.matchAll(/(?<![a-zA-Z0-9_-])(?:href|src)="([^"]+)"/g)) {
-    const raw = m[1];
-    if (
-      !raw ||
-      raw.startsWith('http://') ||
-      raw.startsWith('https://') ||
-      raw.startsWith('mailto:') ||
-      raw.startsWith('data:') ||
-      raw.startsWith('javascript:')
-    ) {
-      continue;
-    }
-    checked++;
-    const [rawPath, rawHash] = raw.split('#');
-    const targetFile = rawPath ? resolveTarget(rawPath) : file;
-    if (!targetFile) {
-      broken.push(`${rel} -> ${raw} (missing target)`);
-      continue;
-    }
-    if (rawHash) {
-      if (isErrorPage && rawHash === 'nd-page') continue;
-      if (targetFile.endsWith('.html') && !getIds(targetFile).has(rawHash)) {
-        broken.push(`${rel} -> ${raw} (missing #${rawHash})`);
+  const doc = parseHtmlFile(file);
+  for (const el of doc.querySelectorAll('[href], [src]')) {
+    for (const attr of ['href', 'src']) {
+      const raw = el.getAttribute(attr);
+      if (
+        !raw ||
+        raw.startsWith('http://') ||
+        raw.startsWith('https://') ||
+        raw.startsWith('//') ||
+        raw.startsWith('mailto:') ||
+        raw.startsWith('data:') ||
+        raw.startsWith('javascript:')
+      ) {
+        continue;
+      }
+      checked++;
+      const { pathname, hash } = splitHref(raw);
+      const targetFile = pathname ? resolveTarget(pathname, file) : file;
+      if (!targetFile) {
+        broken.push(`${rel} -> ${raw} (missing target)`);
+        continue;
+      }
+      if (hash) {
+        if (isErrorPage && hash === 'nd-page') continue;
+        if (targetFile.endsWith('.html') && !getIds(targetFile).has(hash)) {
+          broken.push(`${rel} -> ${raw} (missing #${hash})`);
+        }
       }
     }
   }

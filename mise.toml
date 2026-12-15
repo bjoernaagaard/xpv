@@ -23,7 +23,7 @@ run = "hk fix --all"
 description = "Build the Fumadocs documentation site into website/out/"
 run = """
 set -euo pipefail
-if [ -z "${XPV_CHROME:-}" ] && ! chrome --version >/dev/null 2>&1; then
+if [ -z "${XPV_CHROME:-}" ] && ! command -v chrome >/dev/null 2>&1; then
   CHROME_CANDIDATE="${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs/http-chrome-for-testing/latest/chrome-linux64/chrome"
   if [ -x "$CHROME_CANDIDATE" ]; then
     export XPV_CHROME="$CHROME_CANDIDATE"
@@ -36,7 +36,20 @@ npm run build
 
 [tasks.fidelity]
 description = "Falsify book-to-enforcement fidelity with boundary tables of real xpv look runs (needs Chrome)"
-run = 'cargo build --quiet --bin xpv && uv run --script scripts/fidelity.py "$@"'
+run = """
+set -euo pipefail
+BIN="${XPV_BIN:-${CARGO_TARGET_DIR:-target}/debug/xpv}"
+if [ "${XPV_SKIP_BUILD:-0}" != "1" ] || [ ! -x "$BIN" ]; then
+  cargo build --quiet --bin xpv
+fi
+if [ -z "${XPV_CHROME:-}" ] && ! command -v chrome >/dev/null 2>&1; then
+  CHROME_CANDIDATE="${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs/http-chrome-for-testing/latest/chrome-linux64/chrome"
+  if [ -x "$CHROME_CANDIDATE" ]; then
+    export XPV_CHROME="$CHROME_CANDIDATE"
+  fi
+fi
+uv run --script scripts/fidelity.py "$@"
+"""
 
 [tasks.lab]
 description = "Score xpv look against the served scikit-power docs and its /lab/ cases (XPV_LAB_BASE overrides the site)"
