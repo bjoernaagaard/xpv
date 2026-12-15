@@ -103,12 +103,14 @@ impl NavigationState {
 impl PageSession {
     /// Chrome writes the browser WebSocket path below the ephemeral port.
     pub(super) fn attach(guard: &mut ChromeGuard) -> Result<Self> {
-        let endpoint = guard.profile_dir().join("DevToolsActivePort");
+        let endpoint = guard.profile_dir.path().join("DevToolsActivePort");
         let deadline = Instant::now() + ATTACH_TIMEOUT;
         let mut last_connect_err = None;
         loop {
             if let Some(status) = guard.child.try_wait()? {
-                bail!("xpv cdp headless Chrome exited early with status {status}");
+                bail!(
+                    "xpv cdp headless Chrome exited early with status {status}. If sandboxing is unavailable in a trusted environment, set XPV_CHROME_NO_SANDBOX=1"
+                );
             }
             if let Ok(contents) = fs::read_to_string(&endpoint)
                 && let Some((port, path)) = contents.split_once('\n')
@@ -136,8 +138,8 @@ impl PageSession {
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
         // A single screenshot or DOM report can span many WebSocket frames.
         let config = WebSocketConfig::default()
-            .max_frame_size(None)
-            .max_message_size(None);
+            .max_frame_size(Some(256 << 20))
+            .max_message_size(Some(256 << 20));
         let url = format!("ws://127.0.0.1:{port}{path}");
         let (socket, _) = client_with_config(url, stream, Some(config))
             .context("xpv cdp browser WebSocket handshake failed")?;

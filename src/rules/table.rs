@@ -2,10 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use super::measurements::{
-    SOURCE_RE, TableContext, is_alphabetical, is_ordinal_label, is_value_sorted,
-};
+use super::measurements::{TableContext, is_alphabetical, is_ordinal_label, is_value_sorted};
 use super::outcome::{Outcome, Violation};
+use crate::facts::has_source_note;
 use crate::ir::Px;
 use crate::probe_metrics::MeasuredTable;
 
@@ -83,7 +82,7 @@ pub(super) fn table_missing_title(ctx: &TableContext<'_>) -> Outcome {
 pub(super) fn table_missing_source(ctx: &TableContext<'_>) -> Outcome {
     if !ctx.numeric_table {
         Outcome::NotApplicable
-    } else if ctx.table.notes.iter().any(|note| SOURCE_RE.is_match(note)) {
+    } else if ctx.table.notes.iter().any(|note| has_source_note(note)) {
         Outcome::Pass
     } else {
         Outcome::fail("numeric table without a source note")

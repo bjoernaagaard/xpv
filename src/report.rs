@@ -1,4 +1,4 @@
-//! Inspection requests, ranked defects, and the schema v1 look report.
+//! Typed inspection requests and CLI themes, ranked defects, and the schema v1 look report.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -8,11 +8,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{BookCatalog, Tier};
 use crate::compare::CompareReport;
-use crate::ir::{FindingId, RuleSource};
+use crate::ir::{FindingId, RuleSource, Viewport};
 use crate::probe_metrics::DomMetrics;
 
 /// Color theme emulated during headless Chrome rendering.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema, clap::ValueEnum,
+)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum RenderTheme {
     #[default]
@@ -34,7 +36,7 @@ impl RenderTheme {
 #[derive(Debug, Clone)]
 pub(crate) struct LookRequest {
     pub(crate) target: String,
-    pub(crate) viewport: String,
+    pub(crate) viewport: Viewport,
     pub(crate) theme: RenderTheme,
     pub(crate) screenshot: Option<PathBuf>,
     pub(crate) compare: Option<PathBuf>,
@@ -128,6 +130,9 @@ pub(crate) struct LookReport {
     pub(crate) theme: RenderTheme,
     pub(crate) screenshot_path: Option<String>,
     pub(crate) dom_metrics: Option<DomMetrics>,
+    /// Figure locations and errors from adapters or fact deserialization.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) probe_errors: Vec<String>,
     pub(crate) defects: Vec<VisualDefect>,
     /// Union of catalog finding IDs evaluated across this page and its figures.
     pub(crate) applied_rules: Vec<FindingId>,

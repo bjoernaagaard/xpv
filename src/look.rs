@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
@@ -16,14 +16,14 @@ use crate::catalog::{BookCatalog, RuleMode, Tier, Workflow};
 use crate::cdp::render_and_probe;
 use crate::compare::compare_pngs;
 use crate::harness::prepare_target;
-use crate::ir::{FindingId, Viewport};
+use crate::ir::FindingId;
 use crate::probe_metrics::DomMetrics;
 use crate::report::{
     ChecklistItem, LookReport, LookRequest, LookSummary, RuleCoverage, VisualDefect, sort_defects,
     summarize_defects,
 };
 use crate::rules::{evaluate_ast_facts, evaluate_dom};
-use crate::target_io::{ensure_parent_dir, is_http_url, unique_temp_path};
+use crate::target_io::{TargetKind, ensure_parent_dir, is_http_url};
 
 /// Target number of checklist items when wrong-tier questions do not already exceed it.
 const CHECKLIST_LEN: usize = 12;
@@ -44,14 +44,13 @@ struct SessionLogEntry<'a> {
 /// Executes full `xpv look` inspection and returns the structured `LookReport`.
 pub(crate) fn inspect_visual_target(request: LookRequest) -> Result<LookReport> {
     let catalog = BookCatalog::load_embedded()?;
-    let viewport = request.viewport.parse::<Viewport>()?;
 
     let (mut defects, mut applied_set) = collect_static_defects(&request.target, catalog)?;
     let static_applied = !applied_set.is_empty();
     let (dom_metrics, screenshot_path, evaluated) = if request.static_only {
         (None, None, static_applied)
     } else {
-        let (mut metrics, shot_path) = render_target_and_save(&request, viewport)?;
+        let (mut metrics, shot_path) = render_target_and_save(&request)?;
         let (dom_defects, dom_applied) = evaluate_dom(&mut metrics, catalog);
         defects.extend(dom_defects);
         let rendered_applied = !dom_applied.is_empty();
@@ -76,13 +75,22 @@ pub(crate) fn inspect_visual_target(request: LookRequest) -> Result<LookReport> 
             evaluated,
         },
     );
+    let probe_errors = dom_metrics
+        .iter()
+        .flat_map(|m| &m.figures)
+        .filter_map(|figure| {
+            let error = figure.facts.as_ref()?.error.as_ref()?;
+            Some(format!("{}: {error}", figure.location()))
+        })
+        .collect();
     let report = LookReport {
         schema_version: 1,
         target: request.target,
-        viewport: request.viewport,
+        viewport: request.viewport.to_string(),
         theme: request.theme,
         screenshot_path,
         dom_metrics,
+        probe_errors,
         defects,
         applied_rules: applied_set.into_iter().collect(),
         summary,
@@ -112,35 +120,25 @@ fn collect_static_defects(
     if !path.is_file() {
         bail!("xpv look target is not a file: {target}");
     }
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(str::to_ascii_lowercase);
-    let lower = match ext.as_deref() {
-        Some("py") => lower_python_source,
-        Some("ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs") => {
-            lower_typescript_source
-        }
-        _ => return Ok((Vec::new(), BTreeSet::new())),
+    let lower = match TargetKind::from_path(path) {
+        TargetKind::Python => lower_python_source,
+        TargetKind::Node | TargetKind::Jsx => lower_typescript_source,
+        TargetKind::Image(_) | TargetKind::Document => return Ok((Vec::new(), BTreeSet::new())),
     };
     let source = fs::read_to_string(path)
         .with_context(|| format!("xpv look failed to read source file {}", path.display()))?;
     Ok(evaluate_ast_facts(lower(path, &source), catalog))
 }
 
-fn render_target_and_save(
-    request: &LookRequest,
-    viewport: Viewport,
-) -> Result<(DomMetrics, String)> {
-    let shot_path = request
-        .screenshot
-        .clone()
-        .unwrap_or_else(|| default_screenshot_path(&request.target));
+fn render_target_and_save(request: &LookRequest) -> Result<(DomMetrics, String)> {
     if let Some(before) = &request.compare {
         if !before.is_file() {
             bail!("xpv look requires a prior PNG at {}", before.display());
         }
-        if shot_path.try_exists()? && same_file::is_same_file(before, &shot_path)? {
+        if let Some(path) = &request.screenshot
+            && path.try_exists()?
+            && same_file::is_same_file(before, path)?
+        {
             bail!(
                 "xpv look comparison requires an unused screenshot path distinct from {}",
                 before.display()
@@ -150,17 +148,20 @@ fn render_target_and_save(
     let prepared = prepare_target(&request.target)?;
     let rendered = render_and_probe(
         &prepared.url,
-        viewport.width,
-        viewport.height,
+        request.viewport.width,
+        request.viewport.height,
         request.theme,
     )?;
-    ensure_parent_dir(&shot_path)?;
-    fs::write(&shot_path, &rendered.png_bytes).with_context(|| {
-        format!(
-            "xpv look failed to write screenshot {}",
-            shot_path.display()
-        )
-    })?;
+    let shot_path = if let Some(path) = &request.screenshot {
+        ensure_parent_dir(path)?;
+        fs::write(path, &rendered.png_bytes)
+            .with_context(|| format!("xpv look failed to write screenshot {}", path.display()))?;
+        path.clone()
+    } else {
+        let mut file = default_screenshot(&request.target)?;
+        file.write_all(&rendered.png_bytes)?;
+        file.keep()?.1
+    };
     Ok((rendered.metrics, shot_path.display().to_string()))
 }
 
@@ -181,7 +182,7 @@ fn build_checklist(dom_metrics: Option<&DomMetrics>, catalog: &BookCatalog) -> V
     let mut seen = BTreeSet::new();
     let mut rules: Vec<_> = std::iter::once(wf)
         .chain(multi_view.then_some(Workflow::Views))
-        .flat_map(|w| catalog.filter_rules(Some(w.as_str()), None, None))
+        .flat_map(|w| catalog.filter_rules(Some(w), None, None))
         .filter(|r| {
             matches!(r.mode, RuleMode::Judgment | RuleMode::Hybrid) && seen.insert(r.id.as_str())
         })
@@ -197,7 +198,7 @@ fn build_checklist(dom_metrics: Option<&DomMetrics>, catalog: &BookCatalog) -> V
             principle: r.principle.clone(),
             text: r.text.clone(),
             look: r.look.clone(),
-            citation: catalog.short_citation(&r.id),
+            citation: catalog.short_citation(r),
         })
         .collect()
 }
@@ -222,7 +223,9 @@ fn append_session_entry(path: &Path, report: &LookReport) -> Result<()> {
         .append(true)
         .open(path)
         .with_context(|| format!("xpv look failed to open session log {}", path.display()))?;
-    writeln!(file, "{}", serde_json::to_string(&entry)?)?;
+    let mut line = serde_json::to_vec(&entry)?;
+    line.push(b'\n');
+    file.write_all(&line)?;
     Ok(())
 }
 
@@ -244,7 +247,7 @@ fn sanitize_filename_stem(raw: &str) -> String {
     sanitized.trim_end_matches('-').to_owned()
 }
 
-fn default_screenshot_path(target: &str) -> PathBuf {
+fn default_screenshot(target: &str) -> std::io::Result<tempfile::NamedTempFile> {
     let raw_stem = if is_http_url(target) {
         target
             .split_once("://")
@@ -262,7 +265,10 @@ fn default_screenshot_path(target: &str) -> PathBuf {
     } else {
         sanitized.as_str()
     };
-    unique_temp_path(stem, ".xpv.png")
+    tempfile::Builder::new()
+        .prefix(&format!("{stem}-"))
+        .suffix(".xpv.png")
+        .tempfile()
 }
 
 #[cfg(test)]

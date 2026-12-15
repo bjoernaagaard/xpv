@@ -4,6 +4,36 @@
 
 use std::fmt;
 
+use schemars::JsonSchema;
+use serde::Serialize;
+
+pub(crate) const WCAG_AA_NORMAL: f64 = 4.5;
+pub(crate) const WCAG_AA_LARGE: f64 = 3.0;
+pub(crate) const WCAG_AAA_NORMAL: f64 = 7.0;
+
+#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum WcagLevel {
+    Fail,
+    AaLargeOrUi,
+    AaNormal,
+    AaaNormal,
+}
+
+impl WcagLevel {
+    pub(crate) fn for_ratio(ratio: f64) -> Self {
+        if ratio >= WCAG_AAA_NORMAL {
+            Self::AaaNormal
+        } else if ratio >= WCAG_AA_NORMAL {
+            Self::AaNormal
+        } else if ratio >= WCAG_AA_LARGE {
+            Self::AaLargeOrUi
+        } else {
+            Self::Fail
+        }
+    }
+}
+
 /// sRGB color with channels normalized to `0.0..=1.0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SrgbColor {
@@ -163,7 +193,7 @@ fn named_css_color(name: &str) -> Option<SrgbColor> {
 
 /// Parses `rgb`, `rgba`, `rrggbb` or `rrggbbaa` hex digits into sRGB plus alpha.
 fn parse_hex(hex: &str) -> Option<(SrgbColor, f64)> {
-    if !hex.is_ascii() {
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let channel = |i: usize, width: usize| -> Option<f64> {

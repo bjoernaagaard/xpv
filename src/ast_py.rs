@@ -10,7 +10,7 @@ use ast_grep_core::AstGrep;
 use ast_grep_core::tree_sitter::StrDoc;
 use ast_grep_language::SupportLang;
 
-use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, ValueAxis, is_source_label};
+use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, ValueAxis, has_source_note};
 
 type Node<'a> = ast_grep_core::Node<'a, StrDoc<SupportLang>>;
 
@@ -463,12 +463,7 @@ impl PyLowerer {
         {
             self.push(line, AstSignalKind::DynamitePlot);
         }
-        if call.is_method("tab_source_note")
-            || call
-                .kwarg("caption")
-                .and_then(|v| string_value(&v))
-                .is_some_and(|s| !s.trim().is_empty())
-        {
+        if call.is_method("tab_source_note") {
             self.has_source_note = true;
         }
         if call.canon.as_deref().is_some_and(|c| {
@@ -486,7 +481,7 @@ impl PyLowerer {
             return;
         };
         let lower = content.trim().to_ascii_lowercase();
-        if is_source_label(&content) {
+        if has_source_note(&content) {
             self.has_source_note = true;
         }
         if RAINBOW.contains(&lower.as_str()) {
@@ -642,7 +637,7 @@ mod tests {
     use crate::rules::tests::finding_count;
 
     #[test]
-    fn signed_numeric_literal_boundaries() {
+    fn python_signed_numeric_literal_boundaries() {
         for (input, expected) in [
             ("-1_000", Some(-1000.0)),
             ("+1_000", Some(1000.0)),
@@ -731,6 +726,16 @@ mod tests {
             ("plt.title('sOuRcE: survey')", MissingSource, 0),
             ("plt.title('data:image/png')", MissingSource, 1),
             ("plt.title('metadata: survey')", MissingSource, 1),
+            (
+                "plt.title('Report', caption='metadata: survey')",
+                MissingSource,
+                1,
+            ),
+            (
+                "plt.title('Report', caption='Data by ONS')",
+                MissingSource,
+                0,
+            ),
         ] {
             let facts = lower_python_source(Path::new("chart.py"), source);
             assert_eq!(finding_count(facts, rule), expected, "{source}");

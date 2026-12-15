@@ -82,9 +82,9 @@ pub(crate) enum AstSignalKind {
 }
 
 /// Match source notes in mixed-case text while excluding `data:image/png` and `metadata:`.
-pub(crate) fn is_source_label(text: &str) -> bool {
+pub(crate) fn has_source_note(text: &str) -> bool {
     static LABEL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?:^|[^a-zA-Z0-9])(?i-u:sources?|data|notes?):(?:\s|$)")
+        Regex::new(r"(?i)\b(?:(?:sources?|data|notes?):\s|source[sd]?(?:[^\w:]|$)|(?:data\s+(?:from|by)|courtesy|based\s+on)\b)")
             .expect("valid source label regex")
     });
     LABEL.is_match(text)
@@ -191,12 +191,18 @@ mod tests {
             ("(SoUrCeS: survey)", true),
             ("Note: y", true),
             ("Data: archive", true),
+            ("Data from survey", true),
+            ("Data by A", true),
+            ("Courtesy of A", true),
+            ("Based on estimates", true),
+            ("Sourced from A", true),
+            ("resource: archive", false),
             ("data:image/png", false),
             ("metadata: x", false),
             ("source:X", false),
             ("", false),
         ] {
-            assert_eq!(super::is_source_label(text), expected, "{text:?}");
+            assert_eq!(super::has_source_note(text), expected, "{text:?}");
         }
     }
 }

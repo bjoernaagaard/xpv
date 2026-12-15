@@ -14,6 +14,7 @@ use serde::Serialize;
 use crate::catalog::BookCatalog;
 use crate::init::{bundled_starters, find_starter};
 use crate::ir::{DEFAULT_VIEWPORT, Viewport};
+use crate::target_io::SUPPORTED_TARGETS_HINT;
 
 use super::{
     STATIC_CACHE_TTL_MS, internal_error, invalid_params, mcp_message, starter_libraries,
@@ -201,7 +202,7 @@ pub(super) fn list_prompts() -> ListPromptsResult {
             Some(vec![
                 PromptArgument::new("target")
                     .with_title("Visual Target")
-                    .with_description("Local file (.html, .py, .tsx, .ts, .png) or http(s):// URL.")
+                    .with_description(SUPPORTED_TARGETS_HINT)
                     .with_required(true),
                 PromptArgument::new("viewport")
                     .with_title("Viewport")

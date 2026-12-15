@@ -1,18 +1,22 @@
-//! Target rendering harness turning `.py`, `.ts`/`.tsx`/`.js`/`.mjs`/`.jsx`, `.png`, `.svg`,
-//! `.html`, or `http(s)://` URLs into a URL ready for headless Chrome CDP inspection.
+//! Prepare a local document, image, script, or HTTP URL for headless Chrome.
 
 use std::borrow::Cow;
 use std::fs;
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::io::{Read, Write as _};
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
-use crate::target_io::{is_http_url, unique_temp_path};
+use crate::target_io::{TargetKind, is_http_url, read_inline_image};
+
+const MAX_SCRIPT_OUTPUT: u64 = 64 * 1024 * 1024;
+const MAX_EMBEDDED_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 
 /// Maximum runtime for a `.py`/`.ts`/`.js`/`.mjs` harness subprocess before it is killed.
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -76,15 +80,7 @@ fn escape_html(raw: &str) -> String {
 #[derive(Debug)]
 pub(crate) struct PreparedTarget {
     pub(crate) url: String,
-    temp_file: Option<PathBuf>,
-}
-
-impl Drop for PreparedTarget {
-    fn drop(&mut self) {
-        if let Some(path) = &self.temp_file {
-            let _ = fs::remove_file(path);
-        }
-    }
+    _temp_file: Option<tempfile::NamedTempFile>,
 }
 
 const PY_RENDER_SHIM: &str = r#"
@@ -173,30 +169,29 @@ pub(crate) fn prepare_target(target: &str) -> Result<PreparedTarget> {
     if is_http_url(target) {
         return Ok(PreparedTarget {
             url: target.to_string(),
-            temp_file: None,
+            _temp_file: None,
         });
     }
     let abs = fs::canonicalize(Path::new(target))
         .with_context(|| format!("target path does not exist: {target}"))?;
-    let ext = abs
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(str::to_ascii_lowercase);
-
-    match ext.as_deref() {
-        Some("png" | "jpg" | "jpeg" | "webp") => {
-            let img_url = path_to_file_url(&abs);
+    match TargetKind::from_path(&abs) {
+        TargetKind::Image(mime) => {
+            // A separate file:// origin would taint the probe's pixel canvas.
+            let img_url = match read_inline_image(&abs, MAX_EMBEDDED_IMAGE_BYTES)? {
+                Some(bytes) => format!("data:image/{mime};base64,{}", STANDARD.encode(bytes)),
+                None => escape_html(&path_to_file_url(&abs)),
+            };
             let html = format!(
                 "<!doctype html><html><body style='margin:0;background:#fff'><img src=\"{img_url}\" style='display:block;max-width:100%'/></body></html>",
             );
             write_temp_html("img", &html)
         }
-        Some("py") => render_script(&abs, PYTHON_HARNESS),
-        Some("js" | "mjs" | "cjs" | "ts" | "mts" | "cts") => render_script(&abs, NODE_HARNESS),
-        Some("tsx" | "jsx") => render_tsx_preview(&abs),
-        _ => Ok(PreparedTarget {
+        TargetKind::Python => render_script(&abs, PYTHON_HARNESS),
+        TargetKind::Node => render_script(&abs, NODE_HARNESS),
+        TargetKind::Jsx => render_tsx_preview(&abs),
+        TargetKind::Document => Ok(PreparedTarget {
             url: path_to_file_url(&abs),
-            temp_file: None,
+            _temp_file: None,
         }),
     }
 }
@@ -234,26 +229,38 @@ fn wrap_if_fragment(content: &str) -> String {
 }
 
 fn write_temp_html(prefix: &str, html: &str) -> Result<PreparedTarget> {
-    let path = unique_temp_path(&format!("xpv-{prefix}"), ".html");
-    if let Err(err) = fs::write(&path, html) {
-        let _ = fs::remove_file(&path);
-        return Err(err)
-            .with_context(|| format!("failed to write temporary HTML {}", path.display()));
-    }
+    let mut file = tempfile::Builder::new()
+        .prefix(&format!("xpv-{prefix}-"))
+        .suffix(".html")
+        .tempfile()?;
+    file.write_all(html.as_bytes())
+        .context("failed to write temporary HTML")?;
     Ok(PreparedTarget {
-        url: path_to_file_url(&path),
-        temp_file: Some(path),
+        url: path_to_file_url(file.path()),
+        _temp_file: Some(file),
     })
 }
 
-fn spawn_pipe_reader<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<io::Result<Vec<u8>>> {
+fn spawn_pipe_reader(
+    pipe: impl Read + Send + 'static,
+    stream: &'static str,
+) -> impl FnOnce() -> Result<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut reader) = pipe {
-            reader.read_to_end(&mut buf)?;
+        let mut bytes = Vec::new();
+        let mut limited = pipe.take(MAX_SCRIPT_OUTPUT + 1);
+        let result = limited.read_to_end(&mut bytes).map(|_| bytes);
+        let _ = tx.send(result);
+    });
+    move || {
+        let bytes = rx.recv_timeout(Duration::from_secs(2)).with_context(|| {
+            format!("harness {stream} did not close; a background child may still hold it open")
+        })??;
+        if u64::try_from(bytes.len())? > MAX_SCRIPT_OUTPUT {
+            bail!("harness {stream} exceeds {MAX_SCRIPT_OUTPUT} bytes");
         }
-        Ok(buf)
-    })
+        Ok(bytes)
+    }
 }
 
 fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Result<Option<ExitStatus>> {
@@ -273,7 +280,8 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Result<Option<Exit
 
 fn render_script(path: &Path, harness: ScriptHarness) -> Result<PreparedTarget> {
     let mut cmd = Command::new(harness.runtime);
-    cmd.args(harness.args)
+    cmd.env_remove("XPV_MCP_AUTH_TOKEN")
+        .args(harness.args)
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -288,15 +296,17 @@ fn render_script(path: &Path, harness: ScriptHarness) -> Result<PreparedTarget> 
             path.display()
         )
     })?;
-    let stdout_handle = spawn_pipe_reader(child.stdout.take());
-    let stderr_handle = spawn_pipe_reader(child.stderr.take());
+    let read_stdout = spawn_pipe_reader(
+        child.stdout.take().context("missing stdout pipe")?,
+        "stdout",
+    );
+    let read_stderr = spawn_pipe_reader(
+        child.stderr.take().context("missing stderr pipe")?,
+        "stderr",
+    );
     let status = wait_with_timeout(&mut child, SCRIPT_TIMEOUT)?;
-    let stdout = stdout_handle
-        .join()
-        .map_err(|_| anyhow::anyhow!("{} harness stdout reader panicked", harness.runtime))??;
-    let stderr = stderr_handle
-        .join()
-        .map_err(|_| anyhow::anyhow!("{} harness stderr reader panicked", harness.runtime))??;
+    let stdout = read_stdout()?;
+    let stderr = read_stderr()?;
 
     let Some(status) = status else {
         bail!(

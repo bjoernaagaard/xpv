@@ -20,7 +20,7 @@ use self::measurements::{ChartContext, ChromaticEntry, TableContext, extract_cat
 use self::outcome::{Outcome, PageCollector, RuleMeta, RuleResults, Violation};
 use self::registry::{RuleEval, rule_for};
 use crate::catalog::BookCatalog;
-use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, DomView};
+use crate::facts::{AstFacts, AstSignal, AstSignalKind, DomView};
 use crate::ir::{FigureKind, FindingId, RuleSource};
 use crate::probe_metrics::DomMetrics;
 use crate::report::{VisualDefect, dedup_defects, sort_defects};
@@ -66,7 +66,9 @@ fn evaluate_rendered_rules(dom: &DomView<'_>, state: &mut RuleResults<'_>) {
             {
                 tables.push((figure.location(), TableContext::new(table)));
             }
-        } else if let Some(facts) = &figure.facts {
+        } else if let Some(facts) = &figure.facts
+            && facts.error.is_none()
+        {
             charts.push((
                 figure.location(),
                 ChartContext::new(index, figure, facts, dom),
@@ -122,14 +124,10 @@ pub(crate) fn evaluate_ast_facts(
     }
 
     if ast.has_viz_or_table {
-        let measured = match ast.lang {
-            AstLang::Python => "no data source or caption annotation found",
-            AstLang::TypeScript => "no source note or figcaption found in component",
-        };
         let outcome = if ast.has_source_note {
             Outcome::Pass
         } else {
-            Outcome::fail(measured)
+            Outcome::fail("no source note")
         };
         results.record(
             RuleMeta {
@@ -190,6 +188,31 @@ pub(crate) mod tests {
         evaluate_ast_facts,
     };
     use serde_json::json;
+
+    #[test]
+    fn chart_probe_error_boundaries() {
+        let catalog = BookCatalog::load_embedded().expect("embedded catalog");
+        for (facts, evaluated) in [
+            (json!({}), true),
+            (json!({"error":"adapter failed"}), false),
+            (json!({"error":""}), false),
+        ] {
+            let mut metrics = chart_metrics(facts.clone());
+            let (defects, applied) = super::evaluate_dom(&mut metrics, catalog);
+            for id in [FindingId::MissingTitle, FindingId::MissingSource] {
+                assert_eq!(
+                    applied.contains(&id),
+                    evaluated,
+                    "{id} coverage for {facts}"
+                );
+                assert_eq!(
+                    defects.iter().any(|d| d.rule_id == id),
+                    evaluated,
+                    "{id} for {facts}"
+                );
+            }
+        }
+    }
 
     pub(crate) fn finding_count(facts: AstFacts, rule: FindingId) -> usize {
         assert!(

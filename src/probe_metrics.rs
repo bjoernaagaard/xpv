@@ -355,3 +355,32 @@ pub(crate) struct DomMetrics {
     pub(crate) palette_colors: Vec<MeasuredColor>,
     pub(crate) tables: Vec<MeasuredTable>,
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn lenient_facts_boundaries() {
+        for (raw, expected) in [
+            (json!(null), None),
+            (json!({}), Some(None)),
+            (
+                json!({"error":"adapter failed"}),
+                Some(Some("adapter failed")),
+            ),
+            (
+                json!({"axes":false}),
+                Some(Some("xpv figure facts did not parse")),
+            ),
+        ] {
+            let facts = super::lenient_facts(raw.clone()).expect("figure errors stay local");
+            let error = facts.as_ref().map(|f| {
+                f.error
+                    .as_deref()
+                    .map(|s| s.split_once(':').map_or(s, |(prefix, _)| prefix))
+            });
+            assert_eq!(error, expected, "{raw}");
+        }
+    }
+}

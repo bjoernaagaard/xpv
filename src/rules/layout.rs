@@ -6,12 +6,13 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::measurements::{ChartContext, SOURCE_RE, any_text, overlap_ratio};
+use super::measurements::{ChartContext, overlap_ratio};
 use super::outcome::{Outcome, PageCollector, Violation};
 use crate::color::{
-    SrgbColor, blend_over, contrast_ratio, oklab_distance, parse_css_color, parse_css_color_alpha,
+    SrgbColor, WCAG_AA_LARGE, WCAG_AA_NORMAL, blend_over, contrast_ratio, oklab_distance,
+    parse_css_color, parse_css_color_alpha,
 };
-use crate::facts::DomView;
+use crate::facts::{DomView, has_source_note};
 use crate::ir::{AxisDim, Contrast, Deg, FigureKind, MarkKind, Px, Ratio, RuleSource, ScaleKind};
 use crate::probe_metrics::{ChartFacts, MeasuredText, PageRect, VirtualText};
 
@@ -229,7 +230,7 @@ pub(super) fn missing_title(ctx: &ChartContext<'_>) -> Outcome {
         .figure
         .caption
         .as_deref()
-        .is_some_and(|c| !SOURCE_RE.is_match(c) || c.len() > 120);
+        .is_some_and(|c| !has_source_note(c) || c.len() > 120);
     if ctx
         .facts
         .title
@@ -244,7 +245,7 @@ pub(super) fn missing_title(ctx: &ChartContext<'_>) -> Outcome {
 }
 
 pub(super) fn missing_source(ctx: &ChartContext<'_>) -> Outcome {
-    if any_text(ctx.texts, &SOURCE_RE) {
+    if ctx.texts.iter().any(|text| has_source_note(text)) {
         Outcome::Pass
     } else {
         Outcome::fail("no source note")
@@ -438,9 +439,9 @@ fn check_contrast(
         background,
     ));
     let min_ratio = if is_large_scale_text(size, weight) {
-        Contrast(3.0)
+        Contrast(WCAG_AA_LARGE)
     } else {
-        Contrast(4.5)
+        Contrast(WCAG_AA_NORMAL)
     };
     if ratio >= min_ratio {
         return Outcome::Pass;

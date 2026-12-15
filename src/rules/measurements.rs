@@ -79,11 +79,6 @@ static MONTH_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("month regex")
 });
 
-pub(super) static SOURCE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bsource[sd]?\b|\bdata (from|by)\b|\bdata:|\bcourtesy\b|\bbased on\b")
-        .expect("source regex")
-});
-
 pub(super) static CURRENCY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(eur|usd|gbp|nok|sek|dkk|chf|euros?|dollars?|pounds?)\b|[€$£]")
         .expect("currency regex")

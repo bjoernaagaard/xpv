@@ -197,12 +197,14 @@ fn canonicalize_allowing_missing(path: &Path) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{ProjectRoot, file_uri_to_dir, fs};
-    use crate::target_io::unique_temp_path;
 
     #[test]
     fn local_directory_uri_boundaries() {
-        let dir = unique_temp_path("xpv uri", "");
-        fs::create_dir(&dir).expect("create URI fixture");
+        let fixture = tempfile::Builder::new()
+            .prefix("xpv uri")
+            .tempdir()
+            .expect("URI fixture");
+        let dir = fixture.path();
         let path = dir
             .to_string_lossy()
             .replace('\\', "/")
@@ -217,22 +219,22 @@ mod tests {
         ] {
             let uri = format!("{prefix}{path}");
             assert_eq!(
-                file_uri_to_dir(&uri).as_ref(),
-                accepted.then_some(&dir),
+                file_uri_to_dir(&uri).as_deref(),
+                accepted.then_some(dir),
                 "{uri}"
             );
         }
-        fs::remove_dir(dir).expect("remove URI fixture");
     }
 
     #[test]
     fn project_path_boundaries() {
-        let dir = unique_temp_path("xpv-root", "");
-        fs::create_dir(&dir).expect("create root fixture");
+        let fixture = tempfile::tempdir().expect("root fixture");
+        let dir = fixture.path().join("project");
+        fs::create_dir(&dir).expect("project directory");
         let root = ProjectRoot::at(&dir).expect("fixture root");
         fs::write(dir.join("chart.png"), []).expect("existing file");
         #[cfg(unix)]
-        std::os::unix::fs::symlink(unique_temp_path("outside", ".png"), dir.join("dangling"))
+        std::os::unix::fs::symlink(fixture.path().join("absent.png"), dir.join("dangling"))
             .expect("dangling link");
         for (raw, expected) in [
             ("chart.png", Some("chart.png")),
@@ -250,6 +252,5 @@ mod tests {
                 "{raw}"
             );
         }
-        fs::remove_dir_all(dir).expect("remove root fixture");
     }
 }

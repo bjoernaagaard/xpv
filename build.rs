@@ -1,7 +1,7 @@
 //! Build script that generates the closed `FindingId` enum from `catalog/present.yml`
 //! so Rust enforces compile-time parity between catalog findings and rule implementations.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::error::Error;
 use std::fmt::Write as _;
@@ -13,13 +13,27 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 struct Catalog {
+    books: BTreeMap<String, Book>,
     questions: Vec<Question>,
     findings: Vec<Finding>,
 }
 
 #[derive(Deserialize)]
+struct Book {
+    short: String,
+}
+
+#[derive(Deserialize)]
 struct Question {
     id: String,
+    #[serde(default)]
+    sources: Vec<Source>,
+}
+
+#[derive(Deserialize)]
+struct Source {
+    book: String,
+    page: std::num::NonZeroU32,
 }
 
 #[derive(Deserialize)]
@@ -27,6 +41,7 @@ struct Finding {
     id: String,
     #[serde(default)]
     questions: Vec<String>,
+    cite: Option<Source>,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -47,10 +62,39 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 fn parse_finding_ids(catalog: &str) -> Result<Vec<String>, Box<dyn Error>> {
     let Catalog {
+        books,
         questions,
         findings,
     } = serde_saphyr::from_str(catalog)?;
-    let question_ids: BTreeSet<_> = questions.into_iter().map(|q| q.id).collect();
+    let check_source = |id: &str, source: &Source| {
+        if books
+            .get(&source.book)
+            .is_some_and(|book| !book.short.trim().is_empty())
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "catalog/present.yml '{id}' cites unknown or unlabeled book '{}' p.{}",
+                source.book, source.page
+            ))
+        }
+    };
+    let mut sourced = BTreeMap::new();
+    for question in questions {
+        for source in &question.sources {
+            check_source(&question.id, source)?;
+        }
+        if sourced
+            .insert(question.id.clone(), !question.sources.is_empty())
+            .is_some()
+        {
+            return Err(format!(
+                "duplicate question id '{}' in catalog/present.yml",
+                question.id
+            )
+            .into());
+        }
+    }
     let mut variants = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for finding in &findings {
@@ -68,10 +112,26 @@ fn parse_finding_ids(catalog: &str) -> Result<Vec<String>, Box<dyn Error>> {
             )
             .into());
         }
-        if !finding.questions.iter().any(|q| question_ids.contains(q)) {
+        let Some(primary) = finding.questions.first() else {
             return Err(
-                format!("catalog/present.yml finding '{id}' links no known question").into(),
+                format!("catalog/present.yml finding '{id}' has no primary question").into(),
             );
+        };
+        for question in &finding.questions {
+            if !sourced.contains_key(question) {
+                return Err(format!(
+                    "catalog/present.yml finding '{id}' links unknown question '{question}'"
+                )
+                .into());
+            }
+        }
+        if let Some(cite) = &finding.cite {
+            check_source(id, cite)?;
+        } else if !sourced[primary] {
+            return Err(format!(
+                "catalog/present.yml finding '{id}' has no citation or source on '{primary}'"
+            )
+            .into());
         }
     }
     Ok(findings.into_iter().map(|finding| finding.id).collect())

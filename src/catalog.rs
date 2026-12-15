@@ -27,6 +27,7 @@ static CATALOG: OnceLock<Result<BookCatalog, String>> = OnceLock::new();
     Deserialize,
     Serialize,
     JsonSchema,
+    clap::ValueEnum,
 )]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Tier {
@@ -84,22 +85,14 @@ pub(crate) struct FactMeta {
 }
 
 /// Presentation workflows used by the catalog and inspection checklist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, clap::ValueEnum,
+)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Workflow {
     Charts,
     Tables,
     Views,
-}
-
-impl Workflow {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Charts => "charts",
-            Self::Tables => "tables",
-            Self::Views => "views",
-        }
-    }
 }
 
 /// Whether answering a catalog question requires human judgment.
@@ -203,10 +196,7 @@ impl BookCatalog {
                 .map(|(i, rule)| (rule.id.clone(), i))
                 .collect();
             for (index, finding) in catalog.findings.iter().enumerate() {
-                let mut linked = finding
-                    .questions
-                    .iter()
-                    .filter_map(|q| catalog.rule_by_id.get(q).copied());
+                let mut linked = finding.questions.iter().map(|q| catalog.rule_by_id[q]);
                 let primary_rule = linked
                     .next()
                     .expect("build.rs validates each finding's question links");
@@ -234,7 +224,13 @@ impl BookCatalog {
 
     /// Resolves the canonical 19-book citation for a typed [`FindingId`].
     pub(crate) fn citation_for(&self, id: FindingId) -> String {
-        self.short_citation(id.as_str())
+        let finding = &self.finding_by_id[id.as_str()];
+        let source = self.findings[finding.index]
+            .cite
+            .as_ref()
+            .or_else(|| self.rules[finding.primary_rule].sources.first())
+            .expect("build.rs validates each finding's citation");
+        self.format_source(source)
     }
 
     /// Resolves a rule by question id or mechanical finding id.
@@ -247,34 +243,23 @@ impl BookCatalog {
         self.rules.get(index)
     }
 
-    /// Resolves a short citation string (e.g. `Tufte 2001 p.56`) for any rule or finding id.
-    pub(crate) fn short_citation(&self, id: &str) -> String {
-        if let Some(finding) = self.finding_by_id.get(id)
-            && let Some(cite) = &self.findings[finding.index].cite
-        {
-            return self.format_source(cite);
-        }
-        if let Some(rule) = self.find_rule(id)
-            && let Some(src) = rule.sources.first()
-        {
-            return self.format_source(src);
-        }
-        "Wilke 2019".to_string()
+    /// Short author-year label and page for a catalog question.
+    pub(crate) fn short_citation(&self, rule: &Rule) -> String {
+        rule.sources.first().map_or_else(
+            || format!("No source for {}", rule.id),
+            |src| self.format_source(src),
+        )
     }
 
     /// Formats one `SourceRef` using the book's short author-year label.
     pub(crate) fn format_source(&self, src: &SourceRef) -> String {
-        let short = self
-            .books
-            .get(&src.book)
-            .map_or(src.book.as_str(), |b| b.short.as_str());
-        format!("{short} p.{}", src.page)
+        format!("{} p.{}", self.books[&src.book].short, src.page)
     }
 
     /// Filters rules by optional workflow, tier, and case-insensitive search substring.
     pub(crate) fn filter_rules(
         &self,
-        workflow: Option<&str>,
+        workflow: Option<Workflow>,
         tier: Option<Tier>,
         query: Option<&str>,
     ) -> Vec<&Rule> {
@@ -282,10 +267,7 @@ impl BookCatalog {
         self.rules
             .iter()
             .filter(|r| {
-                workflow.is_none_or(|wf| {
-                    r.primary_workflow.as_str() == wf
-                        || r.workflows.iter().any(|w| w.as_str() == wf)
-                })
+                workflow.is_none_or(|wf| r.primary_workflow == wf || r.workflows.contains(&wf))
             })
             .filter(|r| tier.is_none_or(|t| r.tier == t))
             .filter(|r| {
@@ -299,5 +281,65 @@ impl BookCatalog {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BookCatalog, Tier, Workflow};
+
+    #[test]
+    fn tier_threshold_boundaries() {
+        use Tier::{Bad, Ugly, Wrong};
+        for (tier, expected) in [
+            (Wrong, [true, true, true]),
+            (Bad, [false, true, true]),
+            (Ugly, [false, false, true]),
+        ] {
+            assert_eq!(
+                [Wrong, Bad, Ugly].map(|threshold| tier.at_least(threshold)),
+                expected,
+                "{tier:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn filter_rules_boundaries() {
+        let catalog = BookCatalog::load_embedded().expect("embedded catalog");
+        for (workflow, tier, query, id, found) in [
+            (None, None, "", "zero-baseline", true),
+            (
+                Some(Workflow::Charts),
+                Some(Tier::Bad),
+                "ZERO-Baseline",
+                "zero-baseline",
+                true,
+            ),
+            (
+                Some(Workflow::Tables),
+                None,
+                "zero-baseline",
+                "zero-baseline",
+                false,
+            ),
+            (Some(Workflow::Views), None, "labels", "labels", true),
+            (
+                None,
+                Some(Tier::Wrong),
+                "zero-baseline",
+                "zero-baseline",
+                false,
+            ),
+            (None, None, "bars start at zero", "zero-baseline", true),
+            (None, None, "no such question", "labels", false),
+        ] {
+            let rules = catalog.filter_rules(workflow, tier, Some(query));
+            assert_eq!(
+                rules.iter().any(|r| r.id == id),
+                found,
+                "{workflow:?} {tier:?} {query:?}"
+            );
+        }
     }
 }

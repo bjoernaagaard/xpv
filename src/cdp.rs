@@ -3,8 +3,7 @@
 mod page_session;
 use page_session::PageSession;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -13,7 +12,6 @@ use serde_json::{Value, json};
 
 use crate::probe_metrics::DomMetrics;
 use crate::report::RenderTheme;
-use crate::target_io::unique_temp_path;
 
 /// Installed before any page script: captures Vega `View` instances for SVG twin inspection
 /// and records `Canvas2D`/`Path2D` draw calls for ESM-bundled canvas charting libraries.
@@ -25,20 +23,22 @@ const PROBE_JS: &str = concat!(
     include_str!("probe.js"),
     "\nreturn measureDom();\n})()"
 );
-/// Resolves once fonts are loaded and the DOM and resource list have been quiet for 500 ms
+/// Resolves once fonts are loaded and the DOM, canvas, and resources have been quiet for 500 ms
 /// (charts drawn by async libraries such as vega-embed or `ECharts`), capped at 10 s.
 const SETTLE_JS: &str = r"(async () => {
-  if (document.fonts && document.fonts.ready) { await document.fonts.ready; }
+  const deadline = performance.now() + 10000;
+  const delay = (ms) => new Promise(resolve => setTimeout(resolve, Math.min(ms, Math.max(0, deadline - performance.now()))));
+  if (document.fonts) await Promise.race([document.fonts.ready, delay(10000)]);
   let last = performance.now();
   const obs = new MutationObserver(() => { last = performance.now(); });
   obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
   let resources = performance.getEntriesByType('resource').length;
-  const start = performance.now();
-  while (performance.now() - start < 10000) {
-    await new Promise((r) => setTimeout(r, 100));
+  while (performance.now() < deadline) {
+    await delay(100);
     const now = performance.getEntriesByType('resource').length;
     if (now !== resources) { resources = now; last = performance.now(); }
-    if (performance.now() - last >= 500) break;
+    const drawn = window.__xpvCanvasActivity?.drawAt ?? 0;
+    if (performance.now() - Math.max(last, drawn) >= 500) break;
   }
   obs.disconnect();
   const animations = document.getAnimations().filter((a) =>
@@ -47,10 +47,13 @@ const SETTLE_JS: &str = r"(async () => {
   if (animations.length) {
     await Promise.race([
       Promise.allSettled(animations.map((a) => a.finished)),
-      new Promise((resolve) => setTimeout(resolve, Math.min(1000, Math.max(0, 10000 - (performance.now() - start))))),
+      delay(1000),
     ]);
   }
-  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  await Promise.race([
+    new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    delay(10000),
+  ]);
   return true;
 })()";
 
@@ -75,31 +78,9 @@ pub(crate) struct RenderResult {
     pub(crate) png_bytes: Vec<u8>,
 }
 
-/// Removes a temporary Chrome user-data directory on drop, even if launch fails.
-#[derive(Debug)]
-struct TempProfileDir(PathBuf);
-
-impl TempProfileDir {
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempProfileDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 struct ChromeGuard {
     child: Child,
-    profile_dir: TempProfileDir,
-}
-
-impl ChromeGuard {
-    fn profile_dir(&self) -> &Path {
-        self.profile_dir.path()
-    }
+    profile_dir: tempfile::TempDir,
 }
 
 impl Drop for ChromeGuard {
@@ -166,21 +147,30 @@ pub(crate) fn render_and_probe(
 
 fn launch_chrome(width: u32, height: u32) -> Result<ChromeGuard> {
     let chrome = find_chrome()?;
-    let profile_path = unique_temp_path("xpv-chrome", "");
-    fs::create_dir_all(&profile_path).with_context(|| {
-        format!(
-            "xpv cdp failed to create temp chrome profile {}",
-            profile_path.display()
-        )
-    })?;
-    let profile_dir = TempProfileDir(profile_path);
+    let mut profile = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        profile.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let profile_dir = profile
+        .prefix("xpv-chrome-")
+        .tempdir()
+        .context("xpv cdp failed to create temporary Chrome profile")?;
 
-    let child = Command::new(&chrome)
+    let mut command = Command::new(&chrome);
+    if std::env::var_os("XPV_CHROME_NO_SANDBOX").is_some_and(|v| !v.is_empty() && v != "0") {
+        command.arg("--no-sandbox");
+    }
+    let child = command
+        .env_remove("XPV_MCP_AUTH_TOKEN")
         .args([
             "--headless=new",
             "--disable-gpu",
-            // Required in containerized/CI Linux environments without user namespaces.
-            "--no-sandbox",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-sync",
+            "--no-pings",
             "--disable-dev-shm-usage",
             "--hide-scrollbars",
             "--mute-audio",

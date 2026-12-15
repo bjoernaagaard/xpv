@@ -208,6 +208,8 @@ fn malformed_css_colors_are_rejected() {
         "#1234567",
         "#123456789",
         "#ggg",
+        "#+f+f+f",
+        "#ffffff+1",
         "rgb(255 0 / 50%)",
         "rgb(255 0 0 1)",
         "rgba(0,0,0,foo)",

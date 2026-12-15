@@ -10,6 +10,9 @@ use serde::Serialize;
 use crate::catalog::BookCatalog;
 use crate::target_io::ensure_parent_dir;
 
+pub(crate) const SIDECAR_SCHEMA_VERSION: u32 = 2;
+pub(crate) const SIDECAR_PACKAGE: &str = "xpv";
+
 #[derive(Debug, Serialize)]
 struct SidecarEntry {
     kind: &'static str,
@@ -46,11 +49,11 @@ fn build_sidecar_index() -> Result<SidecarIndex> {
     let catalog = BookCatalog::load_embedded()?;
     let mut entries = Vec::with_capacity(catalog.rules.len());
     for rule in &catalog.rules {
-        let cite = catalog.short_citation(&rule.id);
+        let cite = catalog.short_citation(rule);
         entries.push(SidecarEntry {
             kind: "rule",
-            package: "xpv",
-            name: format!("xpv/rule/{}", rule.id),
+            package: SIDECAR_PACKAGE,
+            name: format!("{SIDECAR_PACKAGE}/rule/{}", rule.id),
             summary: format!("{} ({cite}): {}", rule.principle, rule.text),
             parameters: &[],
             members: &[],
@@ -58,8 +61,8 @@ fn build_sidecar_index() -> Result<SidecarIndex> {
         });
     }
     Ok(SidecarIndex {
-        schema_version: 2,
-        package: "xpv",
+        schema_version: SIDECAR_SCHEMA_VERSION,
+        package: SIDECAR_PACKAGE,
         version: env!("CARGO_PKG_VERSION"),
         entries,
     })

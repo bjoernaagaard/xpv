@@ -2,10 +2,8 @@
 //! pixel comparison, 19-book catalog queries, clean starter scaffolding, WCAG/CVD
 //! color-science checks, and SEP-2663 async task execution.
 
-use std::fs::File;
-use std::io::Read as _;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
@@ -22,12 +20,13 @@ use rmcp::task_manager::{TaskExit, TaskManager, TaskOptions};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::Semaphore;
 
 use super::{internal_error, invalid_params, mcp_message, starter_library_description};
 use crate::catalog::{BookCatalog, BookMeta, Rule, Tier, Workflow};
 use crate::color::{
-    contrast_ratio, cvd_collisions, is_oversaturated_fill, looks_sequential, oklab_distance, oklch,
-    parse_css_color,
+    WcagLevel, contrast_ratio, cvd_collisions, is_oversaturated_fill, looks_sequential,
+    oklab_distance, oklch, parse_css_color,
 };
 use crate::compare::{CompareReport, compare_pngs};
 use crate::init::{bundled_starters, find_starter, write_starter_file};
@@ -35,8 +34,18 @@ use crate::ir::DEFAULT_VIEWPORT;
 use crate::look::inspect_visual_target;
 use crate::mcp::root::{ProjectPolicy, ProjectRoot, RootResolution};
 use crate::report::{LookReport, LookRequest, RenderTheme};
-use crate::sidecar::write_sidecar_file;
-use crate::target_io::is_http_url;
+use crate::sidecar::{SIDECAR_PACKAGE, SIDECAR_SCHEMA_VERSION, write_sidecar_file};
+use crate::target_io::{SUPPORTED_TARGETS_HINT, is_http_url, read_inline_image};
+
+static RENDER_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| {
+    Semaphore::new(
+        std::thread::available_parallelism()
+            .map_or(2, usize::from)
+            .min(4),
+    )
+});
+
+const MAX_COLOR_CHECK_COLORS: usize = 256;
 
 const MAX_INLINE_PNG_BYTES: u64 = 10 * 1024 * 1024;
 const DEFAULT_SIDECAR: &str = ".xpd/indexes/xpv.json";
@@ -66,7 +75,7 @@ struct SidecarOutput {
 )]
 #[derive(Debug, Deserialize, JsonSchema)]
 struct LookInspectInput {
-    /// Local file path (.html, .py, .tsx, .ts, .jsx, .png) inside project root, or http(s):// URL.
+    #[schemars(description = SUPPORTED_TARGETS_HINT)]
     target: String,
     /// Viewport size as `WIDTHxHEIGHT`.
     #[serde(default = "default_viewport")]
@@ -181,6 +190,7 @@ struct StarterInitOutput {
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ColorCheckInput {
     /// CSS/hex/rgb/hsl colors to evaluate (e.g. `["#0072B2", "#D55E00", "#009E73"]`).
+    #[schemars(length(max = MAX_COLOR_CHECK_COLORS))]
     colors: Vec<String>,
     /// Background CSS/hex color for WCAG 2.1 contrast calculation (default `#ffffff`).
     #[serde(default = "default_bg")]
@@ -189,15 +199,6 @@ struct ColorCheckInput {
 
 fn default_bg() -> String {
     "#ffffff".to_string()
-}
-
-#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-enum WcagLevel {
-    Fail,
-    AaLargeOrUi,
-    AaNormal,
-    AaaNormal,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -383,8 +384,8 @@ fn run_sidecar(root: &ProjectRoot, input: &SidecarInput) -> Result<SidecarOutput
     let path = root.resolve_inside(input.out.as_deref().unwrap_or(DEFAULT_SIDECAR))?;
     let entries = write_sidecar_file(&path)?;
     Ok(SidecarOutput {
-        schema_version: 2,
-        package: "xpv".to_string(),
+        schema_version: SIDECAR_SCHEMA_VERSION,
+        package: SIDECAR_PACKAGE.to_owned(),
         entries,
         output: path.display().to_string(),
     })
@@ -477,9 +478,18 @@ async fn inspect_for_mcp(
     request: LookRequest,
     image: ImageAttachment,
 ) -> Result<CallToolResult, McpError> {
-    blocking_tool(move || match inspect_visual_target(request) {
-        Ok(report) => build_look_result(&report, image),
-        Err(err) => Ok(tool_error(&err)),
+    let permit = if request.static_only {
+        None
+    } else {
+        Some(RENDER_SLOTS.acquire().await.map_err(internal_error)?)
+    };
+    blocking_tool(move || {
+        // Keep the slot until the blocking work ends, even if the caller disconnects.
+        let _permit = permit;
+        match inspect_visual_target(request) {
+            Ok(report) => build_look_result(&report, image),
+            Err(err) => Ok(tool_error(&err)),
+        }
     })
     .await
 }
@@ -499,7 +509,7 @@ fn build_look_request(root: Option<&ProjectRoot>, input: LookInspectInput) -> Re
     };
     Ok(LookRequest {
         target,
-        viewport: input.viewport,
+        viewport: input.viewport.parse()?,
         theme: input.theme,
         screenshot: input.screenshot.as_deref().map(resolve).transpose()?,
         compare: input.compare.as_deref().map(resolve).transpose()?,
@@ -522,9 +532,8 @@ fn build_look_result(
     let mut result = structured_ok(report)?;
     if matches!(mode, ImageAttachment::Inline)
         && let Some(shot) = &report.screenshot_path
-        && let Ok(img_block) = png_image_block(Path::new(shot))
     {
-        result.content.push(img_block);
+        result.content.push(png_image_block(Path::new(shot)));
     }
     Ok(result)
 }
@@ -547,12 +556,8 @@ fn run_look_compare(
     };
     let mut result = structured_ok(&report)?;
     if input.include_images {
-        if let Ok(b_img) = png_image_block(&before) {
-            result.content.push(b_img);
-        }
-        if let Ok(a_img) = png_image_block(&after) {
-            result.content.push(a_img);
-        }
+        result.content.push(png_image_block(&before));
+        result.content.push(png_image_block(&after));
     }
     Ok(result)
 }
@@ -577,11 +582,7 @@ fn run_book_rule(input: &BookRuleInput) -> Result<BookRuleOutput> {
         anyhow::bail!("xpv-mcp: unknown rule, finding, or book id '{id}'");
     }
     let rules = catalog
-        .filter_rules(
-            input.workflow.map(Workflow::as_str),
-            input.tier,
-            input.query.as_deref(),
-        )
+        .filter_rules(input.workflow, input.tier, input.query.as_deref())
         .into_iter()
         .cloned()
         .collect();
@@ -643,6 +644,9 @@ async fn run_starter_init(
 }
 
 fn run_color_check(input: &ColorCheckInput) -> Result<ColorCheckOutput> {
+    if input.colors.len() > MAX_COLOR_CHECK_COLORS {
+        anyhow::bail!("xpv-mcp: color_check accepts at most {MAX_COLOR_CHECK_COLORS} colors");
+    }
     let bg = parse_css_color(&input.background).ok_or_else(|| {
         anyhow::anyhow!(
             "xpv-mcp: could not parse background color '{}'",
@@ -656,15 +660,6 @@ fn run_color_check(input: &ColorCheckInput) -> Result<ColorCheckOutput> {
             .ok_or_else(|| anyhow::anyhow!("xpv-mcp: could not parse color '{raw}'"))?;
         let (l, c, h) = oklch(rgb);
         let ratio = contrast_ratio(rgb, bg);
-        let wcag_level = if ratio >= 7.0 {
-            WcagLevel::AaaNormal
-        } else if ratio >= 4.5 {
-            WcagLevel::AaNormal
-        } else if ratio >= 3.0 {
-            WcagLevel::AaLargeOrUi
-        } else {
-            WcagLevel::Fail
-        };
         swatches.push(ColorSwatchReport {
             input: raw.clone(),
             oklch_lightness: l,
@@ -672,7 +667,7 @@ fn run_color_check(input: &ColorCheckInput) -> Result<ColorCheckOutput> {
             oklch_hue_deg: h,
             oversaturated_fill: is_oversaturated_fill(rgb),
             contrast_ratio: ratio,
-            wcag_level,
+            wcag_level: WcagLevel::for_ratio(ratio),
         });
         parsed.push((raw.as_str(), rgb));
     }
@@ -705,23 +700,13 @@ fn run_color_check(input: &ColorCheckInput) -> Result<ColorCheckOutput> {
     })
 }
 
-fn png_image_block(path: &Path) -> Result<ContentBlock> {
-    let file =
-        File::open(path).with_context(|| format!("xpv-mcp: failed to open {}", path.display()))?;
-    if file.metadata()?.len() > MAX_INLINE_PNG_BYTES {
-        anyhow::bail!("xpv-mcp: screenshot exceeds inline limit");
+fn png_image_block(path: &Path) -> ContentBlock {
+    match read_inline_image(path, MAX_INLINE_PNG_BYTES)
+        .and_then(|bytes| bytes.context("screenshot exceeds inline limit"))
+    {
+        Ok(bytes) => ContentBlock::image(BASE64_STANDARD.encode(bytes), "image/png"),
+        Err(err) => ContentBlock::text(format!("xpv-mcp: screenshot not inlined: {err}")),
     }
-    // The file can grow between the metadata check and the read.
-    let mut bytes = Vec::new();
-    let mut limited = file.take(MAX_INLINE_PNG_BYTES + 1);
-    limited.read_to_end(&mut bytes)?;
-    if limited.limit() == 0 {
-        anyhow::bail!("xpv-mcp: screenshot exceeds inline limit");
-    }
-    Ok(ContentBlock::image(
-        BASE64_STANDARD.encode(bytes),
-        "image/png",
-    ))
 }
 
 fn client_supports_tasks(context: &RequestContext<RoleServer>) -> bool {
@@ -747,5 +732,29 @@ fn result_to_tool<T: Serialize>(res: Result<T>) -> Result<CallToolResult, McpErr
     match res {
         Ok(val) => structured_ok(&val),
         Err(err) => Ok(tool_error(&err)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ColorCheckInput, default_bg, run_color_check};
+
+    #[test]
+    fn color_check_size_boundaries() {
+        for (size, accepted) in [(0, true), (1, true), (256, true), (257, false)] {
+            let input = ColorCheckInput {
+                colors: vec!["#123".to_owned(); size],
+                background: default_bg(),
+            };
+            let result = run_color_check(&input);
+            assert_eq!(result.is_ok(), accepted, "{size} colors");
+            if let Ok(report) = result {
+                assert_eq!(
+                    report.pairs.len(),
+                    size * size.saturating_sub(1) / 2,
+                    "{size} colors"
+                );
+            }
+        }
     }
 }

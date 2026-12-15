@@ -15,7 +15,7 @@ use ast_grep_core::{AstGrep, Language};
 use ast_grep_language::SupportLang;
 use regex::Regex;
 
-use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, ValueAxis, is_source_label};
+use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, ValueAxis, has_source_note};
 
 static TS_RAINBOW_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -254,7 +254,7 @@ impl TsLowerer {
     fn inspect_text(&mut self, node: &Node<'_>) {
         let text = node.text();
         let content = text.trim_matches(['\'', '"', '`']).trim();
-        if is_source_label(content) {
+        if has_source_note(content) {
             self.has_source_note = true;
         }
         if TS_RAINBOW_RE.is_match(content) {
@@ -276,9 +276,6 @@ impl TsLowerer {
         self.inspect_table_style(element, &name);
         if VIZ_ELEMENTS.contains(&name.as_ref()) || TABLE_ELEMENTS.contains(&name.as_ref()) {
             self.has_viz = true;
-        }
-        if matches!(name.as_ref(), "figcaption" | "caption") {
-            self.has_source_note = true;
         }
         if matches!(name.as_ref(), "PieChart" | "ResponsivePie")
             || (name == "Pie" && !inside_jsx(element, &["PieChart"]))
@@ -421,9 +418,6 @@ impl TsLowerer {
                     fix: "Split dual-axis series into stacked panels with aligned x-axes.",
                 },
             );
-        }
-        if key == "caption" && string_text(&value).is_some_and(|s| !s.trim().is_empty()) {
-            self.has_source_note = true;
         }
     }
 
@@ -738,6 +732,24 @@ mod tests {
                 1,
             ),
             (
+                "caption without attribution",
+                "const Plot=()=> <><LineChart/><figcaption>2025</figcaption></>",
+                MissingSource,
+                1,
+            ),
+            (
+                "image URL caption",
+                "Plot.plot({caption:'data:image/png'})",
+                MissingSource,
+                1,
+            ),
+            (
+                "credit",
+                "Plot.plot({caption:'Courtesy of ONS'})",
+                MissingSource,
+                0,
+            ),
+            (
                 "attributed footer",
                 "const Plot=()=> <><LineChart/><footer>Source: survey</footer></>",
                 MissingSource,
@@ -768,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn signed_numeric_literal_boundaries() {
+    fn typescript_signed_numeric_literal_boundaries() {
         for (input, expected) in [
             ("-1_000", Some(-1000.0)),
             ("+1_000", Some(1000.0)),

@@ -18,6 +18,7 @@ use crate::look::inspect_visual_target;
 use crate::mcp::{McpOptions, McpTransport, run_mcp_server};
 use crate::report::{LookReport, LookRequest, RenderTheme};
 use crate::sidecar::{build_sidecar_json, write_sidecar_file};
+use crate::target_io::SUPPORTED_TARGETS_HINT;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 enum OutputFormat {
@@ -41,43 +42,13 @@ impl StarterLang {
     }
 }
 
-impl ValueEnum for Tier {
-    fn value_variants<'a>() -> &'a [Self] {
-        &[Self::Wrong, Self::Bad, Self::Ugly]
-    }
-
-    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
-        Some(self.as_str().into())
-    }
-}
-
-impl ValueEnum for RenderTheme {
-    fn value_variants<'a>() -> &'a [Self] {
-        &[Self::Light, Self::Dark]
-    }
-
-    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
-        Some(self.as_str().into())
-    }
-}
-
-impl ValueEnum for Workflow {
-    fn value_variants<'a>() -> &'a [Self] {
-        &[Self::Charts, Self::Tables, Self::Views]
-    }
-
-    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
-        Some(self.as_str().into())
-    }
-}
-
 /// Top-level `xpv` command-line interface.
 #[derive(Debug, Parser)]
 #[command(
     name = "xpv",
     version,
     about = "Stateless, visual-first 19-book chart, table, and view inspector for Python, TypeScript, and coding agents",
-    long_about = "Inspect rendered charts, tables, dashboards, and source files (.py, .tsx, .ts, .html, http://, .png) against 19 visualization and typography books using headless Chrome DOM/SVG/pixel checks and focused AST rules."
+    long_about = "Inspect rendered charts, tables, dashboards, and source files against 19 visualization and typography books using headless Chrome DOM/SVG/pixel checks and focused AST rules."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -170,7 +141,7 @@ struct McpArgs {
 
 #[derive(Debug, clap::Args)]
 struct LookArgs {
-    /// File path (.html, .py, .tsx, .ts, .jsx, .mjs, .png) or http(s):// URL to inspect.
+    #[arg(help = SUPPORTED_TARGETS_HINT)]
     target: String,
     /// Viewport size as `WIDTHxHEIGHT`.
     #[arg(long, default_value_t)]
@@ -333,7 +304,7 @@ fn handle_mcp(args: McpArgs) -> Result<()> {
 fn handle_look(args: LookArgs) -> Result<ExitCode> {
     let request = LookRequest {
         target: args.target,
-        viewport: args.viewport.to_string(),
+        viewport: args.viewport,
         theme: args.theme,
         screenshot: args.screenshot,
         compare: args.compare,
@@ -380,7 +351,7 @@ fn emit_look_report(report: &LookReport, format: OutputFormat) -> Result<()> {
             writeln!(
                 out,
                 "{header}xpv look{header:#} {} ({}, {}) — {} wrong, {} bad, {} ugly",
-                report.target,
+                report.target.replace(char::is_control, ""),
                 report.viewport,
                 report.theme.as_str(),
                 report.summary.wrong,
@@ -388,7 +359,14 @@ fn emit_look_report(report: &LookReport, format: OutputFormat) -> Result<()> {
                 report.summary.ugly
             )?;
             if let Some(shot) = &report.screenshot_path {
-                writeln!(out, "  screenshot: {shot}")?;
+                writeln!(out, "  screenshot: {}", shot.replace(char::is_control, ""))?;
+            }
+            for error in &report.probe_errors {
+                writeln!(
+                    out,
+                    "  probe error: {}",
+                    error.replace(char::is_control, "")
+                )?;
             }
             if !report.summary.evaluated {
                 if report.dom_metrics.is_some() {
@@ -413,8 +391,8 @@ fn emit_look_report(report: &LookReport, format: OutputFormat) -> Result<()> {
                     "  {badge}[{:5}]{badge:#} {} ({}) — {} [{}]",
                     defect.tier.as_str(),
                     defect.rule_id,
-                    defect.location,
-                    defect.measured,
+                    defect.location.replace(char::is_control, ""),
+                    defect.measured.replace(char::is_control, ""),
                     defect.citation
                 )?;
                 writeln!(out, "          fix: {}", defect.fix)?;
@@ -459,7 +437,7 @@ fn handle_book(args: &BookArgs) -> Result<()> {
     }
     emit_book_list(
         catalog,
-        args.workflow.map(Workflow::as_str),
+        args.workflow,
         args.tier,
         args.search.as_deref(),
         format,
@@ -515,7 +493,7 @@ fn emit_single_rule(
 
 fn emit_book_list(
     catalog: &BookCatalog,
-    workflow: Option<&str>,
+    workflow: Option<Workflow>,
     tier: Option<Tier>,
     search: Option<&str>,
     format: OutputFormat,
@@ -547,7 +525,7 @@ fn emit_book_list(
                     rule.tier.as_str(),
                     rule.id,
                     rule.principle,
-                    catalog.short_citation(&rule.id)
+                    catalog.short_citation(rule)
                 )?;
             }
         }

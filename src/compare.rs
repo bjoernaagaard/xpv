@@ -11,7 +11,9 @@ use serde::Serialize;
 /// Per-channel RGB delta above which a pixel counts as visibly changed.
 const CHANNEL_DIFF_TOLERANCE: u8 = 4;
 /// Maximum summed RGB channel delta for one pixel (`3 * 255`).
-const MAX_PIXEL_CHANNEL_DIFF: u64 = 3 * 255;
+const MAX_PIXEL_CHANNEL_DIFF: f64 = 765.0;
+/// One RGBA screenshot at the maximum viewport size. `png::Limits` excludes caller buffers.
+const MAX_DECODED_BYTES: usize = 16_384 * 16_384 * 4;
 
 /// Pixel diff summary between two PNG screenshots.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -53,12 +55,6 @@ impl DecodedImage {
     }
 }
 
-fn u64_to_f64(value: u64) -> f64 {
-    let hi = u32::try_from(value >> 32).expect("upper 32 bits of u64 fit in u32");
-    let lo = u32::try_from(value & u64::from(u32::MAX)).expect("lower 32 bits of u64 fit in u32");
-    f64::from(hi).mul_add(4_294_967_296.0, f64::from(lo))
-}
-
 fn decode_png(path: &Path) -> Result<DecodedImage> {
     let file =
         File::open(path).with_context(|| format!("failed to open PNG {}", path.display()))?;
@@ -69,8 +65,11 @@ fn decode_png(path: &Path) -> Result<DecodedImage> {
         .with_context(|| format!("failed to decode PNG header {}", path.display()))?;
     let size = reader
         .output_buffer_size()
+        .filter(|&size| size <= MAX_DECODED_BYTES)
         .with_context(|| format!("PNG frame too large to buffer {}", path.display()))?;
-    let mut buf = vec![0; size];
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(size)?;
+    buf.resize(size, 0);
     let info = reader
         .next_frame(&mut buf)
         .with_context(|| format!("failed to decode PNG frame {}", path.display()))?;
@@ -115,9 +114,10 @@ pub(crate) fn compare_pngs(before: &Path, after: &Path) -> Result<CompareReport>
     let non_overlap_pixels = total_pixels.saturating_sub(overlap_pixels);
 
     let mut changed_pixels = non_overlap_pixels;
-    let mut channel_diff_sum = u64::try_from(non_overlap_pixels)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(MAX_PIXEL_CHANNEL_DIFF);
+    // Even two disjoint grayscale frames have at most 2^31 pixels. Their summed
+    // integer channel differences are below 2^41 and exactly representable in f64.
+    let mut channel_diff_sum =
+        f64::from(u32::try_from(non_overlap_pixels)?) * MAX_PIXEL_CHANNEL_DIFF;
 
     for y in 0..overlap_h {
         for ([r, g, b], [other_r, other_g, other_b]) in img_a
@@ -128,8 +128,7 @@ pub(crate) fn compare_pngs(before: &Path, after: &Path) -> Result<CompareReport>
             let dr = r.abs_diff(other_r);
             let dg = g.abs_diff(other_g);
             let db = b.abs_diff(other_b);
-            channel_diff_sum =
-                channel_diff_sum.saturating_add(u64::from(dr) + u64::from(dg) + u64::from(db));
+            channel_diff_sum += f64::from(u16::from(dr) + u16::from(dg) + u16::from(db));
             if dr > CHANNEL_DIFF_TOLERANCE
                 || dg > CHANNEL_DIFF_TOLERANCE
                 || db > CHANNEL_DIFF_TOLERANCE
@@ -139,11 +138,9 @@ pub(crate) fn compare_pngs(before: &Path, after: &Path) -> Result<CompareReport>
         }
     }
 
-    let total_u64 = u64::try_from(total_pixels).unwrap_or(u64::MAX).max(1);
-    let changed_u64 = u64::try_from(changed_pixels).unwrap_or(u64::MAX);
-    let changed_pixel_ratio = u64_to_f64(changed_u64) / u64_to_f64(total_u64);
-    let mean_abs_diff =
-        u64_to_f64(channel_diff_sum) / u64_to_f64(total_u64.saturating_mul(MAX_PIXEL_CHANNEL_DIFF));
+    let total = f64::from(u32::try_from(total_pixels)?);
+    let changed_pixel_ratio = f64::from(u32::try_from(changed_pixels)?) / total;
+    let mean_abs_diff = channel_diff_sum / (total * MAX_PIXEL_CHANNEL_DIFF);
 
     Ok(CompareReport {
         before_path: before.display().to_string(),
@@ -160,38 +157,45 @@ pub(crate) fn compare_pngs(before: &Path, after: &Path) -> Result<CompareReport>
 #[cfg(test)]
 mod tests {
     use super::compare_pngs;
-    use crate::target_io::unique_temp_path;
     use png::{ColorType, Encoder};
-    use std::{fs, path::PathBuf};
+    use tempfile::NamedTempFile;
 
-    struct Image(PathBuf);
-
-    impl Image {
-        fn new([width, height]: [u32; 2], pixel: &[u8]) -> Self {
-            let path = unique_temp_path("xpv-compare", ".png");
-            let file = fs::File::create_new(&path).expect("create test PNG");
-            let mut encoder = Encoder::new(file, width, height);
-            encoder.set_color(match pixel.len() {
-                1 => ColorType::Grayscale,
-                2 => ColorType::GrayscaleAlpha,
-                3 => ColorType::Rgb,
-                4 => ColorType::Rgba,
-                _ => panic!("invalid test pixel: {pixel:?}"),
-            });
+    #[test]
+    fn oversized_png_header_boundaries() {
+        for (width, height) in [(16_384, 16_385), (1_024, 1_000_000)] {
+            let file = NamedTempFile::new().expect("PNG fixture");
+            let mut encoder = Encoder::new(&file, width, height);
+            encoder.set_color(ColorType::Rgba);
             let mut writer = encoder.write_header().expect("PNG header");
-            let count = usize::try_from(width * height).expect("small PNG");
             writer
-                .write_image_data(&pixel.repeat(count))
-                .expect("PNG pixels");
+                .write_chunk(png::chunk::IDAT, &[])
+                .expect("empty frame");
             writer.finish().expect("finish PNG");
-            Self(path)
+            let err = compare_pngs(file.path(), file.path()).expect_err("oversized frame");
+            assert!(
+                err.to_string().contains("too large"),
+                "{width}x{height}: {err}"
+            );
         }
     }
 
-    impl Drop for Image {
-        fn drop(&mut self) {
-            fs::remove_file(&self.0).expect("remove test PNG");
-        }
+    fn image([width, height]: [u32; 2], pixel: &[u8]) -> NamedTempFile {
+        let file = NamedTempFile::new().expect("create test PNG");
+        let mut encoder = Encoder::new(&file, width, height);
+        encoder.set_color(match pixel.len() {
+            1 => ColorType::Grayscale,
+            2 => ColorType::GrayscaleAlpha,
+            3 => ColorType::Rgb,
+            4 => ColorType::Rgba,
+            _ => panic!("invalid test pixel: {pixel:?}"),
+        });
+        let mut writer = encoder.write_header().expect("PNG header");
+        let count = usize::try_from(width * height).expect("small PNG");
+        writer
+            .write_image_data(&pixel.repeat(count))
+            .expect("PNG pixels");
+        writer.finish().expect("finish PNG");
+        file
     }
 
     #[test]
@@ -228,9 +232,9 @@ mod tests {
                 5.0 / 765.0,
             ),
         ] {
-            let left = Image::new(a, &[100]);
-            let right = Image::new(b, pixel);
-            let report = compare_pngs(&left.0, &right.0).expect(case);
+            let left = image(a, &[100]);
+            let right = image(b, pixel);
+            let report = compare_pngs(left.path(), right.path()).expect(case);
             assert_eq!(
                 (report.total_pixels, report.changed_pixels),
                 (total, changed),
@@ -246,15 +250,15 @@ mod tests {
     #[test]
     fn property_pixel_difference_is_symmetric() {
         let images = [
-            Image::new([1, 3], &[255]),
-            Image::new([3, 1], &[0, 255]),
-            Image::new([2, 2], &[0, 32, 128]),
-            Image::new([2, 3], &[4, 30, 123, 0]),
+            image([1, 3], &[255]),
+            image([3, 1], &[0, 255]),
+            image([2, 2], &[0, 32, 128]),
+            image([2, 3], &[4, 30, 123, 0]),
         ];
         for (i, a) in images.iter().enumerate() {
             for b in &images[i + 1..] {
-                let ab = compare_pngs(&a.0, &b.0).expect("forward comparison");
-                let ba = compare_pngs(&b.0, &a.0).expect("reverse comparison");
+                let ab = compare_pngs(a.path(), b.path()).expect("forward comparison");
+                let ba = compare_pngs(b.path(), a.path()).expect("reverse comparison");
                 assert_eq!(
                     (
                         ab.total_pixels,
