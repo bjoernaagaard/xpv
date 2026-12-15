@@ -1,5 +1,5 @@
 //! Stateless `xpv look` inspection pipeline combining headless Chrome DOM/SVG/table probes,
-//! Python/TypeScript AST lowering, the 65-finding typed rule registry, and 19-book citations.
+//! Python/TypeScript AST lowering, the typed finding rule registry, and 19-book citations.
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
+use serde::Serialize;
 
 use crate::ast_py::lower_python_source;
 use crate::ast_ts::lower_typescript_source;
@@ -18,11 +19,27 @@ use crate::harness::prepare_target;
 use crate::ir::{FindingId, Viewport};
 use crate::probe_metrics::DomMetrics;
 use crate::report::{
-    ChecklistItem, LookReport, LookRequest, RuleCoverage, VisualDefect, sort_defects,
+    ChecklistItem, LookReport, LookRequest, LookSummary, RuleCoverage, VisualDefect, sort_defects,
     summarize_defects,
 };
 use crate::rules::{evaluate_ast_facts, evaluate_dom};
 use crate::target_io::{ensure_parent_dir, is_http_url, unique_temp_path};
+
+/// Target number of checklist items when wrong-tier questions do not already exceed it.
+const CHECKLIST_LEN: usize = 12;
+/// Maximum ASCII length kept from a target stem when naming temporary screenshots.
+const MAX_SCREENSHOT_STEM_LEN: usize = 64;
+
+#[derive(Serialize)]
+struct SessionLogEntry<'a> {
+    timestamp_ms: u128,
+    target: &'a str,
+    viewport: &'a str,
+    screenshot_path: Option<&'a str>,
+    summary: &'a LookSummary,
+    defect_ids: Vec<FindingId>,
+    changed_pixel_ratio: Option<f64>,
+}
 
 /// Executes full `xpv look` inspection and returns the structured `LookReport`.
 pub(crate) fn inspect_visual_target(request: LookRequest) -> Result<LookReport> {
@@ -89,8 +106,11 @@ fn collect_static_defects(
         return Ok((Vec::new(), BTreeSet::new()));
     }
     let path = Path::new(target);
+    if !path.exists() {
+        bail!("xpv look target path does not exist: {target}");
+    }
     if !path.is_file() {
-        return Ok((Vec::new(), BTreeSet::new()));
+        bail!("xpv look target is not a file: {target}");
     }
     let ext = path
         .extension()
@@ -98,7 +118,7 @@ fn collect_static_defects(
         .map(str::to_ascii_lowercase);
     let lower = match ext.as_deref() {
         Some("py") => lower_python_source,
-        Some("ts" | "tsx" | "js" | "jsx") => lower_typescript_source,
+        Some("ts" | "tsx" | "js" | "jsx" | "mjs") => lower_typescript_source,
         _ => return Ok((Vec::new(), BTreeSet::new())),
     };
     let source = fs::read_to_string(path)
@@ -180,23 +200,21 @@ fn build_checklist(dom_metrics: Option<&DomMetrics>, catalog: &BookCatalog) -> V
         .collect()
 }
 
-const CHECKLIST_LEN: usize = 12;
-
 fn append_session_entry(path: &Path, report: &LookReport) -> Result<()> {
     ensure_parent_dir(path)?;
     let timestamp_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let entry = serde_json::json!({
-        "timestamp_ms": timestamp_ms,
-        "target": report.target,
-        "viewport": report.viewport,
-        "screenshot_path": report.screenshot_path,
-        "summary": report.summary,
-        "defect_ids": report.defects.iter().map(|d| &d.rule_id).collect::<Vec<_>>(),
-        "changed_pixel_ratio": report.compare.as_ref().map(|c| c.changed_pixel_ratio),
-    });
+    let entry = SessionLogEntry {
+        timestamp_ms,
+        target: &report.target,
+        viewport: &report.viewport,
+        screenshot_path: report.screenshot_path.as_deref(),
+        summary: &report.summary,
+        defect_ids: report.defects.iter().map(|d| d.rule_id).collect(),
+        changed_pixel_ratio: report.compare.as_ref().map(|c| c.changed_pixel_ratio),
+    };
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -206,11 +224,41 @@ fn append_session_entry(path: &Path, report: &LookReport) -> Result<()> {
     Ok(())
 }
 
+fn sanitize_filename_stem(raw: &str) -> String {
+    let mut sanitized = String::with_capacity(raw.len().min(MAX_SCREENSHOT_STEM_LEN));
+    let mut prev_dash = true;
+    for ch in raw.chars() {
+        if sanitized.len() >= MAX_SCREENSHOT_STEM_LEN {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            sanitized.push(ch);
+            prev_dash = false;
+        } else if !prev_dash {
+            sanitized.push('-');
+            prev_dash = true;
+        }
+    }
+    sanitized.trim_end_matches('-').to_owned()
+}
+
 fn default_screenshot_path(target: &str) -> PathBuf {
-    let stem = Path::new(target)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("xpv-look");
+    let raw_stem = if is_http_url(target) {
+        target
+            .split_once("://")
+            .map_or(target, |(_, rest)| rest)
+            .trim_end_matches('/')
+    } else {
+        Path::new(target)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("xpv-look")
+    };
+    let sanitized = sanitize_filename_stem(raw_stem);
+    let stem = if sanitized.is_empty() {
+        "xpv-look"
+    } else {
+        sanitized.as_str()
+    };
     unique_temp_path(stem, ".xpv.png")
 }

@@ -7,6 +7,7 @@ use anyhow::{Context as _, Result, bail};
 
 use crate::target_io::ensure_parent_dir;
 
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Starter {
     pub(crate) lang: &'static str,
     pub(crate) lib: &'static str,
@@ -69,7 +70,7 @@ export function renderCategoryBar(data: MetricRow[]) {
     width: 720,
     height: 360,
     marginLeft: 120,
-    x: { label: "Value (USD millions)", domain: [0, Math.max(...data.map((d) => d.value)) * 1.1], grid: true },
+    x: { label: "Value (USD millions)", domain: [0, Math.max(0, ...data.map((d) => d.value)) * 1.1], grid: true },
     y: { label: null },
     caption: "Source: Internal benchmark dataset, FY 2026.",
     marks: [
@@ -403,14 +404,8 @@ pub(crate) const fn bundled_starters() -> &'static [Starter] {
     STARTERS
 }
 
-/// Resolves one starter by language (`py` or `ts`) and library slug.
-pub(crate) fn find_starter(lang: Option<&str>, lib: Option<&str>) -> Result<&'static Starter> {
-    let Some(lang) = lang else {
-        bail!("xpv init missing --lang (py or ts). Pass --list to view all starters.");
-    };
-    let Some(lib) = lib else {
-        bail!("xpv init missing --lib. Pass --list to view all starters.");
-    };
+/// Resolves one starter by required language (`py` or `ts`) and library slug.
+pub(crate) fn lookup_starter(lang: &str, lib: &str) -> Result<&'static Starter> {
     STARTERS
         .iter()
         .find(|s| s.lang.eq_ignore_ascii_case(lang) && s.lib.eq_ignore_ascii_case(lib))
@@ -424,6 +419,17 @@ pub(crate) fn find_starter(lang: Option<&str>, lib: Option<&str>) -> Result<&'st
                 names.join(", ")
             )
         })
+}
+
+/// Resolves one starter by optional language (`py` or `ts`) and library slug.
+pub(crate) fn find_starter(lang: Option<&str>, lib: Option<&str>) -> Result<&'static Starter> {
+    let Some(lang) = lang else {
+        bail!("xpv init missing language (`py` or `ts`).");
+    };
+    let Some(lib) = lib else {
+        bail!("xpv init missing library name.");
+    };
+    lookup_starter(lang, lib)
 }
 
 /// Writes `starter` to `path`, creating parent directories when needed.

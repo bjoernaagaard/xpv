@@ -8,6 +8,11 @@ use anyhow::{Context as _, Result, bail};
 use schemars::JsonSchema;
 use serde::Serialize;
 
+/// Per-channel RGB delta above which a pixel counts as visibly changed.
+const CHANNEL_DIFF_TOLERANCE: u8 = 4;
+/// Maximum summed RGB channel delta for one pixel (`3 * 255`).
+const MAX_PIXEL_CHANNEL_DIFF: u64 = 3 * 255;
+
 /// Pixel diff summary between two PNG screenshots.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub(crate) struct CompareReport {
@@ -29,18 +34,29 @@ struct DecodedImage {
 }
 
 impl DecodedImage {
-    /// Compare stored RGB channels in scan order, ignoring alpha in both PNG layouts.
-    fn rgb_pixels(&self) -> impl ExactSizeIterator<Item = [u8; 3]> {
-        self.samples
-            .chunks_exact(self.color_type.samples())
-            .map(|pixel| {
-                if let [r, g, b, ..] = *pixel {
-                    [r, g, b]
-                } else {
-                    [pixel[0]; 3]
-                }
-            })
+    /// Iterates RGB triples for scanline `y`, ignoring alpha in both grayscale and RGB layouts.
+    fn row_rgb_pixels(&self, y: usize) -> impl Iterator<Item = [u8; 3]> + '_ {
+        let stride = self.color_type.samples();
+        let row_bytes = usize::try_from(self.width)
+            .unwrap_or(0)
+            .saturating_mul(stride);
+        let start = y.saturating_mul(row_bytes);
+        let row = self
+            .samples
+            .get(start..start.saturating_add(row_bytes))
+            .unwrap_or(&[]);
+        row.chunks_exact(stride).map(|pixel| match *pixel {
+            [r, g, b, ..] => [r, g, b],
+            [g, ..] => [g; 3],
+            [] => [0; 3],
+        })
     }
+}
+
+fn u64_to_f64(value: u64) -> f64 {
+    let hi = u32::try_from(value >> 32).expect("upper 32 bits of u64 fit in u32");
+    let lo = u32::try_from(value & u64::from(u32::MAX)).expect("lower 32 bits of u64 fit in u32");
+    f64::from(hi).mul_add(4_294_967_296.0, f64::from(lo))
 }
 
 fn decode_png(path: &Path) -> Result<DecodedImage> {
@@ -73,41 +89,61 @@ fn decode_png(path: &Path) -> Result<DecodedImage> {
     })
 }
 
-/// Compares two PNG files pixel-by-pixel (flagging pixels with any RGB channel delta `> 4`)
-/// and returns changed pixel counts and ratios.
+/// Compares two PNG files at aligned `(x, y)` coordinates (flagging pixels with any RGB channel
+/// delta `> 4` and counting non-overlapping pixels as maximally changed) and returns changed pixel
+/// counts and ratios.
 ///
 /// # Errors
 ///
-/// Returns an error if either PNG cannot be opened or decoded, uses an unsupported indexed layout,
-/// or exceeds `u32::MAX` pixels.
+/// Returns an error if either PNG cannot be opened or decoded, or uses an unsupported indexed
+/// layout.
 pub(crate) fn compare_pngs(before: &Path, after: &Path) -> Result<CompareReport> {
     let img_a = decode_png(before)?;
     let img_b = decode_png(after)?;
-    let pixels_a = img_a.rgb_pixels();
-    let pixels_b = img_b.rgb_pixels();
-    let total_pixels = pixels_a.len().max(pixels_b.len());
-    let mut changed_pixels = pixels_a.len().abs_diff(pixels_b.len());
-    let extra_u32 =
-        u32::try_from(changed_pixels).context("xpv compare mismatched pixel count exceeds u32")?;
-    let mut channel_diff_sum = f64::from(extra_u32) * 765.0;
+    let w_a = usize::try_from(img_a.width).unwrap_or(0);
+    let h_a = usize::try_from(img_a.height).unwrap_or(0);
+    let w_b = usize::try_from(img_b.width).unwrap_or(0);
+    let h_b = usize::try_from(img_b.height).unwrap_or(0);
 
-    for ([r, g, b], [other_r, other_g, other_b]) in pixels_a.zip(pixels_b) {
-        let dr = r.abs_diff(other_r);
-        let dg = g.abs_diff(other_g);
-        let db = b.abs_diff(other_b);
-        channel_diff_sum += f64::from(u16::from(dr) + u16::from(dg) + u16::from(db));
-        if dr > 4 || dg > 4 || db > 4 {
-            changed_pixels += 1;
+    let overlap_w = w_a.min(w_b);
+    let overlap_h = h_a.min(h_b);
+    let overlap_pixels = overlap_w.saturating_mul(overlap_h);
+    let total_pixels = w_a
+        .saturating_mul(h_a)
+        .saturating_add(w_b.saturating_mul(h_b))
+        .saturating_sub(overlap_pixels);
+    let non_overlap_pixels = total_pixels.saturating_sub(overlap_pixels);
+
+    let mut changed_pixels = non_overlap_pixels;
+    let mut channel_diff_sum = u64::try_from(non_overlap_pixels)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(MAX_PIXEL_CHANNEL_DIFF);
+
+    for y in 0..overlap_h {
+        for ([r, g, b], [other_r, other_g, other_b]) in img_a
+            .row_rgb_pixels(y)
+            .take(overlap_w)
+            .zip(img_b.row_rgb_pixels(y).take(overlap_w))
+        {
+            let dr = r.abs_diff(other_r);
+            let dg = g.abs_diff(other_g);
+            let db = b.abs_diff(other_b);
+            channel_diff_sum =
+                channel_diff_sum.saturating_add(u64::from(dr) + u64::from(dg) + u64::from(db));
+            if dr > CHANNEL_DIFF_TOLERANCE
+                || dg > CHANNEL_DIFF_TOLERANCE
+                || db > CHANNEL_DIFF_TOLERANCE
+            {
+                changed_pixels += 1;
+            }
         }
     }
 
-    let pixel_count =
-        u32::try_from(total_pixels).context("xpv compare image exceeds u32 pixels")?;
-    let changed_count =
-        u32::try_from(changed_pixels).context("xpv compare changed pixels exceed u32")?;
-    let pixel_denom = f64::from(pixel_count.max(1));
-    let changed_pixel_ratio = f64::from(changed_count) / pixel_denom;
-    let mean_abs_diff = channel_diff_sum / (pixel_denom * 3.0 * 255.0);
+    let total_u64 = u64::try_from(total_pixels).unwrap_or(u64::MAX).max(1);
+    let changed_u64 = u64::try_from(changed_pixels).unwrap_or(u64::MAX);
+    let changed_pixel_ratio = u64_to_f64(changed_u64) / u64_to_f64(total_u64);
+    let mean_abs_diff =
+        u64_to_f64(channel_diff_sum) / u64_to_f64(total_u64.saturating_mul(MAX_PIXEL_CHANNEL_DIFF));
 
     Ok(CompareReport {
         before_path: before.display().to_string(),

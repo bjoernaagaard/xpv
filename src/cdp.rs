@@ -4,7 +4,7 @@ mod page_session;
 use page_session::PageSession;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -15,8 +15,8 @@ use crate::probe_metrics::DomMetrics;
 use crate::report::RenderTheme;
 use crate::target_io::unique_temp_path;
 
-/// Installed before any page script: records every Vega `View` so canvas-rendered charts
-/// can be re-rendered as SVG for inspection.
+/// Installed before any page script: captures Vega `View` instances for SVG twin inspection
+/// and records `Canvas2D`/`Path2D` draw calls for ESM-bundled canvas charting libraries.
 const HOOK_JS: &str = include_str!("probe_hook.js");
 const PROBE_JS: &str = concat!(
     include_str!("probe_facts.js"),
@@ -43,6 +43,20 @@ const SETTLE_JS: &str = r"(async () => {
   return true;
 })()";
 
+const CHROME_BINARIES: &[&str] = &[
+    "chrome",
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+];
+
+const MACOS_CHROME_BUNDLES: &[&str] = &[
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+];
+
 /// Full output of one headless Chrome inspection run.
 #[derive(Debug)]
 pub(crate) struct RenderResult {
@@ -50,37 +64,57 @@ pub(crate) struct RenderResult {
     pub(crate) png_bytes: Vec<u8>,
 }
 
+/// Removes a temporary Chrome user-data directory on drop, even if launch fails.
+#[derive(Debug)]
+struct TempProfileDir(PathBuf);
+
+impl TempProfileDir {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempProfileDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 struct ChromeGuard {
     child: Child,
-    profile_dir: PathBuf,
+    profile_dir: TempProfileDir,
+}
+
+impl ChromeGuard {
+    fn profile_dir(&self) -> &Path {
+        self.profile_dir.path()
+    }
 }
 
 impl Drop for ChromeGuard {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = fs::remove_dir_all(&self.profile_dir);
     }
 }
 
 /// Locates an installed Chrome/Chromium executable on the host.
 pub(crate) fn find_chrome() -> Result<PathBuf> {
-    if let Ok(explicit) = std::env::var("XPV_CHROME") {
+    if let Ok(explicit) = std::env::var("XPV_CHROME")
+        && !explicit.trim().is_empty()
+    {
         let path = PathBuf::from(&explicit);
-        if path.exists() {
+        if path.is_file() {
             return Ok(path);
         }
+        bail!(
+            "xpv cdp XPV_CHROME does not point to an existing file: {}",
+            path.display()
+        );
     }
-    let candidates = [
-        "chrome",
-        "google-chrome",
-        "google-chrome-stable",
-        "chromium",
-        "chromium-browser",
-    ];
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            for name in candidates {
+            for name in CHROME_BINARIES {
                 let candidate = dir.join(name);
                 if candidate.is_file() {
                     return Ok(candidate);
@@ -88,9 +122,17 @@ pub(crate) fn find_chrome() -> Result<PathBuf> {
             }
         }
     }
+    if cfg!(target_os = "macos") {
+        for bundle in MACOS_CHROME_BUNDLES {
+            let candidate = PathBuf::from(bundle);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
     bail!(
         "xpv cdp found no headless Chrome/Chromium binary on PATH (checked: {}). Set XPV_CHROME to override.",
-        candidates.join(", ")
+        CHROME_BINARIES.join(", ")
     )
 }
 
@@ -113,18 +155,20 @@ pub(crate) fn render_and_probe(
 
 fn launch_chrome(width: u32, height: u32) -> Result<ChromeGuard> {
     let chrome = find_chrome()?;
-    let profile_dir = unique_temp_path("xpv-chrome", "");
-    fs::create_dir_all(&profile_dir).with_context(|| {
+    let profile_path = unique_temp_path("xpv-chrome", "");
+    fs::create_dir_all(&profile_path).with_context(|| {
         format!(
             "xpv cdp failed to create temp chrome profile {}",
-            profile_dir.display()
+            profile_path.display()
         )
     })?;
+    let profile_dir = TempProfileDir(profile_path);
 
     let child = Command::new(&chrome)
         .args([
             "--headless=new",
             "--disable-gpu",
+            // Required in containerized/CI Linux environments without user namespaces.
             "--no-sandbox",
             "--disable-dev-shm-usage",
             "--hide-scrollbars",
@@ -133,7 +177,7 @@ fn launch_chrome(width: u32, height: u32) -> Result<ChromeGuard> {
             "--no-default-browser-check",
             "--remote-debugging-port=0",
             &format!("--window-size={width},{height}"),
-            &format!("--user-data-dir={}", profile_dir.display()),
+            &format!("--user-data-dir={}", profile_dir.path().display()),
             "about:blank",
         ])
         .stdin(Stdio::null())
@@ -178,43 +222,36 @@ fn configure_and_navigate(
         &json!({ "source": HOOK_JS }),
     )?;
     cdp.navigate(url)?;
-    cdp.call(
+    evaluate_js(cdp, "settle script", SETTLE_JS)?;
+    Ok(())
+}
+
+fn evaluate_js(cdp: &mut PageSession, label: &str, expression: &str) -> Result<Value> {
+    let eval = cdp.call(
         "Runtime.evaluate",
         &json!({
-            "expression": SETTLE_JS,
+            "expression": expression,
             "returnByValue": true,
             "awaitPromise": true,
         }),
     )?;
-    Ok(())
-}
-
-/// Validates a CDP `Page.navigate` response, rejecting Chrome error pages (`errorText`).
-fn check_navigate_result(url: &str, nav: &Value) -> Result<()> {
-    if let Some(error_text) = nav
-        .get("errorText")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        bail!("xpv cdp navigation to {url} failed: {error_text}");
+    if let Some(details) = eval.get("exceptionDetails") {
+        let message = details
+            .pointer("/exception/description")
+            .or_else(|| details.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown JS exception");
+        bail!("xpv cdp {label} threw JS exception: {message}");
     }
-    Ok(())
+    Ok(eval)
 }
 
 fn evaluate_dom_probe(cdp: &mut PageSession) -> Result<DomMetrics> {
-    let mut eval = cdp.call(
-        "Runtime.evaluate",
-        &json!({
-            "expression": PROBE_JS,
-            "returnByValue": true,
-            "awaitPromise": true,
-        }),
-    )?;
-    if eval.pointer("/result/value").is_none() {
+    let mut eval = evaluate_js(cdp, "probe.js", PROBE_JS)?;
+    let Some(value) = eval.pointer_mut("/result/value").map(Value::take) else {
         bail!("xpv cdp probe.js returned no value: {eval}");
-    }
-    serde_json::from_value(eval["result"]["value"].take())
-        .context("xpv cdp failed to deserialize DOM metrics")
+    };
+    serde_json::from_value(value).context("xpv cdp failed to deserialize DOM metrics")
 }
 
 fn capture_png_screenshot(cdp: &mut PageSession) -> Result<Vec<u8>> {
@@ -232,39 +269,4 @@ fn capture_png_screenshot(cdp: &mut PageSession) -> Result<Vec<u8>> {
     base64::engine::general_purpose::STANDARD
         .decode(b64)
         .context("xpv cdp failed to decode PNG screenshot from Chrome")
-}
-
-#[cfg(test)]
-mod navigation_tests {
-    use super::{check_navigate_result, json};
-
-    #[test]
-    fn navigation_error_text_boundary_table() {
-        let url = "file:///tmp/chart.html";
-        for (case, response, expected) in [
-            ("absent", json!({"frameId":"1"}), None),
-            ("empty", json!({"errorText":""}), None),
-            (
-                "missing file",
-                json!({"errorText":"net::ERR_FILE_NOT_FOUND"}),
-                Some("net::ERR_FILE_NOT_FOUND"),
-            ),
-            (
-                "connection refused",
-                json!({"errorText":"net::ERR_CONNECTION_REFUSED"}),
-                Some("net::ERR_CONNECTION_REFUSED"),
-            ),
-        ] {
-            let result = check_navigate_result(url, &response);
-            if let Some(reason) = expected {
-                let error = result.expect_err(case).to_string();
-                assert!(
-                    error.contains(url) && error.contains(reason),
-                    "{case}: {error}"
-                );
-            } else {
-                result.expect(case);
-            }
-        }
-    }
 }
