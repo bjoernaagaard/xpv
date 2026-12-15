@@ -19,9 +19,11 @@ use crate::target_io::unique_temp_path;
 /// and records `Canvas2D`/`Path2D` draw calls for ESM-bundled canvas charting libraries.
 const HOOK_JS: &str = include_str!("probe_hook.js");
 const PROBE_JS: &str = concat!(
+    "(async () => {\n",
     include_str!("probe_facts.js"),
     "\n",
-    include_str!("probe.js")
+    include_str!("probe.js"),
+    "\nreturn measureDom();\n})()"
 );
 /// Resolves once fonts are loaded and the DOM and resource list have been quiet for 500 ms
 /// (charts drawn by async libraries such as vega-embed or `ECharts`), capped at 10 s.
@@ -39,6 +41,15 @@ const SETTLE_JS: &str = r"(async () => {
     if (performance.now() - last >= 500) break;
   }
   obs.disconnect();
+  const animations = document.getAnimations().filter((a) =>
+    a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime)
+  );
+  if (animations.length) {
+    await Promise.race([
+      Promise.allSettled(animations.map((a) => a.finished)),
+      new Promise((resolve) => setTimeout(resolve, Math.min(1000, Math.max(0, 10000 - (performance.now() - start))))),
+    ]);
+  }
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   return true;
 })()";
