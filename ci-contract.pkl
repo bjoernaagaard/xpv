@@ -58,16 +58,13 @@ facts {
     ordered(ci, "cargo_doctest", "cargo_doc", List("ci"))
     ordered(ci, "cargo_nextest", "cargo_doctest", List("ci"))
     ordered(ci, "build", "cargo_nextest", List("ci"))
-    ordered(ci, "smoke", "build", List("ci"))
     ordered(ci, "fidelity", "build", List("ci"))
   }
   ["pre-push writers"] {
-    writers(push) == Set("cargo_doc", "cargo_doctest", "cargo_nextest", "build")
+    writers(push) == Set("cargo_doc", "cargo_doctest", "cargo_nextest")
     ordered(push, "cargo_doc", List(), null)
     ordered(push, "cargo_doctest", "cargo_doc", null)
     ordered(push, "cargo_nextest", "cargo_doctest", null)
-    ordered(push, "build", "cargo_nextest", null)
-    ordered(push, "smoke", "build", null)
   }
   ["host-owned Cargo settings"] {
     for (_, file in read*("mise*.toml")) { hostOwned(file.text) }

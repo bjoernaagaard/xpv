@@ -27,12 +27,8 @@ jobs:
           clean: "true"
       - name: Run hk CI suite
         run: mise exec -- hk check --all --profile ci --no-fail-fast --github-annotations
-      # hk smoke-tests the debug binary; verify the stripped release artifact separately.
-      - name: Build release binary
-        run: mise exec -- cargo build --release --bin xpv
+      # hk's nextest run smoke-tests the debug binary; repeat against the stripped release build.
       - name: Smoke-test release binary
-        env:
-          XPV_BIN: target/release/xpv
-        run: mise run smoke
+        run: mise run smoke --release
       - name: Ensure clean worktree
         run: git diff --exit-code HEAD

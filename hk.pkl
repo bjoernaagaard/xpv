@@ -2,7 +2,7 @@ amends "hk:/Config.pkl"
 import "hk:/Builtins.pkl"
 
 local py_sources = List("scripts/**/*.py")
-local rust_inputs = List("**/*.rs", "src/**", "Cargo.toml", "Cargo.lock", "clippy.toml", "catalog/**")
+local rust_inputs = List("**/*.rs", "src/**", "Cargo.toml", "Cargo.lock", "clippy.toml", "catalog/**", ".config/nextest.toml")
 
 steps {
   ["ci_contract"] {
@@ -160,15 +160,6 @@ steps {
       effect = "write"
     }
   }
-  ["smoke"] {
-    profiles = List("ci")
-    depends = "build"
-    clean_git_env = true
-    check = new CommandSpec {
-      command = #"XPV_BIN="${CARGO_TARGET_DIR:-target}/debug/xpv" mise run smoke"#
-      effect = "write"
-    }
-  }
 }
 
 hooks {
@@ -190,14 +181,6 @@ hooks {
         profiles = null
       }
       ["cargo_nextest"] = (module.steps["cargo_nextest"]) {
-        profiles = null
-        glob = rust_inputs
-      }
-      ["build"] = (module.steps["build"]) {
-        profiles = null
-        glob = rust_inputs
-      }
-      ["smoke"] = (module.steps["smoke"]) {
         profiles = null
         glob = rust_inputs
       }

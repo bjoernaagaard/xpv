@@ -1,0 +1,7 @@
+# Headless Chrome smoke tests each launch a browser; cap how many run at once.
+[test-groups]
+chrome = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = "binary(smoke) & test(/^chrome_/)"
+test-group = "chrome"
