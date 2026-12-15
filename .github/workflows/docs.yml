@@ -57,7 +57,7 @@ jobs:
           CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
           CAFE_REPO: ${{ github.repository }}
       - name: Deploy docs preview to Cloudflare Workers
-        if: github.event_name == 'pull_request' && vars.CLOUDFLARE_ACCOUNT_ID != '' && env.CLOUDFLARE_API_TOKEN != ''
+        if: github.event_name == 'pull_request' && vars.CLOUDFLARE_ACCOUNT_ID != ''
         working-directory: website
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_CI_TOKEN }}
@@ -65,7 +65,12 @@ jobs:
           CAFE_TOKEN: ${{ secrets.CAFE_RELEASE_TOKEN }}
           CAFE_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: cf previews deploy ./out --preview-name "pr-${PR_NUMBER}"
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "CLOUDFLARE_CI_TOKEN is unset; skipping preview deploy"
+            exit 0
+          fi
+          cf previews deploy ./out --preview-name "pr-${PR_NUMBER}"
 
   verify-live:
     name: Verify public docs serve the latest release

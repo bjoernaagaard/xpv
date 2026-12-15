@@ -94,6 +94,25 @@ const probeFacts = (() => {
     return [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]), m[4] === undefined ? 1 : parseFloat(m[4])];
   }
 
+  let canvasBaseRgba;
+  function defaultCanvasRgba() {
+    if (canvasBaseRgba !== undefined) return canvasBaseRgba;
+    canvasBaseRgba = [255, 255, 255, 1];
+    const root = document.documentElement;
+    if (!root) return canvasBaseRgba;
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:fixed;width:0;height:0;visibility:hidden;pointer-events:none;background-color:Canvas;";
+    root.appendChild(probe);
+    try {
+      const bg = getComputedStyle(probe).backgroundColor;
+      const parsed = parseRgba(xpvNormalizeCssColor(bg));
+      if (parsed && parsed[3] >= 0.999) canvasBaseRgba = parsed;
+    } finally {
+      probe.remove();
+    }
+    return canvasBaseRgba;
+  }
+
   function effectiveBg(el) {
     const layers = [];
     let base = null;
@@ -111,7 +130,7 @@ const probeFacts = (() => {
       }
       cur = cur.parentElement;
     }
-    base ??= [255, 255, 255, 1];
+    base ??= defaultCanvasRgba();
     let [r, g, b] = base;
     for (let i = layers.length - 1; i >= 0; i--) {
       const [lr, lg, lb, a] = layers[i];
@@ -634,11 +653,16 @@ const probeFacts = (() => {
           }
           if (t.error_y && t.error_y.visible) facts.error_bars += (t.y || []).length;
         }
-        if (mode.includes("text") && mode.includes("markers")) xpvMark(facts, "text", (t.text || []).length);
+        if (mode.includes("text") && mode.includes("markers")) {
+          const nText = Array.isArray(t.text) ? t.text.length : isText(t.text) ? 1 : 0;
+          if (nText) xpvMark(facts, "text", nText);
+        }
       } else if (type === "pie") {
         xpvMark(facts, "arc", (t.values || []).length);
       } else if (type === "heatmap" || type === "contour") {
-        xpvMark(facts, "cell", (t.z || []).flat().length);
+        const rows = t.z && typeof t.z.length === "number" ? Array.from(t.z) : [];
+        const cells = rows.reduce((n, r) => n + (r && typeof r.length === "number" ? r.length : 1), 0);
+        if (cells) xpvMark(facts, "cell", cells);
         facts.continuous_colors = asList(t.colorscale).map((stop) => stop?.[1]).filter(isText);
         facts.continuous_ordered = facts.continuous_colors.length > 0;
       } else if (type === "box") {
@@ -714,13 +738,50 @@ const probeFacts = (() => {
     return finiteDomain(extent?.[0], extent?.[1]);
   }
 
+  function echartsCategoryLabels(ax, model, key, index) {
+    const direct = (ax?.data ?? []).map(echartsValue).filter((v) => v != null).map(String);
+    if (direct.length) return direct;
+    const scale = model?.getComponent?.(key, index)?.axis?.scale;
+    if (!scale) return [];
+    const ticks = scale.getTicks?.() ?? [];
+    if (typeof scale.getLabel === "function" && ticks.length) {
+      return ticks.map((tick) => scale.getLabel(tick)).filter((v) => v != null).map(String);
+    }
+    const cats = scale.getCategories?.() ?? scale._ordinalMeta?.categories;
+    return Array.isArray(cats) ? cats.filter((v) => v != null).map(String) : [];
+  }
+
+  function echartsSeriesRows(model, series, seriesIndex) {
+    if (Array.isArray(series.data) && series.data.length) {
+      return { data: series.data, list: null, count: series.data.length };
+    }
+    const list = model?.getSeriesByIndex?.(seriesIndex)?.getData?.();
+    const count = typeof list?.count === "function" ? list.count() : 0;
+    return { data: null, list, count };
+  }
+
+  function echartsListPairs(list, count) {
+    if (!list || count <= 0) return [];
+    const xDim = list.mapDimension?.("x") ?? list.dimensions?.[0];
+    const yDim = list.mapDimension?.("y") ?? list.dimensions?.[1];
+    if (xDim == null || yDim == null) return [];
+    const pairs = [];
+    for (let idx = 0; idx < count; idx++) {
+      pairs.push([list.get(xDim, idx), list.get(yDim, idx)]);
+    }
+    return pairs;
+  }
+
   function echartsAxes(facts, options, model) {
     for (const key of ["xAxis", "yAxis"]) {
       asList(options[key]).forEach((ax, i) => {
         if (!ax || ax.show === false) return;
         const dim = key[0];
-        const category = ax.type === "category";
-        const labels = (ax.data ?? []).map(echartsValue).filter((v) => v != null).map(String);
+        const axisType = ax.type || model?.getComponent?.(key, i)?.axis?.type;
+        const category = axisType === "category";
+        const labels = category
+          ? echartsCategoryLabels(ax, model, key, i)
+          : (ax.data ?? []).map(echartsValue).filter((v) => v != null).map(String);
         const labelStyle = ax.axisLabel ?? {};
         for (const text of labels.slice(0, 60)) echartsText(facts, text, labelStyle, "tick", labelStyle.rotate);
         echartsText(facts, ax.name, ax.nameTextStyle, "axis-title");
@@ -730,7 +791,7 @@ const probeFacts = (() => {
           : scale?.getTicks?.()?.length ?? 6;
         facts.axes.push({
           dim, side: ax.position || (dim === "x" ? "bottom" : i === 0 ? "left" : "right"), panel: 0,
-          scale: category ? "band" : ax.type === "log" ? "log" : ax.type === "time" ? "time" : "linear",
+          scale: category ? "band" : axisType === "log" ? "log" : axisType === "time" ? "time" : "linear",
           domain: category ? null : echartsExtent(model, key, i),
           title: stringOrNull(ax.name), ticks, labels,
           grid: !!ax.splitLine && ax.splitLine.show !== false && (!!ax.splitLine.show || !category),
@@ -740,8 +801,9 @@ const probeFacts = (() => {
     }
   }
 
-  function echartsLine(facts, inst, series, seriesIndex, color, categories, box) {
-    const data = series.data ?? [];
+  function echartsLine(facts, inst, model, series, seriesIndex, color, categories, box) {
+    const { data: rawData, list, count } = echartsSeriesRows(model, series, seriesIndex);
+    const data = rawData ?? echartsListPairs(list, count);
     const page = [];
     let endY = null;
     let lastValue = null;
@@ -773,8 +835,9 @@ const probeFacts = (() => {
     if (series.areaStyle) xpvMark(facts, "area");
   }
 
-  function echartsScatter(facts, model, series) {
-    const data = series.data ?? [];
+  function echartsScatter(facts, model, series, seriesIndex) {
+    const { data: rawData, list, count } = echartsSeriesRows(model, series, seriesIndex);
+    const data = rawData ?? echartsListPairs(list, count);
     const xm = echartsExtent(model, "xAxis", series.xAxisIndex ?? 0);
     const ym = echartsExtent(model, "yAxis", series.yAxisIndex ?? 0);
     if (xm && ym) {
@@ -862,11 +925,20 @@ const probeFacts = (() => {
 
   function xpvEchartsFacts(root) {
     const inst = window.echarts?.getInstanceByDom?.(root);
-    if (!inst) return xpvCanvasFactsFromLog(root.querySelector("canvas"));
+    if (!inst) {
+      const fallback = xpvCanvasFactsFromLog(root.querySelector("canvas"));
+      if (!fallback.background || isTransparentColor(fallback.background)) {
+        fallback.background = effectiveBg(root);
+      }
+      return fallback;
+    }
     const facts = xpvEmptyFacts();
     const o = inst.getOption();
     const model = inst.getModel?.();
     const box = rectOf(root);
+    const optionBg = stringOrNull(o?.backgroundColor);
+    const pageBg = effectiveBg(root);
+    facts.background = optionBg && !isTransparentColor(optionBg) ? seenColor(optionBg, 1, pageBg) : pageBg;
     const title = asList(o.title)[0];
     facts.title = stringOrNull(title?.text);
     echartsText(facts, facts.title, title?.textStyle, "title");
@@ -881,41 +953,73 @@ const probeFacts = (() => {
     facts.continuous_ordered = facts.continuous_colors.length > 0;
     const palette = asList(o.color);
     const series = asList(o.series).filter(Boolean);
-    const xs = asList(o.xAxis)[0]?.data?.map(echartsValue);
-    const categories = xs ?? asList(o.yAxis)[0]?.data?.map(echartsValue) ?? [];
+    const xAxis0 = asList(o.xAxis)[0];
+    const yAxis0 = asList(o.yAxis)[0];
+    const xs = echartsCategoryLabels(xAxis0, model, "xAxis", 0);
+    const categories = xs.length ? xs : echartsCategoryLabels(yAxis0, model, "yAxis", 0);
+    const horizontalBar = (yAxis0?.type || model?.getComponent?.("yAxis", 0)?.axis?.type) === "category"
+      && (xAxis0?.type || model?.getComponent?.("xAxis", 0)?.axis?.type) !== "category";
     series.forEach((s, i) => {
       const color = stringOrNull(s.itemStyle?.color ?? s.lineStyle?.color ?? palette[i % palette.length]);
       if (isText(s.name)) facts.texts.push(s.name);
-      const data = s.data ?? [];
+      const { data, list, count } = echartsSeriesRows(model, s, i);
       if (s.type === "bar") {
-        data.forEach((item, index) => {
-          const value = echartsValue(item);
-          facts.bars.push({
-            x: 0, y: 0, width: 0, height: 0, panel: 0, opacity: 1,
-            fill: stringOrNull(item?.itemStyle?.color ?? color),
-            label: categories[index] == null ? null : String(categories[index]),
-            value: value == null ? null : finiteOr(Number(value), null),
+        if (data) {
+          data.forEach((item, index) => {
+            const value = echartsValue(item);
+            facts.bars.push({
+              x: 0, y: 0, width: 0, height: 0, panel: 0, opacity: 1,
+              fill: stringOrNull(item?.itemStyle?.color ?? color),
+              label: categories[index] == null ? null : String(categories[index]),
+              value: value == null ? null : finiteOr(Number(value), null),
+            });
           });
-        });
-        xpvMark(facts, "bar", data.length);
+        } else if (list && count > 0) {
+          const valDim = list.mapDimension?.(horizontalBar ? "x" : "y")
+            ?? list.mapDimension?.("value")
+            ?? list.dimensions?.[1]
+            ?? list.dimensions?.[0];
+          const catDim = list.mapDimension?.(horizontalBar ? "y" : "x") ?? list.dimensions?.[0];
+          for (let index = 0; index < count; index++) {
+            const value = valDim != null ? list.get(valDim, index) : null;
+            const catRaw = catDim != null ? list.get(catDim, index) : index;
+            const label = (typeof catRaw === "number" ? categories[catRaw] : stringOrNull(catRaw))
+              ?? categories[index]
+              ?? stringOrNull(list.getName?.(index));
+            facts.bars.push({
+              x: 0, y: 0, width: 0, height: 0, panel: 0, opacity: 1,
+              fill: stringOrNull(list.getItemVisual?.(index, "style")?.fill ?? color),
+              label: label == null ? null : String(label),
+              value: value == null ? null : finiteOr(Number(value), null),
+            });
+          }
+        }
+        xpvMark(facts, "bar", count);
         if (s.label?.show) echartsText(facts, "value labels", s.label, "label");
       } else if (s.type === "line") {
-        echartsLine(facts, inst, s, i, color, xs ?? [], box);
+        echartsLine(facts, inst, model, s, i, color, xs, box);
       } else if (s.type === "scatter") {
-        echartsScatter(facts, model, s);
+        echartsScatter(facts, model, s, i);
       } else if (s.type === "pie") {
-        xpvMark(facts, "arc", data.length);
-        for (const item of data) if (isText(item?.name)) facts.texts.push(item.name);
+        xpvMark(facts, "arc", count);
+        if (data) {
+          for (const item of data) if (isText(item?.name)) facts.texts.push(item.name);
+        } else if (list) {
+          for (let index = 0; index < count; index++) {
+            const name = list.getName?.(index);
+            if (isText(name)) facts.texts.push(name);
+          }
+        }
       } else if (s.type === "boxplot") {
-        xpvMark(facts, "box", data.length);
+        xpvMark(facts, "box", count);
       } else if (s.type === "heatmap") {
-        xpvMark(facts, "cell", data.length);
+        xpvMark(facts, "cell", count);
       } else if (s.type === "gauge") {
         facts.gauge = true;
       }
     });
     const bars = series.filter((s) => s.type === "bar");
-    const bins = (xs ?? []).every((label) => numericTextValue(label) !== null);
+    const bins = xs.every((label) => numericTextValue(label) !== null);
     if (bars.length >= 2 && bins && bars.some((s) => s.stack || s.barGap === "-100%")) facts.overlaid_bar_groups = bars.length;
     echartsLegend(facts, inst, model, asList(o.legend)[0], series, palette, box);
     const drawn = echartsDrawnTexts(inst, box);
@@ -1148,14 +1252,19 @@ const probeFacts = (() => {
     facts.title = title;
     facts.legend = legend;
     if (panelRect?.width > 10 && panelRect.height > 10) facts.panels.push(panelRect);
-    const log = canvasLogs.get(canvas);
-    if (!log) return facts;
+    const pageBg = canvas ? effectiveBg(canvas) : null;
+    const log = canvas ? canvasLogs.get(canvas) : null;
+    if (!log) {
+      facts.background = pageBg;
+      return facts;
+    }
 
     const { cRect, strokes, fills, texts } = canvasPageGeometry(canvas, log);
     recordCanvasTexts(facts, texts);
     const panel = facts.panels[0] ?? inferCanvasPanel(strokes, cRect);
     if (panel) facts.panels = [panel];
-    recordCanvasFills(facts, fills, panel, cRect);
+    recordCanvasFills(facts, fills, panel, cRect, pageBg);
+    if (!facts.background || isTransparentColor(facts.background)) facts.background = pageBg;
     const grid = recordCanvasStrokes(facts, strokes, panel);
     if (panel) {
       const used = new Set();
@@ -1289,14 +1398,15 @@ const probeFacts = (() => {
     return recorded;
   }
 
-  function recordCanvasFills(facts, fills, panel, cRect) {
+  function recordCanvasFills(facts, fills, panel, cRect, pageBg) {
     for (const f of fills) {
       if (!f.box || recordCanvasPoints(facts, f, panel)) continue;
       if (f.isRect && f.rect) {
         const coversCanvas = f.rect.width >= cRect.width * 0.85 && f.rect.height >= cRect.height * 0.85;
         const coversPanel = panel && f.rect.width >= panel.width * 0.85 && f.rect.height >= panel.height * 0.85;
         if (coversCanvas || coversPanel) {
-          facts.background = f.color;
+          const under = facts.background ?? pageBg;
+          facts.background = under ? seenColor(f.color, f.alpha, under) : f.color;
           continue;
         }
         if (panel && xpvInside(f.rect, panel, 4) && f.rect.width >= 2 && f.rect.height >= 2) {
@@ -1483,15 +1593,28 @@ const probeFacts = (() => {
       const minY = minOf(bottomZone, (t) => t.y);
       const topRow = bottomZone.filter((t) => t.y - minY <= 12);
       const belowRow = bottomZone.filter((t) => t.y - minY > 12);
-      // Items aligned vertically under a topRow tick are line-2 of multi-line ticks (e.g. uPlot dates).
+      const topBottom = maxOf(topRow, (t) => t.y + t.height);
+      const lineHeight = Math.max(10, maxOf(topRow, (t) => Math.max(t.height, t.font_size_px)));
+      // Cluster lower texts by y so a single centered x-axis title is not merged into a tick.
+      const clusters = [];
+      for (const b of belowRow.slice().sort((a, b) => a.y - b.y)) {
+        const last = clusters.at(-1);
+        if (last && b.y - last[0].y <= 12) last.push(b);
+        else clusters.push([b]);
+      }
       const xTicks = topRow.map((t) => ({ ...t }));
       const titleCandidates = [];
-      for (const b of belowRow) {
-        const parent = xTicks.find((t) => Math.abs(t.cx - b.cx) <= 14);
-        if (parent) {
-          parent.text = `${parent.text} ${b.text}`;
+      for (const cluster of clusters) {
+        const pairs = cluster.map((b) => ({ b, parent: xTicks.find((t) => Math.abs(t.cx - b.cx) <= 14) }));
+        const matched = pairs.filter((p) => p.parent);
+        const gap = minOf(cluster, (b) => b.y) - topBottom;
+        if (matched.length >= 2 && gap <= lineHeight * 1.35) {
+          for (const { b, parent } of pairs) {
+            if (parent) parent.text = `${parent.text} ${b.text}`;
+            else titleCandidates.push(b);
+          }
         } else {
-          titleCandidates.push(b);
+          titleCandidates.push(...cluster);
         }
       }
       const xTitle = titleCandidates.length === 1 ? titleCandidates[0].text : null;
@@ -1543,7 +1666,9 @@ const probeFacts = (() => {
     }
 
     const canvas = root.querySelector(".u-wrap canvas") || root.querySelector("canvas");
-    return xpvCanvasFactsFromLog(canvas, { title, panelRect, legend });
+    const facts = xpvCanvasFactsFromLog(canvas, { title, panelRect, legend });
+    if (!facts.background || isTransparentColor(facts.background)) facts.background = effectiveBg(root);
+    return facts;
   }
 
   // ---------------------------------------------------------------- pixels (canvas, img)
@@ -1629,7 +1754,7 @@ const probeFacts = (() => {
 
   return {
     boundingRect, effectiveBg, finiteOr, maxOf, minOf, numericTextValue, opacityChain,
-    pageRect, rectOf, seenColor, xpvChartFacts, xpvMplText, xpvNormalizeCssColor,
+    pageRect, rectOf, seenColor, xpvChartFacts, xpvEmptyFacts, xpvMplText, xpvNormalizeCssColor,
     xpvPixelPalette, xpvVegaView,
   };
 })();

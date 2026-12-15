@@ -2,7 +2,7 @@ amends "hk:/Config.pkl"
 import "hk:/Builtins.pkl"
 
 local py_sources = List("scripts/**/*.py")
-local rust_inputs = List("**/*.rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "catalog/**")
+local rust_inputs = List("**/*.rs", "src/**", "Cargo.toml", "Cargo.lock", "clippy.toml", "catalog/**")
 
 steps {
   ["cargo_fmt"] = Builtins.cargo_fmt
@@ -28,14 +28,16 @@ steps {
           from pathlib import Path
 
           cargo = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
-          pyproject = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+          dynamic = project.get("dynamic", [])
+          if "version" in project or "version" not in dynamic:
+              sys.exit(f"pyproject.toml must declare dynamic version from Cargo.toml (dynamic={dynamic!r})")
+
           plugin = json.loads(Path(".claude-plugin/plugin.json").read_text())["version"]
+          if plugin != cargo:
+              sys.exit(f"version mismatch: .claude-plugin/plugin.json ({plugin}) != Cargo.toml ({cargo})")
+
           mcp = json.loads(Path("mcp.json").read_text())["mcpServers"]["xpv"]
-
-          for label, value in [("pyproject.toml", pyproject), (".claude-plugin/plugin.json", plugin)]:
-              if value != cargo:
-                  sys.exit(f"version mismatch: {label} ({value}) != Cargo.toml ({cargo})")
-
           launch = [mcp.get("command"), *mcp.get("args", [])]
           expected = ["uvx", "--python", ">=3.10", "xpv@latest", "mcp"]
           if launch != expected:

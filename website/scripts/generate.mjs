@@ -326,7 +326,7 @@ ${conflictBlocks.join('\n\n')}
 `,
   );
 
-  // 6 Group pages (65 mechanical findings)
+  // Group pages (one per thematic finding group)
   const groupSlugs = [];
   for (const g of groups) {
     groupSlugs.push(g.id);
@@ -361,7 +361,7 @@ ${rows.join('\n')}
   }
   writeMeta('catalog/groups', 'Finding Groups', groupSlugs);
 
-  // 3 Workflow rule pages (174 rules)
+  // Workflow rule pages (one per primary workflow)
   const workflows = [
     { id: 'charts', title: 'Chart Principles' },
     { id: 'tables', title: 'Table Principles' },
@@ -642,7 +642,7 @@ mkdirSync(refDir, { recursive: true });
 
 const bookData = JSON.parse(runXpv(bin, ['book', '--format', 'json']));
 const mcpData = introspectMcp(bin, version);
-renderShowcases(bin);
+const showcaseData = renderShowcases(bin);
 generateCatalog(bookData, mcpData.conflicts);
 generateStarters(bin, mcpData.starters);
 generateCli(bin, version);
@@ -650,5 +650,5 @@ generateMcp(mcpData);
 writeMeta('.', 'Reference', ['catalog', 'starters', 'cli', 'mcp']);
 
 console.log(
-  `xpv generate.mjs: ${bookData.rules.length} rules, ${bookData.findings.length} findings, ${Object.keys(bookData.books).length} books, ${mcpData.tools.length} MCP tools, 3 showcases`,
+  `xpv generate.mjs: ${bookData.rules.length} rules, ${bookData.findings.length} findings, ${Object.keys(bookData.books).length} books, ${mcpData.tools.length} MCP tools, ${Object.keys(showcaseData).length} showcases`,
 );

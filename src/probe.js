@@ -2,7 +2,7 @@
 async function measureDom() {
   const {
     boundingRect, effectiveBg, finiteOr, maxOf, minOf, numericTextValue, opacityChain,
-    pageRect, rectOf, seenColor, xpvChartFacts, xpvMplText, xpvNormalizeCssColor,
+    pageRect, rectOf, seenColor, xpvChartFacts, xpvEmptyFacts, xpvMplText, xpvNormalizeCssColor,
     xpvPixelPalette, xpvVegaView,
   } = probeFacts;
   const { isTransparentColor, matrixRotationDeg } = window.__xpvProbeHook;
@@ -114,8 +114,9 @@ async function measureDom() {
           try {
             const pt = new DOMPoint(cx, cy).matrixTransform(ctm.inverse());
             if (!shape.el.isPointInFill(pt)) continue;
-          } catch {
+          } catch (err) {
             // Singular SVG transforms cannot be inverted. Keep the bounding-box hit.
+            if (err?.name !== "InvalidStateError") throw err;
           }
         }
       }
@@ -203,7 +204,7 @@ async function measureDom() {
     }
     for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
       const cs = getComputedStyle(cur);
-      if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) return true;
+      if (cs.display === "none" || (cur === el && cs.visibility === "hidden") || parseFloat(cs.opacity) === 0) return true;
       const tag = cur.tagName.toLowerCase();
       if (tag === "details" && !cur.open && cur !== el) {
         const summary = cur.querySelector(":scope > summary");
@@ -308,16 +309,16 @@ async function measureDom() {
   // A data-xpv-twin SVG gives the Vega adapter the same geometry for canvas and SVG views.
   async function attachVegaTwin(root, figure, twins) {
     const view = xpvVegaView(root);
-    if (!view?.toSVG) return;
+    if (!view?.toSVG) return null;
     let svgText;
     try {
       svgText = await view.toSVG();
-    } catch {
-      // A detached or incomplete Vega view may no longer render to SVG.
-      return;
+    } catch (err) {
+      // Surface detached or broken Vega views through ChartFacts.error instead of dropping them.
+      return String(err?.message ?? err).slice(0, 200);
     }
     const canvas = root.querySelector("canvas");
-    if (!canvas) return;
+    if (!canvas) return null;
     const twin = document.createElement("div");
     twin.dataset.xpvTwin = "svg";
     const cr = canvas.getBoundingClientRect();
@@ -332,6 +333,7 @@ async function measureDom() {
     if (reposition) root.style.position = "relative";
     root.appendChild(twin);
     figure.twin = true;
+    return null;
   }
 
   function figureIndexOf(el) {
@@ -346,8 +348,13 @@ async function measureDom() {
   try {
     for (const [i, root] of figureRoots.entries()) {
       const figure = figures[i];
-      if (figure.backend === "vega" && figure.kind === "canvas") await attachVegaTwin(root, figure, twins);
-      figure.facts = xpvChartFacts(root, figure.backend);
+      let twinError = null;
+      if (figure.backend === "vega" && figure.kind === "canvas") {
+        twinError = await attachVegaTwin(root, figure, twins);
+      }
+      figure.facts = twinError
+        ? { ...xpvEmptyFacts(), error: twinError }
+        : xpvChartFacts(root, figure.backend);
     }
     measureSvgText();
     measureMatplotlibText();
@@ -470,13 +477,15 @@ async function measureDom() {
   }
 
   function measureSvgMarks() {
-    const markSelectors = "rect, path, circle, polygon, line, ellipse, polyline";
+    const markSelectors = "rect, path, circle, polygon, line, ellipse, polyline, use";
     figureRoots.forEach((root, fi) => {
       if (figures[fi].kind !== "svg" && !figures[fi].twin) return;
       const rr = root.getBoundingClientRect();
       const seenColors = new Map();
       for (const el of root.querySelectorAll(markSelectors)) {
         if (!el.closest("svg")) continue;
+        if (el.closest("defs, clipPath, mask, pattern, marker")) continue;
+        if (el.tagName.toLowerCase() === "use" && el.closest("g[id^='text_']")) continue;
         const r = el.getBoundingClientRect();
         if (r.width <= 0 && r.height <= 0) continue;
         // Plot backgrounds and frames span the whole figure: they are not data marks.
@@ -529,12 +538,23 @@ async function measureDom() {
     for (const drawable of sources) {
       const r = drawable.getBoundingClientRect();
       if (r.width < 20 || r.height < 20) continue;
-      if (drawable instanceof SVGImageElement || drawable instanceof HTMLImageElement) {
+      if (drawable instanceof HTMLImageElement) {
+        if (!drawable.complete || !drawable.naturalWidth) continue;
+      } else if (drawable instanceof SVGImageElement) {
+        let timer;
         try {
-          await drawable.decode();
-        } catch {
-          // Broken or replaced images have no readable bitmap.
-          continue;
+          await Promise.race([
+            drawable.decode(),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error("decode timeout")), 1000);
+            }),
+          ]);
+        } catch (err) {
+          // Broken or stalled SVG images have no readable bitmap.
+          if (err?.message === "decode timeout" || err instanceof DOMException) continue;
+          throw err;
+        } finally {
+          clearTimeout(timer);
         }
       }
       for (const c of xpvPixelPalette(drawable, r.width, r.height)) {
@@ -718,7 +738,6 @@ async function measureDom() {
   const viewRects = new Set();
   for (const el of document.querySelectorAll("svg, canvas")) {
     if (el.parentElement && el.parentElement.closest("svg")) continue;
-    if (el.closest('[data-xpv-twin="svg"]')) continue;
     const r = rectOf(el);
     if (r.x + r.width <= 0 || r.y + r.height <= 0) continue;
     if (r.width >= 120 && r.height >= 80) viewRects.add([r.x, r.y, r.width, r.height].map(Math.round).join(","));
@@ -729,7 +748,7 @@ async function measureDom() {
     viewport_height: vh,
     scroll_width: document.documentElement.scrollWidth,
     scroll_height: document.documentElement.scrollHeight,
-    svg_count: document.querySelectorAll('svg:not([data-xpv-twin="svg"] svg)').length,
+    svg_count: figures.filter((f) => f.kind === "svg").length,
     canvas_count: document.querySelectorAll("canvas").length,
     view_count: viewRects.size,
     table_count: tables.length,

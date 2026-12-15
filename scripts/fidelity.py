@@ -168,8 +168,8 @@ def section_gate(s: Section) -> None:
 
 
 # ------------------------------------------------------------------------------ ast
-# (row, file, source, rule, expected count) under --static-only. Oracle: the rendered DOM
-# verdict for the same chart (p1, p5, p7 were confirmed rendered in the audit).
+# (row, file, source, rule, expected count) under --static-only.
+# Oracle: the rendered DOM verdict for the same chart.
 AST_ROWS = [
     (
         "scatter range beside unrelated bar",
@@ -472,6 +472,76 @@ vegaEmbed("#vis", {
 """
 
 
+LAZY_IMG_SRC = (
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='200'%3E"
+    "%3Crect width='320' height='200' fill='%230072B2'/%3E%3C/svg%3E"
+)
+LAZY_IMG_PAGE = (
+    "<!doctype html><html><body>"
+    '<div style="height:2600px">Spacer above offscreen lazy image</div>'
+    f'<img loading="lazy" width="320" height="200" alt="Offscreen lazy chart" src="{LAZY_IMG_SRC}">'
+    "</body></html>"
+)
+
+DARK_SCHEME_PAGE = """<!doctype html><html><head>
+<meta name="color-scheme" content="light dark">
+</head><body>
+<p>Readable body text on default Canvas</p>
+</body></html>"""
+
+DARK_CARD_CANVAS_PAGE = """<!doctype html><html><body style="background:#111;color:#fff">
+<div class="uplot"><div class="u-wrap" style="position:relative">
+  <div class="u-over" style="position:absolute;left:20px;top:30px;width:320px;height:110px"></div>
+  <canvas width="360" height="190"></canvas>
+</div></div>
+<script>
+const ctx = document.querySelector("canvas").getContext("2d");
+ctx.font = "14px sans-serif";
+ctx.fillStyle = "#ffffff";
+ctx.fillText("Light label on dark card", 40, 22);
+ctx.beginPath();
+ctx.moveTo(20, 30); ctx.lineTo(340, 30);
+ctx.moveTo(20, 140); ctx.lineTo(340, 140);
+ctx.strokeStyle = "#444";
+ctx.stroke();
+ctx.fillStyle = "#ffffff";
+ctx.fillText("0", 30, 158);
+ctx.fillText("50", 172, 158);
+ctx.fillText("100", 310, 158);
+ctx.fillText("Elapsed time (s)", 130, 180);
+</script>
+</body></html>"""
+
+MPL_USE_SCATTER_PAGE = """<!doctype html><html><body>
+<svg width="400" height="240" viewBox="0 0 400 240">
+  <metadata>Matplotlib v3.9</metadata>
+  <defs>
+    <path id="dot" d="M -4 -4 L 4 -4 L 4 4 L -4 4 z"/>
+  </defs>
+  <g id="figure_1"><g id="axes_1">
+    <g id="patch_1"><path d="M 40 20 L 360 20 L 360 200 L 40 200 z" style="fill: #ffffff"/></g>
+    <g id="PathCollection_1">
+      <use href="#dot" x="100" y="100" style="fill: #d62728; stroke: #d62728"/>
+      <use href="#dot" x="180" y="80" style="fill: #d62728; stroke: #d62728"/>
+    </g>
+    <g id="PathCollection_2">
+      <use href="#dot" x="220" y="140" style="fill: #2ca02c; stroke: #2ca02c"/>
+      <use href="#dot" x="300" y="120" style="fill: #2ca02c; stroke: #2ca02c"/>
+    </g>
+  </g></g>
+</svg>
+</body></html>"""
+
+TABLE_WITH_ICON_PAGE = """<!doctype html><html><body>
+<svg style="display:none">
+  <symbol id="icon-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></symbol>
+</svg>
+<svg width="16" height="16"><use href="#icon-info"/></svg>
+<table><caption>Quarterly totals</caption><thead><tr><th>Quarter</th><th>Total</th></tr></thead>
+<tbody><tr><td>Q1</td><td style="text-align:right">10</td></tr></tbody></table>
+</body></html>"""
+
+
 def section_probes(s: Section) -> None:
     run = look(s.xpv, s.write("probes.html", PROBE_PAGE), "--format", "json")
     dom = run.report["dom_metrics"]
@@ -515,6 +585,59 @@ def section_probes(s: Section) -> None:
         (vega["svg_count"], figure),
     )
 
+    lazy = look(s.xpv, s.write("lazy_img.html", LAZY_IMG_PAGE), "--format", "json")
+    s.expect(
+        "offscreen lazy img does not hang",
+        lazy.rc == 0 and any(f["kind"] == "img" for f in lazy.report["dom_metrics"]["figures"]),
+        lazy.report.get("dom_metrics", {}).get("figures"),
+    )
+
+    dark_scheme = look(
+        s.xpv, s.write("dark_scheme.html", DARK_SCHEME_PAGE), "--theme", "dark", "--format", "json"
+    )
+    dark_texts = dark_scheme.report["dom_metrics"]["text_items"]
+    s.expect(
+        "dark-scheme default Canvas avoids false 1:1 contrast",
+        count(dark_scheme, "low-contrast") == 0
+        and bool(dark_texts)
+        and dark_texts[0]["background"] != "rgb(255, 255, 255)",
+        (dark_texts, dark_scheme.report["defects"]),
+    )
+
+    dark_card = look(s.xpv, s.write("dark_card.html", DARK_CARD_CANVAS_PAGE), "--format", "json")
+    dark_figures = dark_card.report["dom_metrics"]["figures"]
+    dark_fig = next(f for f in dark_figures if f["backend"] == "uplot")
+    dark_x = next(a for a in dark_fig["facts"]["axes"] if a["dim"] == "x")
+    s.expect(
+        "dark-card canvas inherits dark background for contrast",
+        count(dark_card, "low-contrast") == 0
+        and dark_fig["facts"]["background"] == "rgb(17, 17, 17)",
+        (dark_fig["facts"]["background"], dark_card.report["defects"]),
+    )
+    s.expect(
+        "centered canvas x-axis title stays distinct from ticks",
+        dark_x["title"] == "Elapsed time (s)" and dark_x["labels"] == ["0", "50", "100"],
+        dark_x,
+    )
+
+    mpl_use = look(s.xpv, s.write("mpl_use.html", MPL_USE_SCATTER_PAGE), "--format", "json")
+    palette = {c["color"] for c in mpl_use.report["dom_metrics"]["palette_colors"]}
+    s.expect(
+        "matplotlib <use> scatter marks populate palette_colors",
+        {"rgb(214, 39, 40)", "rgb(44, 160, 44)"} <= palette,
+        sorted(palette),
+    )
+
+    icon_tbl = look(
+        s.xpv, s.write("icon_table.html", TABLE_WITH_ICON_PAGE), "--checklist", "--format", "json"
+    )
+    icon_dom = icon_tbl.report["dom_metrics"]
+    s.expect(
+        "hidden sprite and 16px icon do not inflate svg_count",
+        icon_dom["svg_count"] == 0 and icon_dom["table_count"] == 1,
+        (icon_dom["svg_count"], icon_dom["table_count"]),
+    )
+
 
 # ---------------------------------------------------------------------------- tiers
 @cache
@@ -537,8 +660,6 @@ SOURCE = (
     " xref='paper', yref='paper')\n"
 )
 TITLES = "fig.update_layout(title='T', xaxis_title='x', yaxis_title='y')\n"
-# (row, file, source, rule, expected count) rendered. Oracles: Cleveland (1994), "From 3
-# to 10 tick marks are generally sufficient"; Tufte (2001) Lie Factor 0.95 to 1.05.
 
 
 def cramped_row(i: int) -> str:
@@ -590,6 +711,8 @@ TIER_FILES = {
     + TITLES
     + SOURCE,
 }
+# (row, file, rule, expected count) rendered. Oracles: Cleveland (1994), "From 3 to 10
+# tick marks are generally sufficient"; Tufte (2001) Lie Factor 0.95 to 1.05.
 TIER_COUNT_ROWS = [
     ("7px axis label", "tiny.html", "tiny-axis-labels", 1),
     # Library-default time axes reach 11-23 ticks on clean lab and docs charts (lab run

@@ -9,7 +9,7 @@ Two corpora share one run:
   finding on one backend, as a `bad` page that must raise the finding or a `clean`
   twin that must raise nothing. The run prints a finding x backend matrix.
 
-Usage: scripts/lab.py [--base URL] [--docs N] [--no-lab] [--only SUBSTR] [--jobs N]
+Usage: scripts/lab.py [--base URL] [--xpv BIN] [--docs N] [--no-lab] [--only SUBSTR] [--jobs N]
 """
 
 from __future__ import annotations

@@ -204,11 +204,12 @@ async function shoot(port, path) {
   });
   const target = await targetRes.json();
   const page = connect(target.webSocketDebuggerUrl);
-  await page.opened;
   try {
+    await page.opened;
     await page.call("Page.enable");
     await page.call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
     const loaded = page.once("Page.loadEventFired");
+    loaded.catch(() => {});
     const nav = await page.call("Page.navigate", { url: BASE + path });
     if (nav.errorText) throw new Error(`navigate ${path}: ${nav.errorText}`);
     await loaded;
@@ -407,29 +408,26 @@ function indexPage() {
   const head = backends.map((b) => `<th data-be="${esc(b)}">${esc(b)}</th>`).join("");
   const body = rows.map((row) => {
     const isClean = row.startsWith("clean-");
-    const outcomes = [];
+    const rowOutcomes = [];
     const tds = backends.map((be) => {
       const slot = cell.get(row)?.get(be);
       if (!slot) return `<td data-be="${esc(be)}"></td>`;
       const parts = [];
-      if (slot.bad) { parts.push(badge(slot.bad.outcome)); outcomes.push(slot.bad.outcome); }
-      if (slot.twin) { parts.push(slot.bad ? badge(slot.twin.outcome, " small") : badge(slot.twin.outcome)); outcomes.push(slot.twin.outcome); }
-      return `<td data-be="${esc(be)}" data-o="${outcomes.join(" ")}"><a href="finding/${esc(row)}.html#${esc(be)}" title="${esc(be)}">${parts.join("")}</a></td>`;
+      const cellOutcomes = [];
+      if (slot.bad) { parts.push(badge(slot.bad.outcome)); cellOutcomes.push(slot.bad.outcome); }
+      if (slot.twin) { parts.push(slot.bad ? badge(slot.twin.outcome, " small") : badge(slot.twin.outcome)); cellOutcomes.push(slot.twin.outcome); }
+      rowOutcomes.push(...cellOutcomes);
+      return `<td data-be="${esc(be)}" data-o="${cellOutcomes.join(" ")}"><a href="finding/${esc(row)}.html#${esc(be)}" title="${esc(be)}">${parts.join("")}</a></td>`;
     }).join("");
     const label = isClean ? `(clean ${row.slice(6)})` : row;
-    return `<tr class="${isClean ? "cleanrow" : ""}" data-o="${[...new Set(outcomes)].join(" ")}"><th class="rh"><a href="finding/${esc(row)}.html">${esc(label)}</a></th>${tds}</tr>`;
+    return `<tr class="${isClean ? "cleanrow" : ""}" data-o="${[...new Set(rowOutcomes)].join(" ")}"><th class="rh"><a href="finding/${esc(row)}.html">${esc(label)}</a></th>${tds}</tr>`;
   }).join("\n");
   const foot = backends.map((be) => {
     const b = bad.filter((c) => c.backend === be);
     const q = clean.filter((c) => c.backend === be);
     return `<td data-be="${esc(be)}" title="clean quiet ${count(q, "clean")}/${q.length}">${count(b, "hit")}/${b.length}<br><span class="meta">${pct(count(b, "hit"), b.length)}</span></td>`;
   }).join("");
-  const docsPageCount =
-    typeof summary.docs?.pages === "number"
-      ? summary.docs.pages
-      : Array.isArray(summary.docs?.pages)
-        ? summary.docs.pages.length
-        : "the";
+  const docsPageCount = summary.docs?.pages ?? "the";
   const docs = summary.docs ? `<p class="meta">This run also scored ${docsPageCount} docs pages; see summary.json.</p>` : "";
   const script = `
 const rowsEl = [...document.querySelectorAll("table.m tbody tr")];

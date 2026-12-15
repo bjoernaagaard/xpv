@@ -1,20 +1,19 @@
-[build-system]
-requires = ["maturin>=1.14,<2.0"]
-build-backend = "maturin"
-
 [project]
 name = "xpv"
-version = "0.9.1"
-description = "Stateless, visual-first 19-book chart, table, and view inspector for Python, TypeScript, and coding agents"
+dynamic = ["description", "version"]
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
-keywords = ["visualization", "charts", "tables", "dataviz", "agents"]
+keywords = ["agents", "charts", "dataviz", "tables", "visualization"]
 
 [project.urls]
-Homepage = "https://xpv.dynd.ai/"
 Documentation = "https://xpv.dynd.ai/"
+Homepage = "https://xpv.dynd.ai/"
 Repository = "https://git.cafe/dynd/xpv"
+
+[build-system]
+requires = ["maturin>=1.14,<2.0"]
+build-backend = "maturin"
 
 [tool.maturin]
 bindings = "bin"

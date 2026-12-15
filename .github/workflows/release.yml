@@ -44,17 +44,21 @@ jobs:
           rust = tomllib.loads(Path("mise.toml").read_text())["tools"]["rust"]
           rust_version = rust if isinstance(rust, str) else rust["version"]
           cargo_version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
-          pyproject_version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
-          plugin_version = json.loads(Path(".claude-plugin/plugin.json").read_text())["version"]
-          mcp_server = json.loads(Path("mcp.json").read_text())["mcpServers"]["xpv"]
+          pyproject_project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+          pyproject_dynamic = pyproject_project.get("dynamic", [])
+          if "version" in pyproject_project or "version" not in pyproject_dynamic:
+              print(
+                  f"::error title=Dynamic version required::pyproject.toml must declare dynamic version from Cargo.toml (dynamic={pyproject_dynamic!r})",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
 
-          for label, val in [
-              ("pyproject.toml", pyproject_version),
-              (".claude-plugin/plugin.json", plugin_version),
-          ]:
-              if val != cargo_version:
-                  print(f"::error title=Version mismatch::{label} ({val}) != Cargo.toml ({cargo_version})", file=sys.stderr)
-                  sys.exit(1)
+          plugin_version = json.loads(Path(".claude-plugin/plugin.json").read_text())["version"]
+          if plugin_version != cargo_version:
+              print(f"::error title=Version mismatch::.claude-plugin/plugin.json ({plugin_version}) != Cargo.toml ({cargo_version})", file=sys.stderr)
+              sys.exit(1)
+
+          mcp_server = json.loads(Path("mcp.json").read_text())["mcpServers"]["xpv"]
 
           launch = [mcp_server.get("command"), *mcp_server.get("args", [])]
           expected_launch = ["uvx", "--python", ">=3.10", "xpv@latest", "mcp"]

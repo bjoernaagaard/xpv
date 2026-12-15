@@ -18,7 +18,8 @@
   };
   let ref = window.vega;
   if (ref) patch(ref);
-  try {
+  const vegaDesc = Object.getOwnPropertyDescriptor(window, "vega");
+  if ((!vegaDesc || vegaDesc.configurable) && Object.isExtensible(window)) {
     Object.defineProperty(window, "vega", {
       configurable: true,
       enumerable: true,
@@ -30,18 +31,20 @@
         if (!patch(value)) queueMicrotask(() => patch(ref));
       },
     });
-  } catch {
-    // A non-configurable Vega global can still expose a patchable View.
-    patch(window.vega);
   }
 
   const canvasLogs = new WeakMap();
   const canvasPaths = new WeakMap();
   const path2dRecords = new WeakMap();
+  const canvasActivity = { drawAt: 0 };
   const MAX_TEXTS = 600;
   const MAX_STROKES = 2000;
   const MAX_FILLS = 2000;
   const MAX_PTS_PER_PATH = 400;
+
+  Object.defineProperty(window, "__xpvCanvasActivity", {
+    value: canvasActivity,
+  });
 
   Object.defineProperty(window, "__xpvProbeHook", {
     value: Object.freeze({ views, canvasLogs, isTransparentColor, matrixRotationDeg }),
@@ -205,6 +208,7 @@
     if (typeof native !== "function") return;
     Reflect.set(proto, name, function (...args) {
       const result = native.apply(this, args);
+      canvasActivity.drawAt = performance.now();
       record(this, args);
       return result;
     });
