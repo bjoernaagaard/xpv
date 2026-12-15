@@ -218,3 +218,64 @@ pub(super) fn extract_categorical_palette<'a>(
     }
     Some(chromatic)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ChartFacts, PageRect, Ratio, overlap_ratio, year_span};
+    use serde_json::json;
+
+    #[test]
+    fn rectangle_coverage_boundaries() {
+        let a = PageRect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        for (case, x, y, width, expected) in [
+            ("same", 0.0, 0.0, 10.0, 1.0),
+            ("quarter", 5.0, 5.0, 10.0, 0.25),
+            ("contained", 0.0, 0.0, 2.0, 0.2),
+            ("touching", 10.0, 0.0, 10.0, 0.0),
+            ("empty", 0.0, 0.0, 0.0, 0.0),
+        ] {
+            let b = PageRect { x, y, width, ..a };
+            assert_eq!(overlap_ratio(&a, &b), Ratio(expected), "{case}");
+        }
+    }
+
+    #[test]
+    fn year_span_boundaries() {
+        for (case, axis, expected) in [
+            ("one year", json!({"labels":["2000"]}), None),
+            (
+                "half years",
+                json!({"labels":[" 2025","q","1990","r"]}),
+                Some(35.0),
+            ),
+            (
+                "minority",
+                json!({"labels":["2000","2001","a","b","c"]}),
+                None,
+            ),
+            (
+                "year domain",
+                json!({"title":"YEAR","domain":[2100,1900]}),
+                Some(200.0),
+            ),
+            (
+                "outside",
+                json!({"title":"Year","domain":[1899,2000]}),
+                None,
+            ),
+            (
+                "not years",
+                json!({"title":"Count","domain":[1990,2020]}),
+                None,
+            ),
+        ] {
+            let facts: ChartFacts = serde_json::from_value(json!({"axes":[axis]})).expect(case);
+            assert_eq!(year_span(&facts), expected, "{case}");
+        }
+    }
+}

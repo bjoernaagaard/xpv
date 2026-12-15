@@ -180,3 +180,58 @@ pub(super) fn missing_context(ctx: &ChartContext<'_>) -> Outcome {
         Outcome::Pass
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Outcome, dual_axis, non_zero_baseline};
+    use crate::rules::tests::{Verdict, chart};
+    use serde_json::json;
+
+    #[test]
+    fn bar_baseline_boundaries() {
+        for (name, domain, scale, expected) in [
+            ("crosses zero", [-50, 50], "linear", Verdict::Pass),
+            ("one percent", [1, 101], "linear", Verdict::Pass),
+            ("above tolerance", [2, 102], "linear", Verdict::Fail),
+            ("negative tolerance", [-101, -1], "linear", Verdict::Pass),
+            ("negative truncation", [-102, -2], "linear", Verdict::Fail),
+            ("reversed", [102, 2], "linear", Verdict::Fail),
+            (
+                "log handled separately",
+                [2, 102],
+                "log",
+                Verdict::NotApplicable,
+            ),
+        ] {
+            let facts =
+                json!({"marks":{"bar":3},"axes":[{"dim":"y","domain":domain,"scale":scale}]});
+            assert_eq!(
+                Verdict::from(chart(facts, non_zero_baseline)),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn dual_axis_panel_attribution() {
+        for (panel, left) in [(0, Some("Revenue")), (1, Some("Cost")), (2, None)] {
+            let facts = json!({"axes":[
+                {"dim":"y","side":"left","panel":0,"title":"Revenue"},
+                {"dim":"y","side":"left","panel":1,"title":"Cost"},
+                {"dim":"y","side":"right","panel":panel,"title":"Rate"}
+            ]});
+            match (chart(facts, dual_axis), left) {
+                (Outcome::Pass, None) => {}
+                (Outcome::Fail(violations), Some(title)) => {
+                    let measured = &violations[0].measured;
+                    assert!(
+                        measured.contains(title) && measured.contains("Rate"),
+                        "panel {panel}: {measured}"
+                    );
+                }
+                (actual, _) => panic!("panel {panel}, left {left:?}: {actual:?}"),
+            }
+        }
+    }
+}

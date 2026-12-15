@@ -38,8 +38,60 @@ pub(super) struct PageSession {
     socket: WebSocket<TcpStream>,
     next_id: u64,
     session_id: Option<String>,
+    navigation: NavigationState,
+}
+
+#[derive(Default)]
+struct NavigationState {
     loaded: bool,
     committed_loaders: Vec<(String, String)>,
+}
+
+impl NavigationState {
+    /// Track top-level navigation commits and load events while discarding subframe chatter.
+    fn record_page_event(&mut self, msg: &Value) {
+        match msg["method"].as_str() {
+            Some("Page.frameNavigated") => {
+                let frame = &msg["params"]["frame"];
+                if frame.get("parentId").is_none_or(Value::is_null)
+                    && let (Some(frame_id), Some(loader_id)) = (
+                        frame.get("id").and_then(Value::as_str),
+                        frame.get("loaderId").and_then(Value::as_str),
+                    )
+                {
+                    self.committed_loaders
+                        .push((frame_id.to_owned(), loader_id.to_owned()));
+                    self.loaded = false;
+                }
+            }
+            Some("Page.loadEventFired") => {
+                self.loaded = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn is_loaded(&self, url: &str, nav: &Value) -> Result<bool> {
+        let Some(frame_id) = nav
+            .get("frameId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            bail!("xpv cdp Page.navigate to {url} returned no frameId");
+        };
+        let Some(loader_id) = nav
+            .get("loaderId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(true);
+        };
+        Ok(self.loaded
+            && self
+                .committed_loaders
+                .iter()
+                .any(|(f, l)| f == frame_id && l == loader_id))
+    }
 }
 
 impl PageSession {
@@ -87,8 +139,7 @@ impl PageSession {
             socket,
             next_id: 1,
             session_id: None,
-            loaded: false,
-            committed_loaders: Vec::new(),
+            navigation: NavigationState::default(),
         };
         let page = browser.initial_page()?;
         let attached = browser.call(
@@ -124,29 +175,6 @@ impl PageSession {
         }
     }
 
-    /// Track top-level navigation commits and load events while discarding subframe chatter.
-    fn record_page_event(&mut self, msg: &Value) {
-        match msg["method"].as_str() {
-            Some("Page.frameNavigated") => {
-                let frame = &msg["params"]["frame"];
-                if frame.get("parentId").is_none_or(Value::is_null)
-                    && let (Some(frame_id), Some(loader_id)) = (
-                        frame.get("id").and_then(Value::as_str),
-                        frame.get("loaderId").and_then(Value::as_str),
-                    )
-                {
-                    self.committed_loaders
-                        .push((frame_id.to_owned(), loader_id.to_owned()));
-                    self.loaded = false;
-                }
-            }
-            Some("Page.loadEventFired") => {
-                self.loaded = true;
-            }
-            _ => {}
-        }
-    }
-
     /// Retain only the events needed by navigation, even on pages with many subframes.
     fn receive(&mut self, deadline: Instant) -> Result<Value> {
         loop {
@@ -160,7 +188,7 @@ impl PageSession {
                     let msg: Value =
                         serde_json::from_str(&text).context("xpv cdp received invalid JSON")?;
                     if msg["sessionId"].as_str() == self.session_id.as_deref() {
-                        self.record_page_event(&msg);
+                        self.navigation.record_page_event(&msg);
                         return Ok(msg);
                     }
                 }
@@ -209,31 +237,11 @@ impl PageSession {
     /// Navigates the page to `url`, ignoring stale `about:blank` load events and returning
     /// immediately for same-document navigations (where Chrome omits `loaderId`).
     pub(super) fn navigate(&mut self, url: &str) -> Result<()> {
-        self.loaded = false;
-        self.committed_loaders.clear();
+        self.navigation = NavigationState::default();
         let nav = self.call("Page.navigate", &json!({ "url": url }))?;
         check_navigate_result(url, &nav)?;
-        let Some(frame_id) = nav
-            .get("frameId")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
-            bail!("xpv cdp Page.navigate to {url} returned no frameId");
-        };
-        let Some(loader_id) = nav
-            .get("loaderId")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
-            return Ok(());
-        };
         let deadline = Instant::now() + NAVIGATE_TIMEOUT;
-        while !(self.loaded
-            && self
-                .committed_loaders
-                .iter()
-                .any(|(f, l)| f == frame_id && l == loader_id))
-        {
+        while !self.navigation.is_loaded(url, &nav)? {
             self.receive(deadline)
                 .context("xpv cdp waiting for Page.loadEventFired")?;
         }
@@ -255,7 +263,7 @@ fn check_navigate_result(url: &str, nav: &Value) -> Result<()> {
 
 #[cfg(test)]
 mod navigation_tests {
-    use super::{check_navigate_result, json};
+    use super::{NavigationState, check_navigate_result, json};
 
     #[test]
     fn navigation_error_text_boundary_table() {
@@ -263,6 +271,7 @@ mod navigation_tests {
         for (case, response, expected) in [
             ("absent", json!({"frameId":"1"}), None),
             ("empty", json!({"errorText":""}), None),
+            ("null", json!({"errorText":null}), None),
             (
                 "missing file",
                 json!({"errorText":"net::ERR_FILE_NOT_FOUND"}),
@@ -284,6 +293,55 @@ mod navigation_tests {
             } else {
                 result.expect(case);
             }
+        }
+    }
+
+    #[test]
+    fn navigation_completion_boundaries() {
+        let commit = |frame| json!({"method":"Page.frameNavigated","params":{"frame":frame}});
+        let blank = commit(json!({"id":"main","loaderId":"blank","url":"about:blank"}));
+        let chart = commit(json!({"id":"main","loaderId":"chart"}));
+        let child = commit(json!({"id":"child","loaderId":"other","parentId":"main"}));
+        let load = json!({"method":"Page.loadEventFired"});
+        let nav = json!({"frameId":"main","loaderId":"chart"});
+        for (case, response, events, expected) in [
+            (
+                "same document",
+                &json!({"frameId":"main"}),
+                vec![],
+                Some(true),
+            ),
+            ("no frame", &json!({}), vec![], None),
+            ("stale load", &nav, vec![&blank, &load], Some(false)),
+            (
+                "new commit needs load",
+                &nav,
+                vec![&blank, &load, &chart],
+                Some(false),
+            ),
+            ("events before reply", &nav, vec![&chart, &load], Some(true)),
+            (
+                "subframe does not reset",
+                &nav,
+                vec![&chart, &load, &child],
+                Some(true),
+            ),
+            (
+                "superseded before load",
+                &nav,
+                vec![&chart, &blank, &load],
+                None,
+            ),
+        ] {
+            let mut state = NavigationState::default();
+            for event in events {
+                state.record_page_event(event);
+            }
+            assert_eq!(
+                state.is_loaded("file:///chart.html", response).ok(),
+                expected,
+                "{case}"
+            );
         }
     }
 }

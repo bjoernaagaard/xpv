@@ -5,6 +5,12 @@ use std::path::Path;
 #[test]
 fn path_to_file_url_matches_node_oracle_table() {
     let cases = [
+        (
+            r"C:\Users\a b\chart.html",
+            "file:///C:/Users/a%20b/chart.html",
+        ),
+        ("charts/a b.html", "file:///charts/a%20b.html"),
+        ("", "file:///"),
         ("/tmp/plain.html", "file:///tmp/plain.html"),
         ("/tmp/a b.html", "file:///tmp/a%20b.html"),
         ("/tmp/a#b.html", "file:///tmp/a%23b.html"),
@@ -55,6 +61,39 @@ fn property_path_to_file_url_round_trips_special_characters() {
                 joined,
                 "percent-decoding must round-trip exact path"
             );
+        }
+    }
+}
+
+#[test]
+fn preview_html_escaping_boundaries() {
+    for (raw, expected) in [
+        ("", ""),
+        ("café 日本", "café 日本"),
+        ("&amp;", "&amp;amp;"),
+        ("<&>\"'", "&lt;&amp;&gt;&quot;&#39;"),
+    ] {
+        assert_eq!(super::escape_html(raw), expected, "{raw:?}");
+    }
+}
+
+#[test]
+fn fragment_wrapper_boundaries() {
+    for (html, fragment) in [
+        ("", true),
+        ("<svg></svg>", true),
+        ("<table></table>", true),
+        (" <!DOCTYPE html><p>ok", false),
+        ("<HTML lang='es'></HTML>", false),
+    ] {
+        let page = super::wrap_if_fragment(html);
+        if fragment {
+            assert!(
+                page.contains("<body") && page.contains(&format!(">{html}</body>")),
+                "fragment {html:?}: {page}"
+            );
+        } else {
+            assert_eq!(page, html, "complete document {html:?}");
         }
     }
 }

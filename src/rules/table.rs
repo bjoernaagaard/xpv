@@ -181,3 +181,33 @@ pub(super) fn table_total_not_set_apart(ctx: &TableContext<'_>) -> Outcome {
         Some(total) => Outcome::fail(format!("row \"{}\" styled like data rows", total.label)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{TableContext, table_flattened_heading_hierarchy};
+    use crate::rules::tests::Verdict;
+    use serde_json::json;
+
+    #[test]
+    fn heading_hierarchy_boundaries() {
+        for (numeric, repeats, spanners, expected) in [
+            (7, 2, 0, Verdict::NotApplicable),
+            (8, 0, 0, Verdict::Pass),
+            (8, 2, 0, Verdict::Fail),
+            (8, 2, 1, Verdict::Pass),
+        ] {
+            let table=serde_json::from_value(json!({
+                "selector":"table","rows":4,"total_cells":12,"vertical_border_cells":0,
+                "zebra_striping":false,"left_aligned_numbers":0,"total_numbers":numeric,
+                "min_padding_px":5,"headers":[],"header_prefix_repeats":repeats,"spanners":spanners,
+                "columns":[{},{"numeric":4,"texts":["1","2","3","4"]},{"numeric":numeric-4,"texts":["5","6","7","8"]}]
+            })).expect("table fixture");
+            let outcome = table_flattened_heading_hierarchy(&TableContext::new(&table));
+            assert_eq!(
+                Verdict::from(outcome),
+                expected,
+                "{numeric} cells, {repeats} repeated headers, {spanners} spanners"
+            );
+        }
+    }
+}

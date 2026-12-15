@@ -632,3 +632,108 @@ pub(crate) fn lower_python_source(path: &Path, source: &str) -> AstFacts {
         signals: lowerer.signals,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{AstGrep, Path, SupportLang, lower_python_source, number_value};
+    use crate::ir::FindingId::{
+        DualAxis, DynamitePlot, LogScaleBars, MissingSource, NonZeroBaseline, RainbowColorscale,
+    };
+    use crate::rules::tests::finding_count;
+
+    #[test]
+    fn signed_numeric_literal_boundaries() {
+        for (input, expected) in [
+            ("-1_000", Some(-1000.0)),
+            ("+1_000", Some(1000.0)),
+            ("-offset", None),
+        ] {
+            let tree = AstGrep::new(input, SupportLang::Python);
+            let expression = tree
+                .root()
+                .dfs()
+                .find(|n| n.kind() == "unary_operator")
+                .expect(input);
+            assert_eq!(number_value(&expression), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn bar_axis_scope_boundaries() {
+        for (case, source, rule, expected) in [
+            (
+                "separate scopes",
+                "def bars():\n fig=px.bar()\ndef trend():\n fig=px.line()\n fig.update_yaxes(range=[5,9])",
+                NonZeroBaseline,
+                0,
+            ),
+            (
+                "same scope",
+                "def bars():\n fig=px.bar()\n fig.update_yaxes(range=[5,9])",
+                NonZeroBaseline,
+                1,
+            ),
+            (
+                "horizontal plotly",
+                "px.bar(orientation='h', range_x=[5,9])",
+                NonZeroBaseline,
+                1,
+            ),
+            (
+                "category axis",
+                "px.bar(orientation='h', range_y=[5,9])",
+                NonZeroBaseline,
+                0,
+            ),
+            (
+                "horizontal matplotlib",
+                "ax.barh(labels, values)\nax.set_xlim(left=5)",
+                NonZeroBaseline,
+                1,
+            ),
+            (
+                "matplotlib log",
+                "plt.bar(x,y)\nplt.yscale('log')",
+                LogScaleBars,
+                1,
+            ),
+            (
+                "altair domain",
+                "alt.Chart(df).mark_bar().encode(y=alt.Y('v',scale=alt.Scale(domain=[2,10])))",
+                NonZeroBaseline,
+                1,
+            ),
+            (
+                "separate altair line",
+                "alt.Chart(df).mark_bar()\nalt.Chart(df).mark_line().encode(y=alt.Y('v',scale=alt.Scale(type='log')))",
+                LogScaleBars,
+                0,
+            ),
+        ] {
+            let facts = lower_python_source(Path::new("chart.py"), source);
+            assert_eq!(finding_count(facts, rule), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn chart_signal_boundaries() {
+        for (source, rule, expected) in [
+            ("plt.plot(x,y)\nax.twinx()", DualAxis, 1),
+            ("px.line(df,secondary_y=False)", DualAxis, 0),
+            ("px.bar(df,error_y='sd')", DynamitePlot, 1),
+            ("px.scatter(df,error_y='sd')", DynamitePlot, 0),
+            (
+                "plt.imshow(data,cmap='nipy_spectral')",
+                RainbowColorscale,
+                1,
+            ),
+            ("plt.imshow(data,cmap='Spectral')", RainbowColorscale, 0),
+            ("plt.title('sOuRcE: survey')", MissingSource, 0),
+            ("plt.title('data:image/png')", MissingSource, 1),
+            ("plt.title('metadata: survey')", MissingSource, 1),
+        ] {
+            let facts = lower_python_source(Path::new("chart.py"), source);
+            assert_eq!(finding_count(facts, rule), expected, "{source}");
+        }
+    }
+}

@@ -588,25 +588,11 @@ fn lines_collide(la: &[[f64; 4]], lb: &[[f64; 4]]) -> bool {
 mod tests {
     use serde_json::json;
 
+    use super::{Outcome, clipped_overflow_px, missing_labels, poor_banking};
     use crate::catalog::BookCatalog;
     use crate::ir::{FindingId, RuleSource};
-    use crate::probe_metrics::DomMetrics;
     use crate::rules::evaluate_dom;
-
-    fn canvas_metrics(background: &str, labels: &[serde_json::Value]) -> DomMetrics {
-        serde_json::from_value(json!({
-            "viewport_width": 800, "viewport_height": 600,
-            "scroll_width": 800, "scroll_height": 600,
-            "svg_count": 0, "canvas_count": 1, "table_count": 0, "mark_count": 0,
-            "content_area_ratio": 0.5, "text_items": [], "palette_colors": [], "tables": [],
-            "figures": [{
-                "kind": "canvas", "backend": "echarts", "selector": "#chart",
-                "x": 0, "y": 0, "width": 800, "height": 600,
-                "facts": { "background": background, "virtual_texts": labels }
-            }]
-        }))
-        .expect("valid canvas measurements")
-    }
+    use crate::rules::tests::{Verdict, chart, chart_metrics};
 
     #[test]
     fn canvas_contrast_boundaries() {
@@ -619,7 +605,8 @@ mod tests {
             ("unknown background", "unknown", "#fff", 24, 1),
         ] {
             let label = json!({"text":"ABCDEFGHIJK", "font_size_px":size, "color":color});
-            let mut metrics = canvas_metrics(background, &[label.clone(), label]);
+            let mut metrics =
+                chart_metrics(json!({"background": background, "virtual_texts":[label,label]}));
             let (defects, applied) = evaluate_dom(&mut metrics, catalog);
             assert!(applied.contains(&FindingId::LowContrast), "{case}");
             assert!(!applied.contains(&FindingId::AllCapsText), "{case}");
@@ -646,13 +633,81 @@ mod tests {
                     })
                 })
                 .collect();
-            let mut metrics = canvas_metrics("#fff", &labels);
+            let mut metrics = chart_metrics(json!({"background":"#fff", "virtual_texts":labels}));
             let (defects, _) = evaluate_dom(&mut metrics, catalog);
             let pairs = defects
                 .iter()
                 .filter(|d| d.rule_id == FindingId::LabelCollision)
                 .count();
             assert_eq!(pairs, (0..count).sum::<usize>(), "{count} labels");
+        }
+    }
+    #[test]
+    fn missing_axis_label_boundaries() {
+        for (x, y, missing) in [
+            ("Year", "Sales", None),
+            (" ", "Sales", Some("x")),
+            ("Year", "", Some("y")),
+            ("", "", Some("xy")),
+        ] {
+            let facts = json!({"axes":[{"dim":"x","title":x},{"dim":"y","title":y}]});
+            let actual = chart(facts, missing_labels);
+            if let Outcome::Fail(violations) = actual {
+                let dimensions: String = violations[0]
+                    .measured
+                    .split_whitespace()
+                    .filter(|w| matches!(*w, "x" | "y"))
+                    .collect();
+                assert_eq!(Some(dimensions.as_str()), missing, "x={x:?}, y={y:?}");
+            } else {
+                assert!(
+                    missing.is_none() && matches!(actual, Outcome::Pass),
+                    "x={x:?}, y={y:?}: {actual:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn banking_boundaries() {
+        for (name, width, slopes, expected) in [
+            ("too few", 500, vec![2; 9], Verdict::NotApplicable),
+            ("stairs", 500, vec![90; 10], Verdict::NotApplicable),
+            ("low limit", 500, vec![4; 10], Verdict::Pass),
+            ("high limit", 500, vec![80; 10], Verdict::Pass),
+            (
+                "median below",
+                500,
+                vec![3, 3, 3, 3, 3, 3, 45, 45, 45, 45],
+                Verdict::Fail,
+            ),
+            ("median above", 500, vec![81; 10], Verdict::Fail),
+            ("squashed", 501, vec![45; 10], Verdict::Fail),
+        ] {
+            let facts = json!({"panels":[{"x":0,"y":0,"width":width,"height":100}],"lines":[{"slopes":slopes}]});
+            assert_eq!(
+                Verdict::from(chart(facts, poor_banking)),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipping_boundaries() {
+        for (case, x, y, size, expected) in [
+            ("two pixel floor", -2, 0, 5, None),
+            ("past floor", 0, -3, 5, Some(3.0)),
+            ("35 percent", 7, 0, 20, None),
+            ("past right", 8, 0, 20, Some(8.0)),
+            ("largest edge", -8, 11, 20, Some(11.0)),
+        ] {
+            let item=serde_json::from_value(json!({
+                "text":"label","selector":"p","font_size_px":size,"color":"#000","background":"#fff",
+                "rotation_deg":0,"is_svg":false,"x":x,"y":y,"width":80,"height":20,
+                "clip":{"x":0,"y":0,"width":80,"height":20}
+            })).expect(case);
+            assert_eq!(clipped_overflow_px(&item), expected, "{case}");
         }
     }
 }

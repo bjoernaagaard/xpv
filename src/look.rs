@@ -264,3 +264,22 @@ fn default_screenshot_path(target: &str) -> PathBuf {
     };
     unique_temp_path(stem, ".xpv.png")
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn screenshot_stem_boundaries() {
+        for (raw, expected) in [
+            ("https://host:8080/a?q=b#c", "https-host-8080-a-q-b-c"),
+            ("...A_b /#% chart!!", "A_b-chart"),
+            ("", ""),
+            ("!?😃", ""),
+            (
+                &"x".repeat(65),
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            ),
+        ] {
+            assert_eq!(super::sanitize_filename_stem(raw), expected, "{raw:?}");
+        }
+    }
+}

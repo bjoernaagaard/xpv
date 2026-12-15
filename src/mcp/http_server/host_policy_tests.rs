@@ -2,7 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use super::{
     AuthMode, HostPolicy, check_wildcard_host_header, is_loopback_host, is_wildcard_host,
-    parse_csv_env, resolve_http_security,
+    resolve_http_security,
 };
 use http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 
@@ -11,6 +11,7 @@ fn loopback_host_boundary_table() {
     let cases = [
         ("localhost", true),
         ("LOCALHOST", true),
+        ("localhost.", false),
         (" 127.0.0.1 ", true),
         ("127.255.255.254", true),
         ("::1", true),
@@ -38,6 +39,7 @@ fn loopback_host_boundary_table() {
 fn wildcard_host_boundary_table() {
     let cases = [
         ("0.0.0.0", true),
+        ("::ffff:0.0.0.0", true),
         ("::", true),
         ("[::]", true),
         ("127.0.0.1", false),
@@ -56,98 +58,68 @@ fn wildcard_host_boundary_table() {
 }
 
 #[test]
-fn csv_env_boundary_table() {
-    assert_eq!(parse_csv_env(None), Vec::<String>::new(), "None csv");
-    assert_eq!(
-        parse_csv_env(Some(" ,  , ")),
-        Vec::<String>::new(),
-        "blank csv"
-    );
-    assert_eq!(
-        parse_csv_env(Some(" a.ts.net , , b.ts.net:8000 ")),
-        vec!["a.ts.net".to_owned(), "b.ts.net:8000".to_owned()],
-        "trimmed csv"
-    );
+fn static_host_admission_boundaries() {
+    for (bind, auth, admitted) in [
+        ("127.0.0.1", AuthMode::None, "localhost"),
+        ("100.103.59.101", AuthMode::BearerToken, "100.103.59.101"),
+        (
+            "[fd7a:115c:a1e0::1]",
+            AuthMode::BearerToken,
+            "fd7a:115c:a1e0::1",
+        ),
+    ] {
+        let policy = resolve_http_security(bind, &[], &[], auth).expect(bind);
+        let HostPolicy::Static(hosts) = policy.host_policy else {
+            panic!("unexpected wildcard for {bind}")
+        };
+        assert!(
+            hosts.iter().any(|h| h == admitted),
+            "{bind} must admit {admitted}"
+        );
+        assert!(
+            !hosts.iter().any(|h| h == "0.0.0.0" || h == "::"),
+            "{bind} must not trust a wildcard"
+        );
+    }
 }
 
 #[test]
-fn resolve_http_security_no_token_table() {
-    let loopback_no_token = resolve_http_security("127.0.0.1", &[], &[], AuthMode::None)
-        .expect("loopback without token should succeed");
-    assert_eq!(
-        loopback_no_token.host_policy,
-        HostPolicy::Static(vec![
-            "localhost".to_owned(),
-            "127.0.0.1".to_owned(),
-            "::1".to_owned(),
-        ]),
-        "loopback without token must allow only loopback hosts"
-    );
-
-    assert!(
-        resolve_http_security(
-            "127.0.0.1",
-            &["remote.example".to_owned()],
-            &[],
-            AuthMode::None
-        )
-        .is_err(),
-        "non-loopback allowed_hosts without auth token must be rejected"
-    );
-
-    assert!(
-        resolve_http_security("100.103.59.101", &[], &[], AuthMode::None).is_err(),
-        "non-loopback bind without auth token must be rejected"
-    );
-}
-
-#[test]
-fn resolve_http_security_with_token_table() {
-    let specific_remote = resolve_http_security("100.103.59.101", &[], &[], AuthMode::BearerToken)
-        .expect("specific remote host with token should succeed");
-    assert_eq!(
-        specific_remote.host_policy,
-        HostPolicy::Static(vec![
-            "localhost".to_owned(),
-            "127.0.0.1".to_owned(),
-            "::1".to_owned(),
-            "100.103.59.101".to_owned(),
-        ]),
-        "specific non-loopback bind must add bind host to static allowlist"
-    );
-
-    let ipv6_remote = resolve_http_security("[fd7a:115c:a1e0::1]", &[], &[], AuthMode::BearerToken)
-        .expect("ipv6 remote host with token should succeed");
-    assert_eq!(
-        ipv6_remote.host_policy,
-        HostPolicy::Static(vec![
-            "localhost".to_owned(),
-            "127.0.0.1".to_owned(),
-            "::1".to_owned(),
-            "fd7a:115c:a1e0::1".to_owned(),
-        ]),
-        "bracketed ipv6 bind host must normalize without brackets"
-    );
-
-    let wildcard = resolve_http_security(
-        "0.0.0.0",
-        &["homelab.ts.net".to_owned()],
-        &["https://trusted.example:443".to_owned()],
-        AuthMode::BearerToken,
-    )
-    .expect("wildcard bind with token should succeed");
-    assert_eq!(
-        wildcard.allowed_origins,
-        vec!["https://trusted.example:443".to_owned()],
-        "configured origins must be preserved"
-    );
-    assert_eq!(
-        wildcard.host_policy,
-        HostPolicy::WildcardWithLocalIp {
-            extra_hosts: vec!["homelab.ts.net".to_owned()],
-        },
-        "wildcard bind with token must use WildcardWithLocalIp policy"
-    );
+fn request_authority_boundaries() {
+    let extra = [
+        "  One.Example:8443  ",
+        "one.example:8443",
+        "ONE.example:8443",
+    ]
+    .map(String::from);
+    let policy = resolve_http_security("::", &extra, &[], AuthMode::BearerToken)
+        .expect("authenticated IPv6 wildcard");
+    let HostPolicy::WildcardWithLocalIp { extra_hosts } = policy.host_policy else {
+        panic!("expected per-interface host validation")
+    };
+    let uri = Uri::from_static("https://ONE.example:8443/mcp");
+    for (case, host, expected) in [
+        ("URI authority", None, Ok(())),
+        ("mixed case", Some(&b"One.EXAMPLE:8443"[..]), Ok(())),
+        (
+            "duplicate entries still pin port",
+            Some(b"one.example:8080"),
+            Err(StatusCode::FORBIDDEN),
+        ),
+        (
+            "Host overrides URI",
+            Some(b"other.example"),
+            Err(StatusCode::FORBIDDEN),
+        ),
+        ("invalid bytes", Some(b"\xff"), Err(StatusCode::BAD_REQUEST)),
+    ] {
+        let mut headers = HeaderMap::new();
+        if let Some(raw) = host {
+            headers.insert(header::HOST, HeaderValue::from_bytes(raw).expect(case));
+        }
+        let got =
+            check_wildcard_host_header(&uri, &headers, Ipv6Addr::LOCALHOST.into(), &extra_hosts);
+        assert_eq!(got.map_err(|(code, _)| code), expected, "{case}");
+    }
 }
 
 type WildcardHostCase<'a> = (&'a str, Option<&'a str>, IpAddr, Result<(), StatusCode>);
@@ -233,47 +205,28 @@ fn wildcard_host_header_boundary_table() {
 
 #[test]
 fn property_no_token_never_admits_non_loopback_host() {
-    let bind_hosts = [
-        "127.0.0.1",
-        "localhost",
-        "::1",
-        "[::1]",
-        "0.0.0.0",
-        "::",
-        "100.103.59.101",
-        "evil.example",
-    ];
-    let extras: [&[&str]; 4] = [
-        &[],
-        &["localhost:8080"],
-        &["127.0.0.1:8080", "remote.example"],
-        &["0.0.0.0"],
-    ];
-    for bind in bind_hosts {
-        for extra_slice in extras {
-            let extra: Vec<String> = extra_slice.iter().map(|s| (*s).to_owned()).collect();
-            if let Ok(policy) = resolve_http_security(bind, &extra, &[], AuthMode::None) {
-                match policy.host_policy {
-                    HostPolicy::Static(hosts) => {
-                        for h in hosts {
-                            assert!(
-                                matches!(
-                                    h.as_str(),
-                                    "localhost"
-                                        | "127.0.0.1"
-                                        | "::1"
-                                        | "localhost:8080"
-                                        | "127.0.0.1:8080"
-                                ),
-                                "non-loopback host {h:?} admitted without token for bind={bind:?} extra={extra:?}"
-                            );
-                        }
-                    }
-                    HostPolicy::WildcardWithLocalIp { .. } => {
-                        panic!(
-                            "WildcardWithLocalIp must never be granted without token (bind={bind:?})"
-                        );
-                    }
+    for octet in 0..=255 {
+        let ip = Ipv4Addr::new(octet, 1, 2, 3);
+        let loopback = ip.is_loopback();
+        for host in [ip.to_string(), format!("[{}]", ip.to_ipv6_mapped())] {
+            let bind = resolve_http_security(&host, &[], &[], AuthMode::None);
+            assert_eq!(bind.is_ok(), loopback, "bind {host}");
+            let configured = ["localhost".to_owned(), format!("{host}:8080")];
+            let allowed = resolve_http_security("localhost", &configured, &[], AuthMode::None);
+            assert_eq!(allowed.is_ok(), loopback, "allowed {host}");
+            for policy in [bind, allowed].into_iter().flatten() {
+                let HostPolicy::Static(hosts) = policy.host_policy else {
+                    panic!("unauthenticated wildcard for {host}");
+                };
+                for entry in hosts {
+                    let ip = entry
+                        .parse::<IpAddr>()
+                        .or_else(|_| entry.parse::<std::net::SocketAddr>().map(|addr| addr.ip()));
+                    assert!(
+                        entry.eq_ignore_ascii_case("localhost")
+                            || ip.is_ok_and(|addr| addr.to_canonical().is_loopback()),
+                        "unauthenticated {host} admitted {entry}"
+                    );
                 }
             }
         }

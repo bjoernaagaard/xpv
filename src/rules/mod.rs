@@ -182,3 +182,76 @@ fn lower_ast_signal(signal: AstSignal, source: RuleSource) -> (RuleMeta, Violati
         ),
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::{
+        AstFacts, BookCatalog, ChartContext, DomMetrics, DomView, FindingId, Outcome,
+        evaluate_ast_facts,
+    };
+    use serde_json::json;
+
+    pub(crate) fn finding_count(facts: AstFacts, rule: FindingId) -> usize {
+        assert!(
+            facts.has_viz_or_table,
+            "fixture did not produce chart or table facts: {facts:?}"
+        );
+        let catalog = BookCatalog::load_embedded().expect("embedded catalog");
+        evaluate_ast_facts(facts, catalog)
+            .0
+            .into_iter()
+            .filter(|d| d.rule_id == rule)
+            .count()
+    }
+
+    pub(super) fn chart_metrics(facts: serde_json::Value) -> DomMetrics {
+        let mut metrics: DomMetrics = serde_json::from_value(json!({
+            "viewport_width": 800, "viewport_height": 600,
+            "scroll_width": 800, "scroll_height": 600,
+            "svg_count": 0, "canvas_count": 1, "table_count": 0, "mark_count": 0,
+            "content_area_ratio": 0.5, "text_items": [], "palette_colors": [], "tables": [],
+            "figures": [{
+                "kind": "canvas", "backend": "echarts", "selector": "#chart",
+                "x": 0, "y": 0, "width": 800, "height": 600
+            }]
+        }))
+        .expect("valid chart measurements");
+        metrics.figures[0].facts = Some(serde_json::from_value(facts).expect("valid chart facts"));
+        metrics
+    }
+
+    pub(super) fn chart(
+        facts: serde_json::Value,
+        rule: fn(&ChartContext<'_>) -> Outcome,
+    ) -> Outcome {
+        let metrics = chart_metrics(facts);
+        let dom = DomView::lower(&metrics);
+        let figure = &metrics.figures[0];
+        rule(&ChartContext::new(
+            0,
+            figure,
+            figure.facts.as_ref().expect("chart facts"),
+            &dom,
+        ))
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Verdict {
+        NotApplicable,
+        Pass,
+        Fail,
+    }
+
+    impl From<Outcome> for Verdict {
+        fn from(outcome: Outcome) -> Self {
+            match outcome {
+                Outcome::NotApplicable => Self::NotApplicable,
+                Outcome::Pass => Self::Pass,
+                Outcome::Fail(violations) => {
+                    assert!(!violations.is_empty(), "failure needs a reported violation");
+                    Self::Fail
+                }
+            }
+        }
+    }
+}

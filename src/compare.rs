@@ -156,3 +156,123 @@ pub(crate) fn compare_pngs(before: &Path, after: &Path) -> Result<CompareReport>
         mean_abs_diff,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::compare_pngs;
+    use crate::target_io::unique_temp_path;
+    use png::{ColorType, Encoder};
+    use std::{fs, path::PathBuf};
+
+    struct Image(PathBuf);
+
+    impl Image {
+        fn new([width, height]: [u32; 2], pixel: &[u8]) -> Self {
+            let path = unique_temp_path("xpv-compare", ".png");
+            let file = fs::File::create_new(&path).expect("create test PNG");
+            let mut encoder = Encoder::new(file, width, height);
+            encoder.set_color(match pixel.len() {
+                1 => ColorType::Grayscale,
+                2 => ColorType::GrayscaleAlpha,
+                3 => ColorType::Rgb,
+                4 => ColorType::Rgba,
+                _ => panic!("invalid test pixel: {pixel:?}"),
+            });
+            let mut writer = encoder.write_header().expect("PNG header");
+            let count = usize::try_from(width * height).expect("small PNG");
+            writer
+                .write_image_data(&pixel.repeat(count))
+                .expect("PNG pixels");
+            writer.finish().expect("finish PNG");
+            Self(path)
+        }
+    }
+
+    impl Drop for Image {
+        fn drop(&mut self) {
+            fs::remove_file(&self.0).expect("remove test PNG");
+        }
+    }
+
+    #[test]
+    fn pixel_difference_boundaries() {
+        for (case, a, b, pixel, total, changed, mean) in [
+            (
+                "transposed",
+                [100, 50],
+                [50, 100],
+                &[100][..],
+                7500,
+                5000,
+                2.0 / 3.0,
+            ),
+            ("extra column", [2, 2], [3, 2], &[100], 6, 2, 1.0 / 3.0),
+            ("identical", [2, 2], [2, 2], &[100], 4, 0, 0.0),
+            ("ignore gray alpha", [2, 2], [2, 2], &[100, 0], 4, 0, 0.0),
+            (
+                "at tolerance",
+                [2, 2],
+                [2, 2],
+                &[104, 100, 100, 255],
+                4,
+                0,
+                4.0 / 765.0,
+            ),
+            (
+                "above tolerance",
+                [2, 2],
+                [2, 2],
+                &[100, 95, 100],
+                4,
+                4,
+                5.0 / 765.0,
+            ),
+        ] {
+            let left = Image::new(a, &[100]);
+            let right = Image::new(b, pixel);
+            let report = compare_pngs(&left.0, &right.0).expect(case);
+            assert_eq!(
+                (report.total_pixels, report.changed_pixels),
+                (total, changed),
+                "{case}"
+            );
+            assert!(
+                (report.mean_abs_diff - mean).abs() < 1e-12,
+                "{case}: {report:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn property_pixel_difference_is_symmetric() {
+        let images = [
+            Image::new([1, 3], &[255]),
+            Image::new([3, 1], &[0, 255]),
+            Image::new([2, 2], &[0, 32, 128]),
+            Image::new([2, 3], &[4, 30, 123, 0]),
+        ];
+        for (i, a) in images.iter().enumerate() {
+            for b in &images[i + 1..] {
+                let ab = compare_pngs(&a.0, &b.0).expect("forward comparison");
+                let ba = compare_pngs(&b.0, &a.0).expect("reverse comparison");
+                assert_eq!(
+                    (
+                        ab.total_pixels,
+                        ab.changed_pixels,
+                        ab.changed_pixel_ratio,
+                        ab.mean_abs_diff
+                    ),
+                    (
+                        ba.total_pixels,
+                        ba.changed_pixels,
+                        ba.changed_pixel_ratio,
+                        ba.mean_abs_diff
+                    ),
+                    "swapped {:?} and {:?}",
+                    ab.before_dimensions,
+                    ab.after_dimensions
+                );
+            }
+        }
+    }
+}

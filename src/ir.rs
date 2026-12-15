@@ -266,3 +266,30 @@ impl AreaPx {
         self.0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Viewport;
+
+    #[test]
+    fn viewport_boundaries() {
+        for (raw, expected) in [
+            ("99x100", None),
+            ("100x99", None),
+            ("100x100", Some((100, 100))),
+            ("16384x16384", Some((16384, 16384))),
+            ("16385x100", None),
+            ("100x16385", None),
+            ("1280X720", Some((1280, 720))),
+            ("720", None),
+            ("wide x tall", None),
+            ("100x200x300", None),
+        ] {
+            assert_eq!(
+                raw.parse::<Viewport>().ok().map(|v| (v.width, v.height)),
+                expected,
+                "{raw}"
+            );
+        }
+    }
+}

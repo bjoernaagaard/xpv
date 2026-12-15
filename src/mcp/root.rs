@@ -193,3 +193,63 @@ fn canonicalize_allowing_missing(path: &Path) -> std::io::Result<PathBuf> {
     }
     Ok(resolved)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ProjectRoot, file_uri_to_dir, fs};
+    use crate::target_io::unique_temp_path;
+
+    #[test]
+    fn local_directory_uri_boundaries() {
+        let dir = unique_temp_path("xpv uri", "");
+        fs::create_dir(&dir).expect("create URI fixture");
+        let path = dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace('%', "%25")
+            .replace(' ', "%20");
+        let path = format!("/{}", path.trim_start_matches('/'));
+        for (prefix, accepted) in [
+            ("file://", true),
+            ("file://LOCALHOST", true),
+            ("file://localhostfoo", false),
+            ("https://localhost", false),
+        ] {
+            let uri = format!("{prefix}{path}");
+            assert_eq!(
+                file_uri_to_dir(&uri).as_ref(),
+                accepted.then_some(&dir),
+                "{uri}"
+            );
+        }
+        fs::remove_dir(dir).expect("remove URI fixture");
+    }
+
+    #[test]
+    fn project_path_boundaries() {
+        let dir = unique_temp_path("xpv-root", "");
+        fs::create_dir(&dir).expect("create root fixture");
+        let root = ProjectRoot::at(&dir).expect("fixture root");
+        fs::write(dir.join("chart.png"), []).expect("existing file");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(unique_temp_path("outside", ".png"), dir.join("dangling"))
+            .expect("dangling link");
+        for (raw, expected) in [
+            ("chart.png", Some("chart.png")),
+            ("nested/chart.png", Some("nested/chart.png")),
+            ("new_dir/../chart.png", Some("chart.png")),
+            ("../escape", None),
+            #[cfg(unix)]
+            ("dangling", None),
+            #[cfg(unix)]
+            ("new_dir/../dangling", None),
+        ] {
+            assert_eq!(
+                root.resolve_inside(raw).ok(),
+                expected.map(|p| root.path.join(p)),
+                "{raw}"
+            );
+        }
+        fs::remove_dir_all(dir).expect("remove root fixture");
+    }
+}

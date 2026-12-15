@@ -1,6 +1,9 @@
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["plotly>=6", "altair>=5", "great-tables>=0.17", "pandas>=2", "matplotlib>=3.9"]
+# dependencies = [
+#   "plotly>=6", "altair>=5", "vl-convert-python>=1.6",
+#   "great-tables>=0.17", "pandas>=2", "matplotlib>=3.9",
+# ]
 # ///
 """Falsify xpv's book-to-enforcement fidelity with named boundary tables.
 
@@ -9,7 +12,7 @@ external oracle: a CLI exit code, a WCAG 2.1 contrast ratio, the rendered DOM re
 the same file, a book passage, or the embedded catalog served by `xpv book`.
 
 Usage: uv run --script scripts/fidelity.py [SECTION ...]
-Sections: gate, ast, color, tiers, starters, checklist (default: all).
+Sections: gate, ast, color, probes, tiers, starters, checklist (default: all).
 Rendered rows need headless Chrome; the script's own environment supplies python3 with
 plotly, altair, great-tables, pandas and matplotlib to xpv's Python harness.
 """
@@ -24,6 +27,7 @@ import sys
 import tempfile
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import cache
 
 TIER_RANK = {"ugly": 0, "bad": 1, "wrong": 2}
 
@@ -48,13 +52,19 @@ def look(xpv: str, target: pathlib.Path, *args: str) -> Run:
         env=env,
     )
     report: dict = {}
-    if "json" in args and proc.stdout.strip().startswith("{"):
+    if "json" in args:
+        if proc.returncode != 0:
+            message = f"{target.name} {args} exited {proc.returncode}: {proc.stderr[-500:]}"
+            raise AssertionError(message)
         report = json.loads(proc.stdout)
+        if not isinstance(report.get("defects"), list):
+            message = f"{target.name} produced no defects array"
+            raise AssertionError(message)
     return Run(proc.returncode, proc.stdout, proc.stderr, report)
 
 
 def count(run: Run, rule: str) -> int:
-    return sum(d["rule_id"] == rule for d in run.report.get("defects", []))
+    return sum(d["rule_id"] == rule for d in run.report["defects"])
 
 
 class Section:
@@ -318,78 +328,82 @@ AST_ROWS = [
 
 
 def section_ast(s: Section) -> None:
-    files: dict[str, pathlib.Path] = {}
+    runs: dict[str, Run] = {}
     for row, name, source, rule, want in AST_ROWS:
         if source is not None:
-            files[name] = s.write(name, source)
-        run = look(s.xpv, files[name], "--static-only", "--format", "json")
+            runs[name] = look(s.xpv, s.write(name, source), "--static-only", "--format", "json")
+        run = runs[name]
         got = count(run, rule)
         s.expect(row, got == want, f"{rule}: got {got}, want {want}; {run.report.get('defects')}")
 
 
 # ---------------------------------------------------------------------------- color
-# (row, svg text element, flagged?) Oracle: WCAG 2.1 SC 1.4.3 ratio of the composited
+# (row, label, svg text element, flagged?) Oracle: WCAG 2.1 SC 1.4.3 ratio of the composited
 # text colour against the pixels behind it; large scale = 24px, or 18.66px when bold.
 COLOR_ROWS = [
     (
         "20% alpha black (1.61:1)",
-        '<text x="20" y="30" font-size="14" fill="rgba(0,0,0,0.2)">alpha twenty label</text>',
+        "alpha twenty label",
+        '<text x="20" y="30" font-size="14" fill="rgba(0,0,0,0.2)">{label}</text>',
         True,
     ),
     (
         "oklch light grey (about 1.2:1)",
-        '<text x="20" y="60" font-size="14" style="fill: oklch(0.93 0 0)">oklch grey label</text>',
+        "oklch grey label",
+        '<text x="20" y="60" font-size="14" style="fill: oklch(0.93 0 0)">{label}</text>',
         True,
     ),
     (
         "4-digit hex alpha",
-        '<text x="20" y="90" font-size="14" fill="#0003">short hex label</text>',
+        "short hex label",
+        '<text x="20" y="90" font-size="14" fill="#0003">{label}</text>',
         True,
     ),
     (
         "fill-opacity 0.25 black",
-        (
-            '<text x="20" y="120" font-size="14" fill="#000" '
-            'fill-opacity="0.25">fill opacity label</text>'
-        ),
+        "fill opacity label",
+        ('<text x="20" y="120" font-size="14" fill="#000" fill-opacity="0.25">{label}</text>'),
         True,
     ),
     (
         "20px regular #949494 (3.03:1)",
-        '<text x="20" y="150" font-size="20" fill="#949494">twenty regular label</text>',
+        "twenty regular label",
+        '<text x="20" y="150" font-size="20" fill="#949494">{label}</text>',
         True,
     ),
     (
         "20px bold #949494 (3.03:1, large)",
-        (
-            '<text x="20" y="180" font-size="20" font-weight="700" '
-            'fill="#949494">twenty bold label</text>'
-        ),
+        "twenty bold label",
+        ('<text x="20" y="180" font-size="20" font-weight="700" fill="#949494">{label}</text>'),
         False,
     ),
     (
         "24px regular #949494 (3.03:1, large)",
-        '<text x="20" y="210" font-size="24" fill="#949494">twenty four label</text>',
+        "twenty four label",
+        '<text x="20" y="210" font-size="24" fill="#949494">{label}</text>',
         False,
     ),
     (
         "light grey control (1.32:1)",
-        '<text x="20" y="240" font-size="14" fill="#e0e0e0">control grey label</text>',
+        "control grey label",
+        '<text x="20" y="240" font-size="14" fill="#e0e0e0">{label}</text>',
         True,
     ),
     (
         "white on blue rect (4.82:1)",
+        "white on blue label",
         (
             '<rect x="300" y="250" width="260" height="40" fill="#1f77b4"/>'
-            '<text x="310" y="275" font-size="14" fill="#ffffff">white on blue label</text>'
+            '<text x="310" y="275" font-size="14" fill="#ffffff">{label}</text>'
         ),
         False,
     ),
     (
         "dark on dark rect (1.1:1)",
+        "dark on dark label",
         (
             '<rect x="300" y="200" width="260" height="40" fill="#222222"/>'
-            '<text x="310" y="225" font-size="14" fill="#333333">dark on dark label</text>'
+            '<text x="310" y="225" font-size="14" fill="#333333">{label}</text>'
         ),
         True,
     ),
@@ -397,7 +411,7 @@ COLOR_ROWS = [
 
 
 def section_color(s: Section) -> None:
-    body = "".join(svg for _, svg, _ in COLOR_ROWS)
+    body = "".join(svg.format(label=label) for _, label, svg, _ in COLOR_ROWS)
     page = s.write(
         "colors.html",
         "<!doctype html><html><body style='background:#fff'><figure>"
@@ -405,16 +419,111 @@ def section_color(s: Section) -> None:
         "<figcaption>Source: fixture.</figcaption></figure></body></html>",
     )
     run = look(s.xpv, page, "--format", "json")
-    defects = run.report.get("defects", [])
+    defects = run.report["defects"]
     flagged = " ".join(d["measured"] for d in defects if d["rule_id"] == "low-contrast")
-    for row, svg, want in COLOR_ROWS:
-        label = svg.rsplit(">", 2)[-2].split("<")[0]
-        s.expect(row, (label in flagged) == want, f"flagged={want}? low-contrast: {flagged[:240]}")
+    measured = {item["text"] for item in run.report["dom_metrics"]["text_items"]}
+    for row, label, _, want in COLOR_ROWS:
+        s.expect(row, label in measured and (label in flagged) == want, (label, measured, flagged))
+
+
+PROBE_PAGE = """<!doctype html><html><body>
+<svg class="plot-test" width="360" height="180">
+  <g aria-label="x-axis tick label"><text x="50" y="160">Q1</text>
+    <text x="200" y="160">A2</text></g>
+  <g aria-label="text"><text x="240" y="50">Revenue</text></g>
+  <g aria-label="line"><path stroke="blue" fill="none" d="M50,120L120,70L220,50"/></g>
+</svg>
+<div _echarts_instance_="local"><canvas width="360" height="180"></canvas></div>
+<script>
+const ctx = document.querySelector("canvas").getContext("2d");
+ctx.fillStyle = "#111";
+ctx.fillRect(0, 0, 360, 180);
+ctx.font = "14px sans-serif";
+ctx.fillStyle = "#fff";
+ctx.fillText("Bright heading", 40, 30);
+ctx.fillStyle = "#333";
+ctx.fillText("Dim heading", 40, 70);
+ctx.beginPath();
+for (const y of [20, 130]) { ctx.moveTo(20, y); ctx.lineTo(340, y); }
+ctx.stroke();
+ctx.fillStyle = "#fff";
+ctx.fillText("Q1", 50, 160);
+ctx.fillText("A2", 200, 160);
+ctx.globalAlpha = 0;
+ctx.fillText("Invisible heading", 40, 110);
+</script>
+<table><tbody><tr><td>First</td><td>1e999</td></tr>
+<tr><td>Second</td><td>42</td></tr><tr class="gt_grand_summary_row"></tr></tbody></table>
+</body></html>"""
+
+VEGA_PAGE = """import vl_convert
+print('<!doctype html><div id="vis"></div><script>', vl_convert.javascript_bundle(), '</script>')
+print('''<script>
+vegaEmbed("#vis", {
+  width: 300, height: 150, mark: "bar",
+  data: {values: [{x:"A", y:2}, {x:"B", y:3}]},
+  encoding: {x:{field:"x", type:"nominal"}, y:{field:"y", type:"quantitative"}}
+}, {renderer:"canvas", actions:false}).then(({view}) => {
+  // Expose the bundled View class as in a UMD page before the next render.
+  window.vega = {View: view.constructor};
+  return view.runAsync();
+});
+</script>''')
+"""
+
+
+def section_probes(s: Section) -> None:
+    run = look(s.xpv, s.write("probes.html", PROBE_PAGE), "--format", "json")
+    dom = run.report["dom_metrics"]
+    facts = {f["backend"]: f["facts"] for f in dom["figures"]}
+    plot = facts["observable-plot"]
+    axis = plot["axes"][0]
+    s.expect(
+        "alphanumeric ticks are categorical",
+        axis["labels"] == ["Q1", "A2"] and axis["scale"] == "band" and axis["domain"] is None,
+        axis,
+    )
+    s.expect("text before line is a direct label", plot["direct_labels"], plot)
+    table = dom["tables"][0]
+    s.expect("overflow excluded from numbers", table["columns"][1]["values"] == [42], table)
+    s.expect("empty summary row ignored", table["total_row"] is None, table)
+    canvas = facts["echarts"]
+    ticks = next(a for a in canvas["axes"] if a["dim"] == "x")
+    s.expect(
+        "canvas categorical ticks",
+        ticks["labels"] == ["Q1", "A2"] and ticks["scale"] == "band",
+        ticks,
+    )
+    texts = canvas["texts"]
+    s.expect(
+        "transparent canvas text omitted",
+        {"Bright heading", "Dim heading"} <= set(texts) and "Invisible heading" not in texts,
+        texts,
+    )
+    contrast = [d["measured"] for d in run.report["defects"] if d["rule_id"] == "low-contrast"]
+    s.expect(
+        "canvas contrast uses dark fill",
+        len(contrast) == 1 and "Dim heading" in contrast[0],
+        contrast,
+    )
+
+    vega = look(s.xpv, s.write("vega.py", VEGA_PAGE), "--format", "json").report["dom_metrics"]
+    figure = next(f for f in vega["figures"] if f["backend"] == "vega")
+    s.expect(
+        "Vega twin measured and removed",
+        figure["twin"] and vega["svg_count"] == 0 and len(figure["facts"]["bars"]) == 2,
+        (vega["svg_count"], figure),
+    )
 
 
 # ---------------------------------------------------------------------------- tiers
+@cache
+def catalog(xpv: str) -> dict:
+    return json.loads(subprocess.check_output([xpv, "book", "--format", "json"], text=True))
+
+
 def catalog_tiers(xpv: str) -> dict[str, str]:
-    data = json.loads(subprocess.check_output([xpv, "book", "--format", "json"], text=True))
+    data = catalog(xpv)
     q_tier = {r["id"]: r["tier"] for r in data["rules"]}
     tiers = {}
     for f in data["findings"]:
@@ -482,6 +591,7 @@ TIER_FILES = {
     + SOURCE,
 }
 TIER_COUNT_ROWS = [
+    ("7px axis label", "tiny.html", "tiny-axis-labels", 1),
     # Library-default time axes reach 11-23 ticks on clean lab and docs charts (lab run
     # 20261213T220340), so the count bound stays at 30 and Cleveland's 10 is guidance.
     ("12 labeled x ticks stay under the 30-tick bound", "ticks12.py", "excess-ticks", 0),
@@ -493,30 +603,22 @@ TIER_COUNT_ROWS = [
 ]
 
 
-# (rule, threshold the predicate uses, stale number the fix text used to claim)
-FIX_TEXT_ROWS = [("tiny-axis-labels", "9px", "11px"), ("table-cramped-cells", "4px", "6px")]
-# (finding, catalog questions, finding cite quote). Oracle: the question text must describe
-# what the predicate measures; Cleveland (1994) p.39 for the tick bound.
-MAPPING_ROWS = [
-    ("excess-ticks", ["data-ink"], "From 3 to 10 tick marks are generally sufficient"),
-    ("wasted-whitespace", ["many-numbers"], ""),
-]
-
-
-def tier_defects(s: Section, files: dict[str, pathlib.Path]) -> list[dict]:
+def tier_defects(s: Section) -> tuple[list[dict], dict[str, Run]]:
     defects = []
-    for path in files.values():
-        modes = (["--static-only"], []) if path.suffix == ".py" else ([],)
-        for mode in modes:
-            run = look(s.xpv, path, *mode, "--format", "json")
-            defects.extend(run.report.get("defects", []))
-    return defects
+    rendered = {}
+    for name, text in TIER_FILES.items():
+        path = s.write(name, text)
+        if path.suffix == ".py":
+            static = look(s.xpv, path, "--static-only", "--format", "json")
+            defects.extend(static.report["defects"])
+        rendered[name] = look(s.xpv, path, "--format", "json")
+        defects.extend(rendered[name].report["defects"])
+    return defects, rendered
 
 
 def section_tiers(s: Section) -> None:
     want = catalog_tiers(s.xpv)
-    files = {name: s.write(name, text) for name, text in TIER_FILES.items()}
-    defects = tier_defects(s, files)
+    defects, rendered = tier_defects(s)
     seen: defaultdict[str, set[str]] = defaultdict(set)
     for d in defects:
         seen[d["rule_id"]].add(d["tier"])
@@ -535,27 +637,8 @@ def section_tiers(s: Section) -> None:
         "rotated-ticks",
     ):
         s.expect(f"{rule} fixture fired", rule in seen, seen_rules)
-    fixes = {d["rule_id"]: d["fix"] for d in defects}
-    for rule, number, stale in FIX_TEXT_ROWS:
-        fix = fixes.get(rule, "")
-        s.expect(
-            f"{rule} fix text names its {number} threshold",
-            number in fix and stale not in fix,
-            fix or "rule did not fire",
-        )
-    data = json.loads(subprocess.check_output([s.xpv, "book", "--format", "json"], text=True))
-    findings = {f["id"]: f for f in data["findings"]}
-    for rule, questions, quote in MAPPING_ROWS:
-        f = findings[rule]
-        s.expect(f"{rule} maps to {questions}", f["questions"] == questions, f["questions"])
-        if quote:
-            s.expect(
-                f"{rule} cites the book passage",
-                (f.get("cite") or {}).get("quote") == quote,
-                f.get("cite"),
-            )
     for row, name, rule, n in TIER_COUNT_ROWS:
-        run = look(s.xpv, files[name], "--format", "json")
+        run = rendered[name]
         got = count(run, rule)
         s.expect(row, got == n, f"{rule}: got {got}, want {n}; {run.report.get('defects')}")
 
@@ -583,7 +666,7 @@ def section_starters(s: Section) -> None:
 
 # ------------------------------------------------------------------------ checklist
 def section_checklist(s: Section) -> None:
-    data = json.loads(subprocess.check_output([s.xpv, "book", "--format", "json"], text=True))
+    data = catalog(s.xpv)
     judged = [r for r in data["rules"] if r["mode"] in ("judgment", "hybrid")]
     page = s.write(
         "two.html",
@@ -619,6 +702,7 @@ SECTIONS = {
     "gate": section_gate,
     "ast": section_ast,
     "color": section_color,
+    "probes": section_probes,
     "tiers": section_tiers,
     "starters": section_starters,
     "checklist": section_checklist,

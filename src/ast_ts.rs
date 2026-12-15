@@ -635,13 +635,17 @@ pub(crate) fn lower_typescript_source(path: &Path, source: &str) -> AstFacts {
 
 #[cfg(test)]
 mod tests {
-    use super::{Path, SupportLang, source_language};
+    use super::{
+        AstGrep, Path, SupportLang, lower_typescript_source, number_text, source_language,
+    };
+    use crate::ir::FindingId;
+    use crate::rules::tests::finding_count;
 
     #[test]
     fn javascript_and_typescript_extensions() {
         for (file, language) in [
-            ("chart.TS", SupportLang::TypeScript),
-            ("chart.TSX", SupportLang::Tsx),
+            ("chart.ts", SupportLang::TypeScript),
+            ("chart.tsx", SupportLang::Tsx),
             ("chart.mts", SupportLang::TypeScript),
             ("chart.cts", SupportLang::TypeScript),
             ("chart.jsx", SupportLang::JavaScript),
@@ -654,6 +658,129 @@ mod tests {
                 language,
                 "{file}"
             );
+        }
+    }
+
+    #[test]
+    fn plotly_value_axis_boundaries() {
+        for (case, source, expected) in [
+            (
+                "category",
+                "Plotly.newPlot('c',[{type:'bar',y:[11,12]}],{xaxis:{range:[10,13]},yaxis:{range:[0,13]}})",
+                0,
+            ),
+            (
+                "unrelated",
+                "Plotly.react('c',[{type:'bar',y:[11,12]}],{yaxis:{range:[0,13]}})\nconst options={min:10}",
+                0,
+            ),
+            (
+                "multiline",
+                "Plotly.newPlot('c',[{type:'bar',y:[11,12]}],{yaxis:{range:[\n 10,13]}})",
+                1,
+            ),
+            (
+                "horizontal",
+                "Plotly.react('c',[{type:'bar',orientation:'h',x:[11,12]}],{xaxis:{range:[10,13]}})",
+                1,
+            ),
+            (
+                "horizontal category",
+                "Plotly.react('c',[{type:'bar',orientation:'h',x:[11,12]}],{yaxis:{range:[0,13]}})",
+                0,
+            ),
+            (
+                "two charts",
+                "Plotly.newPlot('c',[{type:'bar'}],{yaxis:{range:[0,13]}});Plotly.react('d',[{type:'scatter'}],{yaxis:{range:[10,13]}})",
+                0,
+            ),
+            (
+                "second axis",
+                "Plotly.react('c',[{type:'bar',yaxis:'y2'}],{yaxis:{range:[0,13]},yaxis2:{range:[10,13]}})",
+                1,
+            ),
+        ] {
+            let facts = lower_typescript_source(Path::new("chart.ts"), source);
+            assert_eq!(
+                finding_count(facts, FindingId::NonZeroBaseline),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn jsx_and_config_boundaries() {
+        use FindingId::{MissingSource, RainbowColorscale, TableVerticalRules};
+        for (case, source, rule, expected) in [
+            (
+                "other component",
+                "function Grid(){useReactTable({})} const Nav=()=> <div className='border-r'/>",
+                TableVerticalRules,
+                0,
+            ),
+            (
+                "same component before hook",
+                "function Grid(){const cell=<div className='border-r'/>; useReactTable({}); return cell}",
+                TableVerticalRules,
+                1,
+            ),
+            (
+                "dataset",
+                "echarts.init(el).setOption({dataset:{source:[[1,2]]}})",
+                MissingSource,
+                1,
+            ),
+            (
+                "bare footer",
+                "const Plot=()=> <><LineChart/><footer>2025</footer></>",
+                MissingSource,
+                1,
+            ),
+            (
+                "attributed footer",
+                "const Plot=()=> <><LineChart/><footer>Source: survey</footer></>",
+                MissingSource,
+                0,
+            ),
+            (
+                "diverging",
+                "Plot.plot({color:{scheme:'spectral'}})",
+                RainbowColorscale,
+                0,
+            ),
+            (
+                "rainbow",
+                "Plot.plot({color:{scheme:'rainbow'}})",
+                RainbowColorscale,
+                1,
+            ),
+            (
+                "nipy",
+                "Plot.plot({color:{scheme:'nipy_spectral'}})",
+                RainbowColorscale,
+                1,
+            ),
+        ] {
+            let facts = lower_typescript_source(Path::new("chart.TSX"), source);
+            assert_eq!(finding_count(facts, rule), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn signed_numeric_literal_boundaries() {
+        for (input, expected) in [
+            ("-1_000", Some(-1000.0)),
+            ("+1_000", Some(1000.0)),
+            ("-offset", None),
+        ] {
+            let tree = AstGrep::new(input, SupportLang::TypeScript);
+            let expression = tree
+                .root()
+                .dfs()
+                .find(|n| n.kind() == "unary_expression")
+                .expect(input);
+            assert_eq!(number_text(&expression), expected, "{input}");
         }
     }
 }

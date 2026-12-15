@@ -347,3 +347,79 @@ pub(super) fn zero_missing_ambiguity(ctx: &ChartContext<'_>) -> Outcome {
         Outcome::fail(format!("{zero} empty bars without a missing-value note"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{StopOrder, alphabetical_order, is_ordered_lightness_scale};
+    use crate::rules::tests::{Verdict, chart};
+    use serde_json::json;
+
+    #[test]
+    fn alphabetical_bar_order_boundaries() {
+        for (labels, values, expected) in [
+            ("ABCDE", [2, 1, 3, 5, 4], Verdict::Fail),
+            ("AABCD", [2, 1, 3, 5, 4], Verdict::Fail),
+            ("AAAAA", [2, 1, 3, 5, 4], Verdict::Pass),
+            ("ABCDE", [1, 2, 2, 4, 5], Verdict::Pass),
+            ("ABCDE", [5, 4, 4, 2, 1], Verdict::Pass),
+            ("ABCDE", [1; 5], Verdict::Pass),
+            ("ABCD", [2, 1, 3, 5, 4], Verdict::NotApplicable),
+        ] {
+            let bars: Vec<_> = labels
+                .chars()
+                .zip(values)
+                .map(|(label, value)| json!({"label":label,"value":value}))
+                .collect();
+            let outcome = chart(json!({"bars":bars}), alphabetical_order);
+            assert_eq!(Verdict::from(outcome), expected, "{labels} {values:?}");
+        }
+    }
+
+    #[test]
+    fn lightness_scale_boundaries() {
+        let ramp = [0.2, 0.4, 0.6, 0.8];
+        let zigzag = [0.2, 0.8, 0.4, 0.6];
+        for (case, light, hue, order, expected) in [
+            ("monotone", ramp, [0, 100, 200, 300], StopOrder::Scale, true),
+            (
+                "wide reversal",
+                zigzag,
+                [0, 100, 200, 300],
+                StopOrder::Scale,
+                false,
+            ),
+            (
+                "hue wraps",
+                zigzag,
+                [340, 355, 5, 15],
+                StopOrder::Scale,
+                true,
+            ),
+            (
+                "unordered smooth",
+                zigzag,
+                [0, 300, 100, 200],
+                StopOrder::Unordered,
+                true,
+            ),
+            (
+                "unordered reversal",
+                ramp,
+                [0, 120, 0, 120],
+                StopOrder::Unordered,
+                false,
+            ),
+        ] {
+            let mut colors: Vec<_> = light
+                .into_iter()
+                .zip(hue)
+                .map(|(l, h)| (l, 0.1, f64::from(h)))
+                .collect();
+            assert_eq!(
+                is_ordered_lightness_scale(&mut colors, order),
+                expected,
+                "{case}"
+            );
+        }
+    }
+}

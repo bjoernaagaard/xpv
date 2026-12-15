@@ -175,3 +175,25 @@ pub(super) fn inconsistent_compound_colors(ctx: &ChartContext<'_>) -> Outcome {
         });
     Outcome::from_opt(violation)
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::rules::tests::{Verdict, chart};
+    use serde_json::json;
+
+    #[test]
+    fn default_template_boundaries() {
+        for (background, expected) in [
+            (None, Verdict::NotApplicable),
+            (Some("#fff"), Verdict::Pass),
+            (Some("#ccc"), Verdict::Fail),
+        ] {
+            let facts = json!({"background":background});
+            assert_eq!(
+                Verdict::from(chart(facts, super::default_template)),
+                expected,
+                "{background:?}"
+            );
+        }
+    }
+}

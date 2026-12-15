@@ -599,3 +599,22 @@ fn handle_sidecar(args: &SidecarArgs) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Cli, CommandKind};
+    use clap::CommandFactory as _;
+
+    #[test]
+    fn command_manifest_matches_clap_subcommands() {
+        let cli = Cli::command();
+        let mut names: Vec<_> = cli.get_subcommands().map(clap::Command::get_name).collect();
+        let mut kinds = CommandKind::ALL.map(CommandKind::as_str);
+        names.sort_unstable();
+        kinds.sort_unstable();
+        assert_eq!(
+            names, kinds,
+            "each subcommand must appear exactly once in the command manifest"
+        );
+    }
+}

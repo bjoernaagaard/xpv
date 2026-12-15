@@ -181,3 +181,22 @@ fn positioned_canvas_text(
         visible: None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn source_label_boundaries() {
+        for (text, expected) in [
+            ("Source: X", true),
+            ("(SoUrCeS: survey)", true),
+            ("Note: y", true),
+            ("Data: archive", true),
+            ("data:image/png", false),
+            ("metadata: x", false),
+            ("source:X", false),
+            ("", false),
+        ] {
+            assert_eq!(super::is_source_label(text), expected, "{text:?}");
+        }
+    }
+}
