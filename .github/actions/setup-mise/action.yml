@@ -25,6 +25,7 @@ runs:
         mise trust --quiet
         mise install --yes
         mise bin-paths >> "$GITHUB_PATH"
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
         if [ "$EXPORT_ENV" = "true" ]; then
           mise env --dotenv >> "$GITHUB_ENV"
         fi

@@ -112,7 +112,8 @@ jobs:
         name: Install pinned packaging tools
         run: |
           mise trust --quiet
-          mise install --yes rust mr-boxington uv
+          mise install --yes uv
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Build Linux wheel
         env:
           RUST_TARGET: ${{ matrix.rust_target }}

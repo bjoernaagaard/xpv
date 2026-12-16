@@ -75,6 +75,10 @@ struct RuleEntry {
     standards: Vec<String>,
 }
 
+#[allow(
+    clippy::print_stdout,
+    reason = "Cargo reads build directives from stdout"
+)]
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=catalog/rules.yml");
 

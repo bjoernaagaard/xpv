@@ -1,5 +1,7 @@
 //! Streamable HTTP transport and host, origin and bearer token policy for xpv MCP.
 
+#![allow(clippy::print_stderr, reason = "MCP server diagnostics go to stderr")]
+
 use super::{ProjectPolicy, XpvMcpServer};
 use anyhow::{Context as _, Result, bail};
 use http::{Request, Response, StatusCode, header};
