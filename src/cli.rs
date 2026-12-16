@@ -49,8 +49,8 @@ impl StarterLang {
 #[command(
     name = "xpv",
     version,
-    about = "Stateless, visual-first 19-book chart, table, and view inspector for Python, TypeScript, and coding agents",
-    long_about = "Inspect rendered charts, tables, dashboards, and source files against 19 visualization and typography books using headless Chrome DOM/SVG/pixel checks and focused AST rules."
+    about = "Stateless, visual-first chart, table, and dashboard inspector for Python, TypeScript, and coding agents",
+    long_about = "Inspect rendered charts, tables, dashboards, and source files against xpv's original surface-aware ruleset using headless Chrome DOM/SVG/pixel checks, WCAG/CVD color science, and focused AST rules."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -61,8 +61,8 @@ struct Cli {
 enum Command {
     /// Inspect a chart, table, HTML page, URL, Python/TS file, or PNG screenshot.
     Look(LookArgs),
-    /// Browse or look up rules and citations from the embedded 19-book catalog.
-    Book(BookArgs),
+    /// Browse or look up rules from the embedded original v2 ruleset catalog.
+    Rules(RulesArgs),
     /// Scaffold a clean, passing chart or table starter for Python or TypeScript.
     Init(InitArgs),
     /// Print machine-readable CLI capabilities for coding agents.
@@ -76,7 +76,7 @@ enum Command {
 #[derive(Debug, Clone, Copy)]
 enum CommandKind {
     Look,
-    Book,
+    Rules,
     Init,
     Commands,
     Sidecar,
@@ -86,7 +86,7 @@ enum CommandKind {
 impl CommandKind {
     const ALL: [Self; 6] = [
         Self::Look,
-        Self::Book,
+        Self::Rules,
         Self::Init,
         Self::Commands,
         Self::Sidecar,
@@ -96,7 +96,7 @@ impl CommandKind {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Look => "look",
-            Self::Book => "book",
+            Self::Rules => "rules",
             Self::Init => "init",
             Self::Commands => "commands",
             Self::Sidecar => "sidecar",
@@ -114,7 +114,7 @@ impl CommandKind {
                 format!("uvx xpv@latest look chart.py --viewport {DEFAULT_VIEWPORT} --format json")
                     .into()
             }
-            Self::Book => "uvx xpv@latest book zero-baseline --format json".into(),
+            Self::Rules => "uvx xpv@latest rules non-zero-baseline --format json".into(),
             Self::Init => "uvx xpv@latest init --lang ts --lib recharts --out Chart.tsx".into(),
             Self::Commands => "uvx xpv@latest commands --format json".into(),
             Self::Sidecar => {
@@ -163,7 +163,7 @@ struct LookArgs {
     /// Optional append-only JSONL session log tracking before/after runs.
     #[arg(long)]
     session: Option<PathBuf>,
-    /// Include 19-book judgment review checklist questions in output.
+    /// Include profile-scoped review checklist rules in output.
     #[arg(long)]
     checklist: bool,
     /// Skip headless browser rendering and run static AST checks only.
@@ -178,7 +178,7 @@ struct LookArgs {
 }
 
 #[derive(Debug, clap::Args)]
-struct BookArgs {
+struct RulesArgs {
     /// Optional rule id to inspect in detail.
     #[arg(conflicts_with_all = ["search", "severity", "profile", "group", "mode"])]
     id: Option<String>,
@@ -297,7 +297,7 @@ pub(crate) fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
         Command::Look(args) => return handle_look(args),
-        Command::Book(args) => handle_book(&args),
+        Command::Rules(args) => handle_rules(&args),
         Command::Init(args) => handle_init(&args),
         Command::Commands(args) => handle_commands(&args),
         Command::Sidecar(args) => handle_sidecar(&args),
@@ -434,7 +434,7 @@ fn handle_commands(args: &CommandsArgs) -> Result<()> {
             let bold = Style::new().bold().fg_color(Some(AnsiColor::Cyan.into()));
             writeln!(
                 out,
-                "{bold}xpv {}{bold:#} — visual-first 19-book presentation inspector",
+                "{bold}xpv {}{bold:#} — visual-first chart, table, and dashboard inspector",
                 env!("CARGO_PKG_VERSION")
             )?;
             for spec in command_specs() {
@@ -445,13 +445,13 @@ fn handle_commands(args: &CommandsArgs) -> Result<()> {
     Ok(())
 }
 
-fn handle_book(args: &BookArgs) -> Result<()> {
+fn handle_rules(args: &RulesArgs) -> Result<()> {
     let catalog = RuleCatalog::load_embedded()?;
     let format = args.format;
     if let Some(id) = &args.id {
-        return emit_book_lookup(catalog, id, format);
+        return emit_rule_lookup(catalog, id, format);
     }
-    emit_book_list(
+    emit_rule_list(
         catalog,
         RuleFilter {
             profile: args.profile,
@@ -464,12 +464,12 @@ fn handle_book(args: &BookArgs) -> Result<()> {
     )
 }
 
-fn emit_book_lookup(catalog: &RuleCatalog, id: &str, format: OutputFormat) -> Result<()> {
+fn emit_rule_lookup(catalog: &RuleCatalog, id: &str, format: OutputFormat) -> Result<()> {
     let mut out = anstream::stdout().lock();
     if let Some(rule) = catalog.find_rule(id) {
         return emit_single_rule(&mut out, rule, format);
     }
-    bail!("xpv unknown rule id '{id}'. Run `xpv book` to list all rules.")
+    bail!("xpv unknown rule id '{id}'. Run `xpv rules` to list all rules.")
 }
 
 fn emit_single_rule(out: &mut impl Write, rule: &Rule, format: OutputFormat) -> Result<()> {
@@ -498,7 +498,7 @@ fn emit_single_rule(out: &mut impl Write, rule: &Rule, format: OutputFormat) -> 
     Ok(())
 }
 
-fn emit_book_list(
+fn emit_rule_list(
     catalog: &RuleCatalog,
     filter: RuleFilter<'_>,
     format: OutputFormat,

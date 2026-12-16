@@ -62,7 +62,7 @@ set -- dist/*.whl
 (( $# == 1 )) || { echo "Expected 1 wheel in dist/, found $#" >&2; exit 1; }
 wheel="$1"
 uv run --isolated --no-project --with "$wheel" -- xpv commands --format json >/dev/null
-uv run --isolated --no-project --with "$wheel" -- xpv book zero-baseline --format json >/dev/null
+uv run --isolated --no-project --with "$wheel" -- xpv rules non-zero-baseline --format json >/dev/null
 meta='{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"release-smoke","version":"1.0"},"io.modelcontextprotocol/clientCapabilities":{}}'
 mcp_out=$(printf '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":%s}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":%s}}\n' "$meta" "$meta" | uv run --isolated --no-project --with "$wheel" -- xpv mcp)
 grep -q '2026-07-28' <<< "$mcp_out"
@@ -80,7 +80,7 @@ npm run build
 """
 
 [tasks.fidelity]
-description = "Falsify book-to-enforcement fidelity with boundary tables of real xpv look runs (needs Chrome)"
+description = "Falsify ruleset enforcement fidelity with boundary tables of real xpv look runs (needs Chrome)"
 run = """
 set -euo pipefail
 BIN="${XPV_BIN:-${CARGO_TARGET_DIR:-target}/debug/xpv}"

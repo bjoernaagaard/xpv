@@ -1,5 +1,5 @@
 //! Typed MCP tools for `xpv`: visual rendering with inline PNG image content,
-//! pixel comparison, 19-book catalog queries, clean starter scaffolding, WCAG/CVD
+//! pixel comparison, v2 rule catalog queries, clean starter scaffolding, WCAG/CVD
 //! color-science checks, and SEP-2663 async task execution.
 
 use std::path::Path;
@@ -98,7 +98,7 @@ struct LookInspectInput {
     /// Optional JSONL session log path inside project root for tracking before/after runs.
     #[serde(default)]
     session: Option<String>,
-    /// Include 19-book judgment review checklist questions in output.
+    /// Include profile-scoped review checklist rules in output.
     #[serde(default)]
     checklist: bool,
     /// Skip headless Chrome rendering and run Python/TS static AST checks only.
@@ -132,7 +132,7 @@ struct LookCompareInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-struct BookRuleInput {
+struct RuleLookupInput {
     /// Exact rule id (e.g. `non-zero-baseline`, `low-contrast`).
     #[serde(default)]
     id: Option<String>,
@@ -154,7 +154,7 @@ struct BookRuleInput {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
-struct BookRuleOutput {
+struct RuleLookupOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     rule: Option<Rule>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -277,7 +277,7 @@ fn all_tools() -> &'static [Tool] {
         vec![
             Tool::new(
                 "look_inspect",
-                "Inspect a chart, table, HTML page, Python/TypeScript file, URL, or PNG against 19 visualization books using headless Chrome DOM/SVG/pixel checks and AST rules. Returns structured defects plus an inline PNG image block and supports SEP-2663 background tasks.",
+                "Inspect a chart, table, HTML page, Python/TypeScript file, URL, or PNG against xpv's surface-aware v2 ruleset (`auto`, `dashboard`, `publication`, `table`) using headless Chrome DOM/SVG/pixel checks and AST rules. Returns structured defects plus an inline PNG image block and supports SEP-2663 background tasks.",
                 input_schema::<LookInspectInput>(),
             )
             .with_title("Inspect Visual Target")
@@ -292,16 +292,16 @@ fn all_tools() -> &'static [Tool] {
             .with_output_schema::<CompareReport>()
             .with_annotations(closed_read_annotations("Compare Screenshots")),
             Tool::new(
-                "book_rule",
-                "Look up a 19-book visualization or table rule, finding id, or reference book key, or filter rules by tier, workflow, and search query.",
-                input_schema::<BookRuleInput>(),
+                "rule_lookup",
+                "Look up an original xpv v2 visualization or table rule by id, or filter rules by severity, profile, group, mode, and search query.",
+                input_schema::<RuleLookupInput>(),
             )
-            .with_title("Query 19-Book Catalog")
-            .with_output_schema::<BookRuleOutput>()
-            .with_annotations(closed_read_annotations("Query 19-Book Catalog")),
+            .with_title("Query xpv v2 Ruleset")
+            .with_output_schema::<RuleLookupOutput>()
+            .with_annotations(closed_read_annotations("Query xpv v2 Ruleset")),
             Tool::new(
                 "starter_init",
-                "List, inspect, or scaffold a clean 19-book-compliant Python or TypeScript chart/table starter.",
+                "List, inspect, or scaffold a clean, zero-defect Python or TypeScript chart/table starter.",
                 input_schema::<StarterInitInput>(),
             )
             .with_title("Scaffold Visualization Starter")
@@ -317,7 +317,7 @@ fn all_tools() -> &'static [Tool] {
             .with_annotations(closed_read_annotations("Check Palette Contrast & CVD")),
             Tool::new(
                 "sidecar",
-                "Write the schema_version 2 xpv sidecar index (default `.xpd/indexes/xpv.json`) so xpd `find` can search the 19-book xpv rules.",
+                "Write the schema_version 2 xpv sidecar index (default `.xpd/indexes/xpv.json`) so xpd `find` can search xpv v2 rules.",
                 input_schema::<SidecarInput>(),
             )
             .with_title("Write xpd Sidecar Index")
@@ -351,9 +351,9 @@ pub(super) async fn call_tool(
     let responses = request.input_responses.as_ref();
 
     match request.name.as_ref() {
-        "book_rule" => {
-            let input: BookRuleInput = parse_args(args)?;
-            result_to_tool(run_book_rule(&input)).map(CallToolResponse::Complete)
+        "rule_lookup" => {
+            let input: RuleLookupInput = parse_args(args)?;
+            result_to_tool(run_rule_lookup(&input)).map(CallToolResponse::Complete)
         }
         "color_check" => {
             let input: ColorCheckInput = parse_args(args)?;
@@ -574,11 +574,11 @@ fn run_look_compare(
     Ok(result)
 }
 
-fn run_book_rule(input: &BookRuleInput) -> Result<BookRuleOutput> {
+fn run_rule_lookup(input: &RuleLookupInput) -> Result<RuleLookupOutput> {
     let catalog = RuleCatalog::load_embedded()?;
     if let Some(id) = input.id.as_deref() {
         if let Some(rule) = catalog.find_rule(id) {
-            return Ok(BookRuleOutput {
+            return Ok(RuleLookupOutput {
                 rule: Some(rule.clone()),
                 rules: None,
             });
@@ -596,7 +596,7 @@ fn run_book_rule(input: &BookRuleInput) -> Result<BookRuleOutput> {
         .into_iter()
         .cloned()
         .collect();
-    Ok(BookRuleOutput {
+    Ok(RuleLookupOutput {
         rule: None,
         rules: Some(rules),
     })

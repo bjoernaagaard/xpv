@@ -5,11 +5,11 @@
 #   "great-tables>=0.17", "pandas>=2", "matplotlib>=3.9",
 # ]
 # ///
-"""Falsify xpv's book-to-enforcement fidelity with named boundary tables.
+"""Falsify xpv's v2 ruleset enforcement fidelity with named boundary tables.
 
 Each section is one table of real `xpv look` runs whose expected outcome comes from an
 external oracle: a CLI exit code, a WCAG 2.1 contrast ratio, the rendered DOM result for
-the same file, a book passage, or the embedded catalog served by `xpv book`.
+the same file, or the embedded catalog served by `xpv rules`.
 
 Usage: uv run --script scripts/fidelity.py [SECTION ...]
 Sections: gate, ast, color, probes, tiers, starters, checklist (default: all).
@@ -29,7 +29,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import cache
 
-TIER_RANK = {"ugly": 0, "bad": 1, "wrong": 2}
+SEVERITY_RANK = {"style": 0, "warning": 1, "error": 2}
 
 
 @dataclass
@@ -103,30 +103,30 @@ GATE_FILES = {
 GATE_ROWS = [
     ("no flag keeps exit 0", "bad_bar.py", ["--static-only"], 0, ""),
     (
-        "wrong defect fails --fail-on wrong",
+        "error defect fails --fail-on error",
         "bad_bar.py",
-        ["--static-only", "--fail-on", "wrong"],
+        ["--static-only", "--fail-on", "error"],
         1,
         "gate failed",
     ),
     (
-        "ugly defect passes --fail-on bad",
+        "style defect passes --fail-on warning",
         "ugly_table.tsx",
-        ["--static-only", "--fail-on", "bad"],
+        ["--static-only", "--fail-on", "warning"],
         0,
         "",
     ),
     (
-        "ugly defect fails --fail-on ugly",
+        "style defect fails --fail-on style",
         "ugly_table.tsx",
-        ["--static-only", "--fail-on", "ugly"],
+        ["--static-only", "--fail-on", "style"],
         1,
         "gate failed",
     ),
     (
         "non-visual file is not evaluated",
         "util.py",
-        ["--static-only", "--fail-on", "wrong"],
+        ["--static-only", "--fail-on", "error"],
         1,
         "not evaluated",
     ),
@@ -147,8 +147,8 @@ def section_gate(s: Section) -> None:
     applied = clean.report.get("applied_rules", [])
     s.expect(
         "static pass is recorded in applied_rules",
-        "missing-source" in applied and count(clean, "missing-source") == 0,
-        applied,
+        "non-zero-baseline" in applied and clean.report.get("summary", {}).get("total") == 0,
+        (applied, clean.report.get("defects")),
     )
     s.expect(
         "summary.applied counts applied rules",
@@ -159,7 +159,7 @@ def section_gate(s: Section) -> None:
         "starter.tsx",
         subprocess.check_output([s.xpv, "init", "--lang", "ts", "--lib", "recharts"], text=True),
     )
-    run = look(s.xpv, tsx, "--fail-on", "ugly")
+    run = look(s.xpv, tsx, "--fail-on", "style")
     s.expect(
         "rendered tsx placeholder is not evaluated",
         run.rc == 1 and "not evaluated" in run.stdout + run.stderr,
@@ -271,13 +271,19 @@ AST_ROWS = [
         1,
     ),
     (
-        "data URI string is not a source note",
-        "data_uri.py",
+        "echarts setOption dual yAxis",
+        "echarts_dual.tsx",
         (
-            "import plotly.express as px\nURL = 'data:image/png;base64,AAAA'\n"
-            "fig = px.line(x=[1, 2, 3], y=[3, 1, 2], title='Revenue')\n"
+            "import * as echarts from 'echarts/core';\n"
+            "export function Chart(el: HTMLDivElement) {\n"
+            "  const c = echarts.init(el);\n"
+            "  c.setOption({\n"
+            "    yAxis: [{ type: 'value' }, { type: 'value' }],\n"
+            "    series: [{ type: 'line' }],\n"
+            "  });\n"
+            "}\n"
         ),
-        "missing-source",
+        "dual-axis",
         1,
     ),
     (
@@ -696,17 +702,12 @@ def section_probes(s: Section) -> None:
 # ---------------------------------------------------------------------------- tiers
 @cache
 def catalog(xpv: str) -> dict:
-    return json.loads(subprocess.check_output([xpv, "book", "--format", "json"], text=True))
+    return json.loads(subprocess.check_output([xpv, "rules", "--format", "json"], text=True))
 
 
-def catalog_tiers(xpv: str) -> dict[str, str]:
+def catalog_severities(xpv: str) -> dict[str, str]:
     data = catalog(xpv)
-    q_tier = {r["id"]: r["tier"] for r in data["rules"]}
-    tiers = {}
-    for f in data["findings"]:
-        question_tiers = [q_tier[q] for q in f["questions"]]
-        tiers[f["id"]] = max(question_tiers, key=TIER_RANK.__getitem__)
-    return tiers
+    return {r["id"]: r["severity"] for r in data["rules"]}
 
 
 SOURCE = (
@@ -794,16 +795,16 @@ def tier_defects(s: Section) -> tuple[list[dict], dict[str, Run]]:
 
 
 def section_tiers(s: Section) -> None:
-    want = catalog_tiers(s.xpv)
+    want = catalog_severities(s.xpv)
     defects, rendered = tier_defects(s)
     seen: defaultdict[str, set[str]] = defaultdict(set)
     for d in defects:
-        seen[d["rule_id"]].add(d["tier"])
-    for rule, tiers in sorted(seen.items()):
+        seen[d["rule_id"]].add(d["severity"])
+    for rule, severities in sorted(seen.items()):
         s.expect(
-            f"{rule} reported at its catalog tier",
-            tiers == {want[rule]},
-            f"reported {sorted(tiers)}, catalog {want[rule]}",
+            f"{rule} reported at its catalog severity",
+            severities == {want[rule]},
+            f"reported {sorted(severities)}, catalog {want[rule]}",
         )
     seen_rules = sorted(seen)
     for rule in (
@@ -854,7 +855,7 @@ def section_starters(s: Section) -> None:
 # ------------------------------------------------------------------------ checklist
 def section_checklist(s: Section) -> None:
     data = catalog(s.xpv)
-    judged = [r for r in data["rules"] if r["mode"] in ("judgment", "hybrid")]
+    checklist_rules = [r for r in data["rules"] if r["mode"] in ("checklist", "hybrid")]
     page = s.write(
         "two.html",
         "<!doctype html><html><body>"
@@ -863,26 +864,32 @@ def section_checklist(s: Section) -> None:
     )
     rows = [
         (
-            "chart checklist covers every wrong-tier charts question",
+            "publication checklist covers every error-severity publication rule",
             "clean_line.py",
-            ["--static-only"],
-            {"charts"},
+            ["--static-only", "--profile", "publication"],
+            "publication",
         ),
-        ("multi-figure page adds wrong-tier views questions", "two.html", [], {"charts", "views"}),
+        (
+            "multi-figure page selects dashboard checklist rules",
+            "two.html",
+            [],
+            "dashboard",
+        ),
     ]
     clean = s.write("clean_line.py", GATE_FILES["clean_line.py"])
-    for row, name, args, workflows in rows:
+    for row, name, args, profile in rows:
         target = clean if name == "clean_line.py" else page
         run = look(s.xpv, target, *args, "--checklist", "--format", "json")
         items = run.report.get("checklist") or []
         ids = [i["id"] for i in items]
-        wanted = set()
-        for r in judged:
-            if r["tier"] == "wrong" and set(r["workflows"]) & workflows:
-                wanted.add(r["id"])
+        wanted = {
+            r["id"]
+            for r in checklist_rules
+            if r["severity"] == "error" and profile in r["profiles"]
+        }
         s.expect(row, wanted <= set(ids), sorted(wanted - set(ids)))
-        ranks = [TIER_RANK[i["tier"]] for i in items]
-        s.expect(f"{row}: sorted wrong first", ranks == sorted(ranks, reverse=True), ranks)
+        ranks = [SEVERITY_RANK[i["severity"]] for i in items]
+        s.expect(f"{row}: sorted error first", ranks == sorted(ranks, reverse=True), ranks)
 
 
 SECTIONS = {

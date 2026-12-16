@@ -50,10 +50,10 @@ const STARTERS: [(&str, &str, &str); 10] = [
 ];
 
 const EXPECTED_MCP_TOOLS: [&str; 6] = [
-    "book_rule",
     "color_check",
     "look_compare",
     "look_inspect",
+    "rule_lookup",
     "sidecar",
     "starter_init",
 ];
@@ -496,13 +496,18 @@ fn look_static_python_flags_baseline() {
 }
 
 #[test]
-fn book_resolves_canonical_v2_rule() {
-    let rule = json_ok(&["book", "non-zero-baseline", "--format", "json"]);
+fn rules_resolves_canonical_v2_rule() {
+    let rule = json_ok(&["rules", "non-zero-baseline", "--format", "json"]);
     assert!(
         rule["id"] == "non-zero-baseline"
             && rule["severity"] == "error"
             && rule["invariant"].as_str().is_some_and(|s| !s.is_empty()),
         "{rule}"
+    );
+    let legacy = run(&["book", "non-zero-baseline"]);
+    assert!(
+        !legacy.status.success(),
+        "legacy `xpv book` must be removed in v2"
     );
 }
 
@@ -525,7 +530,7 @@ fn commands_manifest_examples_launch_through_uvx() {
 fn text_output_is_ansi_styled_when_color_is_forced() {
     for args in [
         ["commands", "--format", "text"].as_slice(),
-        ["book", "low-contrast", "--format", "text"].as_slice(),
+        ["rules", "low-contrast", "--format", "text"].as_slice(),
     ] {
         let out = xpv()
             .args(args)
@@ -672,20 +677,19 @@ fn mcp_stdio_discovery_and_tool_listing() {
 }
 
 #[test]
-fn mcp_stdio_book_and_look_tools() {
+fn mcp_stdio_rule_lookup_and_look_tools() {
     let ws = Workspace::new();
     let baseline = fs::read(ws.path("before.png")).expect("read baseline");
     let mut mcp = McpStdio::spawn(ws.root());
 
-    let book = mcp.tool("book_rule", json!({"id": "low-contrast"}));
+    let rule = mcp.tool("rule_lookup", json!({"id": "low-contrast"}));
     assert!(
-        book["structuredContent"]["rule"]["id"]
-            .as_str()
-            .is_some_and(|id| !id.is_empty()),
-        "{book}"
+        rule["structuredContent"]["rule"]["id"] == "low-contrast"
+            && rule["structuredContent"]["rule"]["severity"] == "warning",
+        "{rule}"
     );
     let filtered = mcp.tool(
-        "book_rule",
+        "rule_lookup",
         json!({"severity": "error", "profile": "dashboard"}),
     );
     assert!(
@@ -830,10 +834,23 @@ fn mcp_stdio_resources_prompts_and_completion() {
 
     let resources = mcp.call("resources/list", json!({}))["result"]["resources"].clone();
     assert!(
-        resources
-            .as_array()
-            .is_some_and(|list| list.iter().any(|r| r["uri"] == "xpv://books")),
+        resources.as_array().is_some_and(|list| {
+            list.iter().any(|r| r["uri"] == "xpv://rules")
+                && !list
+                    .iter()
+                    .any(|r| r["uri"] == "xpv://books" || r["uri"] == "xpv://conflicts")
+        }),
         "{resources}"
+    );
+    let rule_res = mcp.call("resources/read", json!({"uri": "xpv://rules/low-contrast"}));
+    let rule_text = rule_res["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("rule text");
+    assert!(rule_text.contains("WCAG 2.1"), "{rule_text}");
+    let gone_books = mcp.call("resources/read", json!({"uri": "xpv://books"}));
+    assert!(
+        gone_books.get("error").is_some(),
+        "xpv://books must be removed: {gone_books}"
     );
     let starter = mcp.call("resources/read", json!({"uri": "xpv://starters/py/plotly"}));
     let starter_doc = starter["result"]["contents"][0]["text"]

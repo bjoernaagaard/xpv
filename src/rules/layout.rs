@@ -22,15 +22,18 @@ pub(super) fn horizontal_overflow(dom: &DomView<'_>, out: &mut PageCollector<'_,
     if vw == 0 {
         return;
     }
-    let outcome = if sw > vw.saturating_add(1) {
-        Outcome::fail(format!(
-            "page scroll width {sw}px exceeds {vw}px viewport by {}px",
-            sw - vw
-        ))
-    } else {
-        Outcome::Pass
-    };
-    out.record(None, "document", outcome);
+    if sw > vw.saturating_add(1) {
+        out.record(
+            None,
+            "document",
+            Outcome::fail(format!(
+                "page scroll width {sw}px exceeds {vw}px viewport by {}px",
+                sw - vw
+            )),
+        );
+    } else if !dom.metrics.figures.is_empty() || !dom.metrics.tables.is_empty() {
+        out.record(None, "document", Outcome::Pass);
+    }
 }
 
 static IDENTIFIER_RE: LazyLock<Regex> = LazyLock::new(|| {

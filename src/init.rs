@@ -1,4 +1,4 @@
-//! Stateless, idiomatic 19-book-compliant chart and table starters for Python and TypeScript.
+//! Stateless, idiomatic zero-defect chart and table starters for Python and TypeScript.
 
 use std::fs;
 use std::path::Path;
@@ -399,7 +399,7 @@ table = (
     },
 ];
 
-/// Returns all bundled 19-book starter definitions.
+/// Returns all bundled starter definitions.
 pub(crate) const fn bundled_starters() -> &'static [Starter] {
     STARTERS
 }

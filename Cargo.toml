@@ -1,9 +1,9 @@
 [package]
 name = "xpv"
-version = "0.9.3"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Stateless, visual-first 19-book chart, table, and view inspector for Python, TypeScript, and coding agents"
+description = "Stateless, visual-first chart, table, and dashboard inspector for Python, TypeScript, and coding agents"
 license = "MIT"
 repository = "https://git.cafe/dynd/xpv"
 homepage = "https://xpv.dynd.ai/"
