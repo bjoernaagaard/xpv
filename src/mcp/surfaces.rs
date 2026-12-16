@@ -11,7 +11,7 @@ use rmcp::model::{
 };
 use serde::Serialize;
 
-use crate::catalog::BookCatalog;
+use crate::catalog::RuleCatalog;
 use crate::init::{bundled_starters, find_starter};
 use crate::ir::{DEFAULT_VIEWPORT, Viewport};
 use crate::target_io::SUPPORTED_TARGETS_HINT;
@@ -128,21 +128,13 @@ pub(super) fn read_resource(uri: &str) -> Result<ReadResourceResult, McpError> {
             "text/plain",
             env!("CARGO_PKG_VERSION").to_string(),
         )),
-        BOOKS_URI => Ok(text_resource(
-            uri,
-            "application/json",
-            to_json(&load_catalog()?.books)?,
-        )),
+        BOOKS_URI => Ok(text_resource(uri, "application/json", "{}".to_owned())),
         RULES_URI => Ok(text_resource(
             uri,
             "application/json",
             to_json(&load_catalog()?.rules)?,
         )),
-        CONFLICTS_URI => Ok(text_resource(
-            uri,
-            "application/json",
-            to_json(&load_catalog()?.conflicts)?,
-        )),
+        CONFLICTS_URI => Ok(text_resource(uri, "application/json", "[]".to_owned())),
         STARTERS_URI => {
             let items: Vec<StarterSummary> = bundled_starters()
                 .iter()
@@ -161,11 +153,10 @@ pub(super) fn read_resource(uri: &str) -> Result<ReadResourceResult, McpError> {
 
 fn read_templated_resource(uri: &str) -> Result<ReadResourceResult, McpError> {
     if let Some(book_key) = uri.strip_prefix("xpv://books/") {
-        let catalog = load_catalog()?;
-        let book = catalog.books.get(book_key).ok_or_else(|| {
-            McpError::resource_not_found(format!("xpv-mcp: unknown book '{book_key}'"), None)
-        })?;
-        return Ok(text_resource(uri, "application/json", to_json(book)?));
+        return Err(McpError::resource_not_found(
+            format!("xpv-mcp: unknown book '{book_key}'"),
+            None,
+        ));
     }
     if let Some(id) = uri.strip_prefix("xpv://rules/") {
         let catalog = load_catalog()?;
@@ -403,15 +394,9 @@ fn completion_candidates(
     request: &CompleteRequestParams,
 ) -> Result<BTreeSet<&'static str>, McpError> {
     Ok(match request.argument.name.as_str() {
-        "book" => load_catalog()?.books.keys().map(String::as_str).collect(),
         "id" => {
             let catalog = load_catalog()?;
-            catalog
-                .rules
-                .iter()
-                .map(|r| r.id.as_str())
-                .chain(catalog.findings.iter().map(|f| f.id.as_str()))
-                .collect()
+            catalog.rules.iter().map(|r| r.id.as_str()).collect()
         }
         "lang" => bundled_starters().iter().map(|s| s.lang).collect(),
         "lib" => {
@@ -427,8 +412,8 @@ fn completion_candidates(
     })
 }
 
-fn load_catalog() -> Result<&'static BookCatalog, McpError> {
-    BookCatalog::load_embedded().map_err(internal_error)
+fn load_catalog() -> Result<&'static RuleCatalog, McpError> {
+    RuleCatalog::load_embedded().map_err(internal_error)
 }
 
 fn text_resource(uri: &str, mime_type: &str, text: String) -> ReadResourceResult {

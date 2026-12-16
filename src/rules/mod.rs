@@ -1,6 +1,6 @@
-//! Exhaustive 65-finding typed rule registry and evaluator for `xpv`.
+//! Exhaustive 66-finding typed rule registry and evaluator for `xpv`.
 //!
-//! Every [`FindingId`] generated from `catalog/present.yml` is mapped in [`rule_for`]
+//! Every [`FindingId`] generated from `catalog/rules.yml` is mapped in [`rule_for`]
 //! without a wildcard arm, so adding or renaming a catalog finding forces compile-time
 //! parity across the rule engine.
 
@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use self::measurements::{ChartContext, ChromaticEntry, TableContext, extract_categorical_palette};
 use self::outcome::{Outcome, PageCollector, RuleMeta, RuleResults, Violation};
 use self::registry::{RuleEval, rule_for};
-use crate::catalog::BookCatalog;
+use crate::catalog::RuleCatalog;
 use crate::facts::{AstFacts, AstSignal, AstSignalKind, DomView};
 use crate::ir::{FigureKind, FindingId, RuleSource};
 use crate::probe_metrics::DomMetrics;
@@ -28,7 +28,7 @@ use crate::report::{VisualDefect, dedup_defects, sort_defects};
 /// Record per-figure coverage and return deterministically ranked DOM findings before AST merging.
 pub(crate) fn evaluate_dom(
     metrics: &mut DomMetrics,
-    catalog: &BookCatalog,
+    catalog: &RuleCatalog,
 ) -> (Vec<VisualDefect>, Vec<FindingId>) {
     let mut state = RuleResults::new(catalog, metrics.figures.len());
     evaluate_rendered_rules(&DomView::lower(metrics), &mut state);
@@ -111,7 +111,7 @@ fn evaluate_rendered_rules(dom: &DomView<'_>, state: &mut RuleResults<'_>) {
 /// Evaluates static AST facts, returning defects and every finding whose preconditions held.
 pub(crate) fn evaluate_ast_facts(
     ast: AstFacts,
-    catalog: &BookCatalog,
+    catalog: &RuleCatalog,
 ) -> (Vec<VisualDefect>, BTreeSet<FindingId>) {
     let mut results = RuleResults::new(catalog, 0);
     let source = ast.lang.rule_source();
@@ -182,14 +182,14 @@ fn lower_ast_signal(signal: AstSignal, source: RuleSource) -> (RuleMeta, Violati
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
-        AstFacts, BookCatalog, ChartContext, DomMetrics, DomView, FindingId, Outcome,
+        AstFacts, ChartContext, DomMetrics, DomView, FindingId, Outcome, RuleCatalog,
         evaluate_ast_facts,
     };
     use serde_json::json;
 
     #[test]
     fn chart_probe_error_boundaries() {
-        let catalog = BookCatalog::load_embedded().expect("embedded catalog");
+        let catalog = RuleCatalog::load_embedded().expect("embedded catalog");
         for (facts, evaluated) in [
             (json!({}), true),
             (json!({"error":"adapter failed"}), false),
@@ -241,7 +241,7 @@ pub(crate) mod tests {
             facts.has_viz_or_table,
             "fixture did not produce chart or table facts: {facts:?}"
         );
-        let catalog = BookCatalog::load_embedded().expect("embedded catalog");
+        let catalog = RuleCatalog::load_embedded().expect("embedded catalog");
         evaluate_ast_facts(facts, catalog)
             .0
             .into_iter()

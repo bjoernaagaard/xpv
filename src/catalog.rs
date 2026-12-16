@@ -1,6 +1,7 @@
-//! Embedded 19-book visualization and tabular presentation catalog (`catalog/present.yml`).
+//! Embedded original MIT-clean visualization and tabular ruleset (`catalog/rules.yml`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
+use std::fmt;
 use std::sync::OnceLock;
 
 use anyhow::{Result, anyhow};
@@ -9,11 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::ir::FindingId;
 
-const RAW_CATALOG: &str = include_str!("../catalog/present.yml");
+const RAW_CATALOG: &str = include_str!("../catalog/rules.yml");
 
-static CATALOG: OnceLock<Result<BookCatalog, String>> = OnceLock::new();
+static CATALOG: OnceLock<Result<RuleCatalog, String>> = OnceLock::new();
 
-/// Wilke severity, most severe first (`Wrong < Bad < Ugly`, Fundamentals of Data Visualization, Ch. 1).
+/// Rule severity ordered worst-first (`Error < Warning < Style`).
 #[derive(
     Debug,
     Clone,
@@ -30,14 +31,14 @@ static CATALOG: OnceLock<Result<BookCatalog, String>> = OnceLock::new();
     clap::ValueEnum,
 )]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum Tier {
-    Wrong,
+pub(crate) enum Severity {
+    Error,
     #[default]
-    Bad,
-    Ugly,
+    Warning,
+    Style,
 }
 
-impl Tier {
+impl Severity {
     /// Whether this defect meets the minimum severity for a failing inspection.
     pub(crate) fn at_least(self, threshold: Self) -> bool {
         self <= threshold
@@ -45,300 +46,368 @@ impl Tier {
 
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Self::Wrong => "wrong",
-            Self::Bad => "bad",
-            Self::Ugly => "ugly",
+            Self::Error => "error",
+            Self::Warning => "warning",
+            Self::Style => "style",
         }
     }
 }
 
-/// Reference book metadata from `catalog/present.yml`.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-pub(crate) struct BookMeta {
-    pub(crate) short: String,
-    pub(crate) title: String,
-    #[serde(default)]
-    pub(crate) sha256: String,
+impl fmt::Display for Severity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
-/// Citation pointing to a specific book, page, chapter, and verbatim quote.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-pub(crate) struct SourceRef {
-    pub(crate) book: String,
-    pub(crate) page: u32,
-    pub(crate) chapter: String,
-    pub(crate) quote: String,
+/// Target surface profile controlling rule applicability.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Deserialize,
+    Serialize,
+    JsonSchema,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Profile {
+    Dashboard,
+    Publication,
+    Table,
 }
 
-/// Thematic defect grouping.
+impl Profile {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dashboard => "dashboard",
+            Self::Publication => "publication",
+            Self::Table => "table",
+        }
+    }
+}
+
+impl fmt::Display for Profile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Visual surface kind inspected by a rule.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize, JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Surface {
+    Page,
+    Chart,
+    Table,
+}
+
+impl Surface {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Page => "page",
+            Self::Chart => "chart",
+            Self::Table => "table",
+        }
+    }
+}
+
+impl fmt::Display for Surface {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Whether a catalog rule is enforced mechanically or checked by a human reviewer.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum RuleMode {
+    Mechanical,
+    Hybrid,
+    Checklist,
+}
+
+impl RuleMode {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mechanical => "mechanical",
+            Self::Hybrid => "hybrid",
+            Self::Checklist => "checklist",
+        }
+    }
+}
+
+impl fmt::Display for RuleMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Surface profile metadata declared in `catalog/rules.yml`.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProfileMeta {
+    pub(crate) id: Profile,
+    pub(crate) summary: String,
+}
+
+/// Thematic rule grouping declared in `catalog/rules.yml`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct GroupMeta {
     pub(crate) id: String,
     pub(crate) heading: String,
 }
 
-/// Runtime measurement fact category.
+/// One original visualization or tabular presentation rule.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-pub(crate) struct FactMeta {
-    pub(crate) id: String,
-    pub(crate) text: String,
-}
-
-/// Presentation workflows used by the catalog and inspection checklist.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, clap::ValueEnum,
-)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum Workflow {
-    Charts,
-    Tables,
-    Views,
-}
-
-/// Whether answering a catalog question requires human judgment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum RuleMode {
-    Mechanical,
-    Hybrid,
-    Judgment,
-}
-
-/// One 19-book presentation principle/rule.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Rule {
     pub(crate) id: String,
-    #[serde(default)]
-    pub(crate) tier: Tier,
-    #[serde(default)]
-    pub(crate) task: String,
-    pub(crate) primary_workflow: Workflow,
-    #[serde(default)]
-    pub(crate) workflows: Vec<Workflow>,
-    #[serde(default)]
-    pub(crate) sources: Vec<SourceRef>,
-    pub(crate) principle: String,
-    pub(crate) text: String,
-    #[serde(default)]
-    pub(crate) look: String,
-    #[serde(default)]
-    pub(crate) kinds: Vec<String>,
-    #[serde(default)]
-    pub(crate) facts: Vec<String>,
-    #[serde(default)]
-    pub(crate) plotly: String,
-    pub(crate) mode: RuleMode,
-    #[serde(default)]
-    pub(crate) scope: String,
-}
-
-/// One mechanical finding kind mapped to primary/secondary rules.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-pub(crate) struct FindingMeta {
-    pub(crate) id: FindingId,
-    #[serde(default)]
-    pub(crate) questions: Vec<String>,
-    #[serde(default)]
     pub(crate) group: String,
-    #[serde(default)]
-    pub(crate) rules: Vec<String>,
-    #[serde(default)]
-    pub(crate) cite: Option<SourceRef>,
+    pub(crate) severity: Severity,
+    pub(crate) mode: RuleMode,
+    pub(crate) profiles: Vec<Profile>,
+    pub(crate) surfaces: Vec<Surface>,
+    pub(crate) invariant: String,
+    pub(crate) why: String,
+    pub(crate) measure: String,
+    pub(crate) fix: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) standards: Vec<String>,
 }
 
-/// Documented book disagreement and chosen default.
+/// Optional criteria for filtering rules in [`RuleCatalog::filter_rules`].
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct RuleFilter<'a> {
+    pub(crate) profile: Option<Profile>,
+    pub(crate) severity: Option<Severity>,
+    pub(crate) group: Option<&'a str>,
+    pub(crate) mode: Option<RuleMode>,
+    pub(crate) query: Option<&'a str>,
+}
+
+/// Full deserialized v2 original ruleset catalog.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-pub(crate) struct Conflict {
-    pub(crate) question: String,
-    #[serde(default)]
-    pub(crate) positions: BTreeMap<String, String>,
-    pub(crate) chosen: String,
-}
-
-#[derive(Debug, Clone)]
-struct FindingLookup {
-    index: usize,
-    primary_rule: usize,
-    tier: Tier,
-}
-
-/// Full deserialized 19-book presentation catalog.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-pub(crate) struct BookCatalog {
-    pub(crate) books: BTreeMap<String, BookMeta>,
-    #[serde(default)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RuleCatalog {
+    pub(crate) schema_version: u32,
+    pub(crate) profiles: Vec<ProfileMeta>,
     pub(crate) groups: Vec<GroupMeta>,
-    #[serde(default)]
-    pub(crate) facts: Vec<FactMeta>,
-    #[serde(rename = "questions")]
     pub(crate) rules: Vec<Rule>,
-    #[serde(default)]
-    pub(crate) findings: Vec<FindingMeta>,
-    #[serde(default)]
-    pub(crate) conflicts: Vec<Conflict>,
     #[serde(skip)]
     rule_by_id: HashMap<String, usize>,
-    #[serde(skip)]
-    finding_by_id: HashMap<&'static str, FindingLookup>,
 }
 
-impl BookCatalog {
-    /// Parses and caches the embedded 19-book presentation catalog.
+impl RuleCatalog {
+    /// Parses and caches the embedded v2 ruleset catalog (`catalog/rules.yml`).
     pub(crate) fn load_embedded() -> Result<&'static Self> {
         let cached = CATALOG.get_or_init(|| {
-            let mut catalog = serde_saphyr::from_str::<Self>(RAW_CATALOG).map_err(|err| {
-                format!("xpv failed to parse embedded catalog/present.yml: {err}")
-            })?;
+            let mut catalog = serde_saphyr::from_str::<Self>(RAW_CATALOG)
+                .map_err(|err| format!("xpv failed to parse embedded catalog/rules.yml: {err}"))?;
             catalog.rule_by_id = catalog
                 .rules
                 .iter()
                 .enumerate()
                 .map(|(i, rule)| (rule.id.clone(), i))
                 .collect();
-            for (index, finding) in catalog.findings.iter().enumerate() {
-                let mut linked = finding.questions.iter().map(|q| catalog.rule_by_id[q]);
-                let primary_rule = linked
-                    .next()
-                    .expect("build.rs validates each finding's question links");
-                let tier = linked.fold(catalog.rules[primary_rule].tier, |tier, i| {
-                    tier.min(catalog.rules[i].tier)
-                });
-                catalog.finding_by_id.insert(
-                    finding.id.as_str(),
-                    FindingLookup {
-                        index,
-                        primary_rule,
-                        tier,
-                    },
-                );
-            }
             Ok(catalog)
         });
         cached.as_ref().map_err(|msg| anyhow!("{msg}"))
     }
 
-    /// Severity of a finding: the most severe tier among the questions it answers.
-    pub(crate) fn tier_for(&self, id: FindingId) -> Tier {
-        self.finding_by_id[id.as_str()].tier
+    /// Returns the catalog rule entry for a compiled mechanical [`FindingId`].
+    pub(crate) fn rule_for_finding(&self, id: FindingId) -> &Rule {
+        let index = self.rule_by_id[id.as_str()];
+        &self.rules[index]
     }
 
-    /// Resolves the canonical 19-book citation for a typed [`FindingId`].
-    pub(crate) fn citation_for(&self, id: FindingId) -> String {
-        let finding = &self.finding_by_id[id.as_str()];
-        let source = self.findings[finding.index]
-            .cite
-            .as_ref()
-            .or_else(|| self.rules[finding.primary_rule].sources.first())
-            .expect("build.rs validates each finding's citation");
-        self.format_source(source)
+    /// Severity of a mechanical finding.
+    pub(crate) fn severity_for(&self, id: FindingId) -> Severity {
+        self.rule_for_finding(id).severity
     }
 
-    /// Resolves a rule by question id or mechanical finding id.
+    /// Open standards or mathematical foundations cited by a finding, if any.
+    pub(crate) fn standards_for(&self, id: FindingId) -> &[String] {
+        &self.rule_for_finding(id).standards
+    }
+
+    /// Resolves any rule (mechanical or checklist) by exact id.
     pub(crate) fn find_rule(&self, id: &str) -> Option<&Rule> {
-        let index = self.rule_by_id.get(id).copied().or_else(|| {
-            self.finding_by_id
-                .get(id)
-                .map(|finding| finding.primary_rule)
-        })?;
+        let index = self.rule_by_id.get(id).copied()?;
         self.rules.get(index)
     }
 
-    /// Short author-year label and page for a catalog question.
-    pub(crate) fn short_citation(&self, rule: &Rule) -> String {
-        rule.sources.first().map_or_else(
-            || format!("No source for {}", rule.id),
-            |src| self.format_source(src),
-        )
-    }
-
-    /// Formats one `SourceRef` using the book's short author-year label.
-    pub(crate) fn format_source(&self, src: &SourceRef) -> String {
-        format!("{} p.{}", self.books[&src.book].short, src.page)
-    }
-
-    /// Filters rules by optional workflow, tier, and case-insensitive search substring.
-    pub(crate) fn filter_rules(
-        &self,
-        workflow: Option<Workflow>,
-        tier: Option<Tier>,
-        query: Option<&str>,
-    ) -> Vec<&Rule> {
-        let query = query.filter(|q| !q.is_empty());
+    /// Filters rules by optional profile, severity, group, mode, and case-insensitive substring.
+    pub(crate) fn filter_rules(&self, filter: RuleFilter<'_>) -> Vec<&Rule> {
+        let query = filter.query.filter(|q| !q.is_empty());
         self.rules
             .iter()
-            .filter(|r| {
-                workflow.is_none_or(|wf| r.primary_workflow == wf || r.workflows.contains(&wf))
-            })
-            .filter(|r| tier.is_none_or(|t| r.tier == t))
+            .filter(|r| filter.profile.is_none_or(|p| r.profiles.contains(&p)))
+            .filter(|r| filter.severity.is_none_or(|s| r.severity == s))
+            .filter(|r| filter.group.is_none_or(|g| r.group == g))
+            .filter(|r| filter.mode.is_none_or(|m| r.mode == m))
             .filter(|r| {
                 query.is_none_or(|needle| {
-                    [&r.id, &r.principle, &r.text].iter().any(|field| {
-                        field
-                            .as_bytes()
-                            .windows(needle.len())
-                            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
-                    })
+                    [&r.id, &r.group, &r.invariant, &r.why, &r.measure, &r.fix]
+                        .iter()
+                        .any(|field| contains_ascii_ci(field, needle))
+                        || r.standards
+                            .iter()
+                            .any(|std_ref| contains_ascii_ci(std_ref, needle))
                 })
             })
             .collect()
     }
 }
 
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BookCatalog, Tier, Workflow};
+    use super::{Profile, RuleCatalog, RuleFilter, RuleMode, Severity};
+    use crate::ir::FindingId;
 
     #[test]
-    fn tier_threshold_boundaries() {
-        use Tier::{Bad, Ugly, Wrong};
-        for (tier, expected) in [
-            (Wrong, [true, true, true]),
-            (Bad, [false, true, true]),
-            (Ugly, [false, false, true]),
+    fn severity_threshold_boundaries() {
+        use Severity::{Error, Style, Warning};
+        for (severity, expected) in [
+            (Error, [true, true, true]),
+            (Warning, [false, true, true]),
+            (Style, [false, false, true]),
         ] {
             assert_eq!(
-                [Wrong, Bad, Ugly].map(|threshold| tier.at_least(threshold)),
+                [Error, Warning, Style].map(|threshold| severity.at_least(threshold)),
                 expected,
-                "{tier:?}"
+                "{severity:?}"
             );
         }
     }
 
     #[test]
+    fn embedded_catalog_contract() {
+        let catalog = RuleCatalog::load_embedded().expect("embedded catalog");
+        assert_eq!(catalog.schema_version, 2, "v2 schema version");
+        assert_eq!(catalog.profiles.len(), 3, "three surface profiles");
+        assert_eq!(catalog.groups.len(), 6, "six rule groups");
+        assert_eq!(
+            catalog.rules.len(),
+            84,
+            "66 mechanical + 18 checklist rules"
+        );
+        let mechanical = catalog
+            .rules
+            .iter()
+            .filter(|r| matches!(r.mode, RuleMode::Mechanical | RuleMode::Hybrid))
+            .count();
+        let checklist = catalog
+            .rules
+            .iter()
+            .filter(|r| r.mode == RuleMode::Checklist)
+            .count();
+        assert_eq!(mechanical, 66, "mechanical rule count");
+        assert_eq!(checklist, 18, "checklist rule count");
+        assert_eq!(
+            FindingId::ALL.len(),
+            mechanical,
+            "FindingId enum must match mechanical rules"
+        );
+    }
+
+    #[test]
+    fn catalog_rejects_legacy_book_fields() {
+        let legacy = "schema_version: 2\nbooks: {}\nprofiles: []\ngroups: []\nrules: []\n";
+        assert!(
+            serde_saphyr::from_str::<RuleCatalog>(legacy).is_err(),
+            "deny_unknown_fields must reject legacy books key"
+        );
+    }
+
+    #[test]
     fn filter_rules_boundaries() {
-        let catalog = BookCatalog::load_embedded().expect("embedded catalog");
-        for (workflow, tier, query, id, found) in [
-            (None, None, "", "zero-baseline", true),
+        let catalog = RuleCatalog::load_embedded().expect("embedded catalog");
+        for (profile, severity, group, mode, query, id, found) in [
+            (None, None, None, None, "", "non-zero-baseline", true),
             (
-                Some(Workflow::Charts),
-                Some(Tier::Bad),
-                "ZERO-Baseline",
-                "zero-baseline",
+                Some(Profile::Dashboard),
+                Some(Severity::Error),
+                Some("scale-integrity"),
+                Some(RuleMode::Mechanical),
+                "NON-ZERO-baseline",
+                "non-zero-baseline",
                 true,
             ),
             (
-                Some(Workflow::Tables),
+                Some(Profile::Table),
                 None,
-                "zero-baseline",
-                "zero-baseline",
+                None,
+                None,
+                "non-zero-baseline",
+                "non-zero-baseline",
                 false,
             ),
-            (Some(Workflow::Views), None, "labels", "labels", true),
+            (
+                Some(Profile::Dashboard),
+                None,
+                None,
+                None,
+                "wasted-whitespace",
+                "wasted-whitespace",
+                false,
+            ),
+            (
+                Some(Profile::Publication),
+                None,
+                None,
+                None,
+                "wasted-whitespace",
+                "wasted-whitespace",
+                true,
+            ),
             (
                 None,
-                Some(Tier::Wrong),
-                "zero-baseline",
-                "zero-baseline",
+                None,
+                None,
+                Some(RuleMode::Checklist),
+                "dark",
+                "check-dark-theme-harmony",
+                true,
+            ),
+            (None, None, None, None, "WCAG 2.1", "low-contrast", true),
+            (
+                None,
+                None,
+                None,
+                None,
+                "no such rule",
+                "low-contrast",
                 false,
             ),
-            (None, None, "bars start at zero", "zero-baseline", true),
-            (None, None, "no such question", "labels", false),
         ] {
-            let rules = catalog.filter_rules(workflow, tier, Some(query));
+            let rules = catalog.filter_rules(RuleFilter {
+                profile,
+                severity,
+                group,
+                mode,
+                query: Some(query),
+            });
             assert_eq!(
                 rules.iter().any(|r| r.id == id),
                 found,
-                "{workflow:?} {tier:?} {query:?}"
+                "{profile:?} {severity:?} {group:?} {mode:?} {query:?}"
             );
         }
     }

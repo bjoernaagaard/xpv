@@ -496,10 +496,12 @@ fn look_static_python_flags_baseline_and_source() {
 }
 
 #[test]
-fn book_resolves_defect_alias_to_canonical_rule() {
+fn book_resolves_canonical_v2_rule() {
     let rule = json_ok(&["book", "non-zero-baseline", "--format", "json"]);
     assert!(
-        rule["id"] == "zero-baseline" && rule["sources"].as_array().is_some_and(|s| !s.is_empty()),
+        rule["id"] == "non-zero-baseline"
+            && rule["severity"] == "error"
+            && rule["invariant"].as_str().is_some_and(|s| !s.is_empty()),
         "{rule}"
     );
 }
@@ -682,7 +684,10 @@ fn mcp_stdio_book_and_look_tools() {
             .is_some_and(|id| !id.is_empty()),
         "{book}"
     );
-    let filtered = mcp.tool("book_rule", json!({"tier": "wrong", "workflow": "charts"}));
+    let filtered = mcp.tool(
+        "book_rule",
+        json!({"severity": "error", "profile": "dashboard"}),
+    );
     assert!(
         filtered["structuredContent"]["rules"]
             .as_array()

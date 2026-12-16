@@ -1,5 +1,5 @@
 //! Stateless `xpv look` inspection pipeline combining headless Chrome DOM/SVG/table probes,
-//! Python/TypeScript AST lowering, the typed finding rule registry, and 19-book citations.
+//! Python/TypeScript AST lowering, the typed finding rule registry, and v2 catalog metadata.
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::ast_py::lower_python_source;
 use crate::ast_ts::lower_typescript_source;
-use crate::catalog::{BookCatalog, RuleMode, Tier, Workflow};
+use crate::catalog::{Profile, RuleCatalog, RuleFilter, RuleMode, Severity};
 use crate::cdp::render_and_probe;
 use crate::compare::compare_pngs;
 use crate::harness::prepare_target;
@@ -25,7 +25,7 @@ use crate::report::{
 use crate::rules::{evaluate_ast_facts, evaluate_dom};
 use crate::target_io::{TargetKind, ensure_parent_dir, is_http_url};
 
-/// Target number of checklist items when wrong-tier questions do not already exceed it.
+/// Target number of checklist items when error-severity rules do not already exceed it.
 const CHECKLIST_LEN: usize = 12;
 /// Maximum ASCII length kept from a target stem when naming temporary screenshots.
 const MAX_SCREENSHOT_STEM_LEN: usize = 64;
@@ -43,7 +43,7 @@ struct SessionLogEntry<'a> {
 
 /// Executes full `xpv look` inspection and returns the structured `LookReport`.
 pub(crate) fn inspect_visual_target(request: LookRequest) -> Result<LookReport> {
-    let catalog = BookCatalog::load_embedded()?;
+    let catalog = RuleCatalog::load_embedded()?;
 
     let (mut defects, mut applied_set) = collect_static_defects(&request.target, catalog)?;
     let static_applied = !applied_set.is_empty();
@@ -84,7 +84,7 @@ pub(crate) fn inspect_visual_target(request: LookRequest) -> Result<LookReport> 
         })
         .collect();
     let report = LookReport {
-        schema_version: 1,
+        schema_version: 2,
         target: request.target,
         viewport: request.viewport.to_string(),
         theme: request.theme,
@@ -108,7 +108,7 @@ pub(crate) fn inspect_visual_target(request: LookRequest) -> Result<LookReport> 
 /// Runs static AST rules, returning defects and the findings whose preconditions held.
 fn collect_static_defects(
     target: &str,
-    catalog: &BookCatalog,
+    catalog: &RuleCatalog,
 ) -> Result<(Vec<VisualDefect>, BTreeSet<FindingId>)> {
     if is_http_url(target) {
         return Ok((Vec::new(), BTreeSet::new()));
@@ -165,40 +165,41 @@ fn render_target_and_save(request: &LookRequest) -> Result<(DomMetrics, String)>
     Ok((rendered.metrics, shot_path.display().to_string()))
 }
 
-/// Judgment questions a reviewer should still answer by eye, most severe first.
-///
-/// Every wrong-tier question is kept; bad and ugly ones fill the list up to
-/// [`CHECKLIST_LEN`]. A page with two or more figures or chart-sized surfaces also gets
-/// the `views` workflow.
-fn build_checklist(dom_metrics: Option<&DomMetrics>, catalog: &BookCatalog) -> Vec<ChecklistItem> {
-    let wf = dom_metrics.map_or(Workflow::Charts, |m| {
+/// Checklist rules a reviewer should still answer by eye, most severe first.
+fn build_checklist(dom_metrics: Option<&DomMetrics>, catalog: &RuleCatalog) -> Vec<ChecklistItem> {
+    let profile = dom_metrics.map_or(Profile::Publication, |m| {
         if m.table_count > 0 && m.svg_count == 0 && m.canvas_count == 0 {
-            Workflow::Tables
+            Profile::Table
+        } else if m.figures.len().max(m.view_count) >= 2 {
+            Profile::Dashboard
         } else {
-            Workflow::Charts
+            Profile::Publication
         }
     });
-    let multi_view = dom_metrics.is_some_and(|m| m.figures.len().max(m.view_count) >= 2);
-    let mut seen = BTreeSet::new();
-    let mut rules: Vec<_> = std::iter::once(wf)
-        .chain(multi_view.then_some(Workflow::Views))
-        .flat_map(|w| catalog.filter_rules(Some(w), None, None))
-        .filter(|r| {
-            matches!(r.mode, RuleMode::Judgment | RuleMode::Hybrid) && seen.insert(r.id.as_str())
+    let mut rules: Vec<_> = catalog
+        .filter_rules(RuleFilter {
+            profile: Some(profile),
+            ..RuleFilter::default()
         })
+        .into_iter()
+        .filter(|r| matches!(r.mode, RuleMode::Checklist | RuleMode::Hybrid))
         .collect();
-    rules.sort_by_key(|r| r.tier);
-    let wrong = rules.iter().filter(|r| r.tier == Tier::Wrong).count();
+    rules.sort_by_key(|r| r.severity);
+    let errors = rules
+        .iter()
+        .filter(|r| r.severity == Severity::Error)
+        .count();
     rules
         .into_iter()
-        .take(CHECKLIST_LEN.max(wrong))
+        .take(CHECKLIST_LEN.max(errors))
         .map(|r| ChecklistItem {
             id: r.id.clone(),
-            tier: r.tier,
-            principle: r.principle.clone(),
-            text: r.text.clone(),
-            look: r.look.clone(),
-            citation: catalog.short_citation(r),
+            group: r.group.clone(),
+            severity: r.severity,
+            invariant: r.invariant.clone(),
+            measure: r.measure.clone(),
+            fix: r.fix.clone(),
+            standards: r.standards.clone(),
         })
         .collect()
 }

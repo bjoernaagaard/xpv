@@ -1,4 +1,4 @@
-//! Words, legends, typography, geometry, and layout rules (17 findings).
+//! Words, legends, typography, geometry, and layout rules (18 findings).
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +15,10 @@ use crate::color::{
 use crate::facts::{DomView, has_source_note};
 use crate::ir::{AxisDim, Contrast, Deg, FigureKind, MarkKind, Px, Ratio, RuleSource, ScaleKind};
 use crate::probe_metrics::{ChartFacts, MeasuredText, PageRect, VirtualText};
+
+pub(super) fn horizontal_overflow(_dom: &DomView<'_>, _collector: &mut PageCollector<'_, '_>) {
+    // Implemented with viewport-overflow measurement in Slice 2.
+}
 
 static IDENTIFIER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^([a-z][a-z0-9]*(_[a-z0-9]+)+|[a-z]+[A-Z][A-Za-z0-9]*)$")
@@ -595,14 +599,14 @@ mod tests {
     use serde_json::json;
 
     use super::{Outcome, clipped_overflow_px, missing_labels, poor_banking};
-    use crate::catalog::BookCatalog;
+    use crate::catalog::RuleCatalog;
     use crate::ir::{FindingId, RuleSource};
     use crate::rules::evaluate_dom;
     use crate::rules::tests::{Verdict, chart, chart_metrics};
 
     #[test]
     fn canvas_contrast_boundaries() {
-        let catalog = BookCatalog::load_embedded().expect("embedded catalog");
+        let catalog = RuleCatalog::load_embedded().expect("embedded catalog");
         for (case, background, color, size, failures) in [
             ("light on dark", "#000", "#fff", 14, 0),
             ("translucent on dark", "#000", "#fff3", 14, 1),
@@ -629,7 +633,7 @@ mod tests {
 
     #[test]
     fn coincident_canvas_labels_report_every_distinct_pair() {
-        let catalog = BookCatalog::load_embedded().expect("embedded catalog");
+        let catalog = RuleCatalog::load_embedded().expect("embedded catalog");
         for count in 0..=5 {
             let labels: Vec<_> = (0..count)
                 .map(|i| {

@@ -1,0 +1,981 @@
+schema_version: 2
+
+profiles:
+  - id: dashboard
+    summary: "Interactive multi-card views, live telemetry, and web apps"
+  - id: publication
+    summary: "Standalone analytical figures, reports, and static exports"
+  - id: table
+    summary: "Tabular data views and financial/operational grids"
+
+groups:
+  - id: scale-integrity
+    heading: "Scale integrity: baselines, axes, area proportionality, and geographic parity"
+  - id: distribution-fidelity
+    heading: "Distribution fidelity: spread, uncertainty intervals, binning, and density bounds"
+  - id: signal-clarity
+    heading: "Signal clarity: visual weight, grid contrast, frames, and non-data chrome"
+  - id: encoding-perception
+    heading: "Encoding and perception: chart form, colorblind separability, palettes, and ordering"
+  - id: typography-layout
+    heading: "Typography and layout: contrast, legibility, clipping, overflow, and viewport fit"
+  - id: tabular-clarity
+    heading: "Tabular clarity: rules, alignment, numeric precision, missingness, and hierarchy"
+
+rules:
+  # ---------------------------------------------------------------------------
+  # 1. Scale integrity (8 mechanical + 3 checklist)
+  # ---------------------------------------------------------------------------
+  - id: non-zero-baseline
+    group: scale-integrity
+    severity: error
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Length-encoded bars and filled areas originate at zero on linear value scales."
+    why: "Truncating the baseline exaggerates small numerical differences because readers compare rendered bar lengths proportionally."
+    measure: "Checks whether bar or filled-area marks sit on a linear value axis whose domain excludes zero."
+    fix: "Start the bar or area value axis at zero, or switch to dot or line marks when a zoomed range is required."
+    standards: ["Linear scale geometry"]
+
+  - id: dual-axis
+    group: scale-integrity
+    severity: error
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Each plot panel encodes values against a single quantitative scale per axis dimension."
+    why: "Two independent value axes on one panel create arbitrary crossings and slope comparisons that depend purely on chosen scale limits."
+    measure: "Detects multiple opposing quantitative axes (left+right or top+bottom) with incompatible domains on one panel."
+    fix: "Split the two measures into vertically aligned panels with independent value axes, or normalize both series onto one shared index scale."
+    standards: ["Linear scale geometry"]
+
+  - id: extra-dimensions
+    group: scale-integrity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Visual marks use planar two-dimensional geometry without decorative 3D depth or perspective."
+    why: "Perspective foreshortening and oblique occlusion distort lengths, areas, and alignment against reference ticks."
+    measure: "Detects 3D chart types, perspective camera projections, or extruded bar/pie geometry in figure facts and static ASTs."
+    fix: "Render the data in flat 2D; encode a third variable with color, size, or small multiples."
+    standards: ["Planar projection geometry"]
+
+  - id: distorted-size
+    group: scale-integrity
+    severity: error
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Two-dimensional bubble and proportional symbol marks map data magnitude to area rather than diameter or radius."
+    why: "Scaling radius linearly with value squares the rendered area, inflating a 2x value difference into a 4x visual footprint."
+    measure: "Detects proportional symbol encodings configured with diameter/radius scaling instead of area or square-root scaling."
+    fix: "Map the quantitative variable to symbol area (for example sizemode='area' or a square-root radius scale)."
+    standards: ["Euclidean area proportionality"]
+
+  - id: undeflated-money
+    group: scale-integrity
+    severity: error
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Multi-year monetary time series state whether values are inflation-adjusted or nominal."
+    why: "Comparing nominal currency across long spans conflates real economic change with cumulative price inflation."
+    measure: "Flags monetary axes spanning more than 10 years when titles and annotations omit constant-price or real-terms qualifiers."
+    fix: "Deflate historical currency to constant prices and state the base year in the axis title or subtitle (for example '2025 EUR')."
+    standards: ["Real-value price-index deflation"]
+
+  - id: missing-context
+    group: scale-integrity
+    severity: error
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Time-series trend figures span enough surrounding periods to distinguish signal from short-window noise."
+    why: "Cherry-picking a narrow slice of a series can fabricate or reverse an apparent trend relative to the surrounding baseline."
+    measure: "Flags standalone trend figures whose time axis covers a single isolated interval or lacks a comparative baseline."
+    fix: "Extend the time window to include prior context or add an explicit baseline reference."
+
+  - id: log-scale-bars
+    group: scale-integrity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Bar marks are never placed on logarithmic value axes."
+    why: "A logarithmic scale has no zero origin, so bar lengths depend arbitrarily on the chosen lower cutoff rather than value ratios."
+    measure: "Detects bar marks paired with a logarithmic quantitative axis."
+    fix: "Switch to points or lines on the logarithmic axis, or use a linear axis starting at zero for bars."
+    standards: ["Logarithmic scale geometry"]
+
+  - id: non-equal-area-choropleth
+    group: scale-integrity
+    severity: error
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Filled choropleth maps use an equal-area geographic projection."
+    why: "Conformal projections such as Web Mercator inflate high-latitude regions, biasing visual emphasis toward sparse polar land area."
+    measure: "Flags choropleth geo marks rendered with Mercator, equirectangular, or other non-equal-area projections."
+    fix: "Use an equal-area projection such as Equal Earth, Albers, or Lambert Azimuthal Equal-Area for shaded regions."
+    standards: ["Equal-area map projection"]
+
+  - id: check-denominator-normalization
+    group: scale-integrity
+    severity: error
+    mode: checklist
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Regional and cohort comparisons normalize raw counts by the relevant population, exposure, or capacity denominator."
+    why: "Plotting unnormalized totals across unequal groups often just reproduces population size instead of the underlying rate."
+    measure: "Verify whether counts should be expressed per capita, per unit capacity, or as a rate before comparing groups or regions."
+    fix: "Divide raw totals by the appropriate denominator and state the rate units clearly in the title or axis label."
+
+  - id: check-comparison-baseline
+    group: scale-integrity
+    severity: warning
+    mode: checklist
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Key performance charts include an explicit comparison reference such as prior period, forecast, or target."
+    why: "An isolated series without a benchmark leaves readers unable to judge whether the current level is normal or anomalous."
+    measure: "Confirm each primary metric shows a meaningful baseline, benchmark band, or comparative series."
+    fix: "Add a reference line, prior-period overlay, or target band labeled directly on the chart."
+
+  - id: check-aggregation-fidelity
+    group: scale-integrity
+    severity: warning
+    mode: checklist
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Temporal rollups and group averages preserve underlying structure without hiding regime shifts or mix effects."
+    why: "Coarse aggregation can erase intraday peaks, seasonal cycles, or subgroup reversals."
+    measure: "Check whether the chosen rollup interval or average obscures important subgroup variation or periodicity."
+    fix: "Disaggregate by key subgroup, show finer intervals, or accompany means with quantiles."
+
+  # ---------------------------------------------------------------------------
+  # 2. Distribution fidelity (6 mechanical + 3 checklist)
+  # ---------------------------------------------------------------------------
+  - id: unlabeled-error-bars
+    group: distribution-fidelity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Every error bar or uncertainty band explicitly states the statistic it encodes."
+    why: "Standard deviation, standard error, and confidence intervals have drastically different widths and statistical meanings."
+    measure: "Flags charts containing error-bar or confidence-band marks when titles, legends, and notes omit an interval definition."
+    fix: "State the exact interval type in the legend, subtitle, or caption (for example '95% CI', 'SD', or 'IQR')."
+
+  - id: dynamite-plot
+    group: distribution-fidelity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Summary means with error bars are not encoded as solid bars anchored at zero."
+    why: "Solid bars imply uniform density down to zero, conceal skewness and sample size, and create asymmetric visual weight above and below the mean."
+    measure: "Detects bar marks combined with error bars in rendered figure facts or static chart code."
+    fix: "Replace bars-with-error-bars with point-and-interval marks, box/strip plots, or raw observation overlays."
+
+  - id: stacked-or-overlapping-histogram
+    group: distribution-fidelity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Multi-group distributions avoid stacked or opaque overlapping histogram bars."
+    why: "Stacked histograms shift upper groups off a common baseline, while opaque overlaps hide occluded series and blend colors ambiguously."
+    measure: "Flags multi-series histogram marks configured as stacked or overlapping on a single panel."
+    fix: "Compare group distributions with small multiples, step/density outlines, or mirrored histograms."
+
+  - id: kde-boundary-leak
+    group: distribution-fidelity
+    severity: error
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Kernel density curves respect hard physical domain bounds of non-negative or bounded quantities."
+    why: "Unbounded Gaussian kernels spill positive density past zero or 100%, implying impossible negative counts or probabilities."
+    measure: "Flags density or violin curves whose rendered domain extends below zero when all observed data are non-negative."
+    fix: "Reflect, transform, or truncate the density estimator at the physical boundary."
+    standards: ["Bounded kernel density estimation"]
+
+  - id: sparse-violin
+    group: distribution-fidelity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Smooth violin or density plots are reserved for groups with sufficient sample size."
+    why: "With fewer than roughly 15 observations, smoothed kernel outlines invent illusory modes and exaggerate precision."
+    measure: "Flags violin marks when the underlying group observation count is below 15."
+    fix: "Show individual observations with a strip, jitter, or beeswarm plot for small groups."
+
+  - id: overplotted-scatter
+    group: distribution-fidelity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Dense scatter plots mitigate overlapping points so local density remains visible."
+    why: "Hundreds of opaque overlapping markers saturate into a solid blob that conceals clusters and trend structure."
+    measure: "Flags opaque scatter plots whose point count and marker area cause high overlap density."
+    fix: "Reduce marker opacity and radius, or switch to 2D hex/rectangular binning or contour density."
+
+  - id: check-uncertainty-vs-spread
+    group: distribution-fidelity
+    severity: warning
+    mode: checklist
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Interval encodings match the question: inferential uncertainty for estimates, data spread for observations."
+    why: "Showing standard error to describe raw variability makes noisy data appear artificially tight."
+    measure: "Verify whether the reader needs estimate precision (CI/SE) or population spread (SD/quantiles/raw points)."
+    fix: "Switch the interval calculation to match the analytical claim and label it explicitly."
+
+  - id: check-sample-size-disclosure
+    group: distribution-fidelity
+    severity: warning
+    mode: checklist
+    profiles: [publication]
+    surfaces: [chart, table]
+    invariant: "Aggregated rates, percentages, and distributions disclose their sample sizes."
+    why: "A 100% rate from 2 observations carries completely different reliability than one from 2,000 observations."
+    measure: "Check whether group counts (n) appear in axis labels, headers, or footnotes."
+    fix: "Annotate each group or table column with its observation count (n=...)."
+
+  - id: check-binning-and-outliers
+    group: distribution-fidelity
+    severity: style
+    mode: checklist
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Histogram bin widths, smoothing bandwidths, and axis clipping do not hide multimodality or extreme values."
+    why: "Over-wide bins merge distinct peaks, while silent axis truncation hides outliers that drive totals or risk."
+    measure: "Inspect distribution sensitivity across bin sizes and verify any clipped extremes are explicitly called out."
+    fix: "Choose interpretable bin edges and annotate any off-scale outliers with their exact values."
+
+  # ---------------------------------------------------------------------------
+  # 3. Signal clarity (8 mechanical + 3 checklist)
+  # ---------------------------------------------------------------------------
+  - id: default-template
+    group: signal-clarity
+    severity: style
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Standalone publication figures use clean, intentional styling rather than heavy gray default library templates."
+    why: "Shaded default plot boxes add low-contrast background clutter that competes with data marks."
+    measure: "Detects stock gray plot-panel backgrounds characteristic of unstyled charting defaults."
+    fix: "Use a neutral transparent or plain page-matched plot background and remove unnecessary default chrome."
+
+  - id: boxed-frame
+    group: signal-clarity
+    severity: style
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Cartesian plots omit redundant top and right bounding box spines that carry no scale."
+    why: "Full four-sided frames enclose the plot in non-data ink without adding reading precision."
+    measure: "Detects closed four-sided plot frames when top and right edges carry no ticks or secondary scales."
+    fix: "Remove unused top and right frame borders; keep only axis lines that anchor scales."
+
+  - id: heavy-grid
+    group: signal-clarity
+    severity: style
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Gridlines remain visually subordinate to data marks across both light and dark canvases."
+    why: "High-contrast gridlines—dark lines on light backgrounds or bright lines on dark backgrounds—compete with data series and create visual noise."
+    measure: "Measures gridline stroke width and polarity-agnostic luminance contrast against the effective rendered plot backdrop."
+    fix: "Lower gridline contrast against the plot background (subtle tint or low alpha) and keep gridlines only along the primary comparison axis."
+    standards: ["WCAG 2.1 relative luminance"]
+
+  - id: redundant-color
+    group: signal-clarity
+    severity: style
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Single-series categorical bars do not assign a different hue to every category already labeled on the axis."
+    why: "Unnecessary rainbow fills force readers to hunt for a nonexistent color meaning and waste the color channel."
+    measure: "Detects single-series bar charts where every bar uses a distinct categorical hue without grouping semantics."
+    fix: "Use one consistent fill color for all bars and reserve a second accent hue only to highlight focal categories."
+
+  - id: pattern-fill
+    group: signal-clarity
+    severity: style
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Filled marks avoid diagonal hatching and dense geometric patterns."
+    why: "High-frequency stripe and cross-hatch fills induce visual moire vibration and obscure bar edges."
+    measure: "Detects SVG pattern or canvas hatch fills applied to data bars or areas."
+    fix: "Distinguish series with flat, CVD-safe fills and direct labels instead of hatched patterns."
+
+  - id: decorative-gauge
+    group: signal-clarity
+    severity: style
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Single KPI values avoid oversized dial or speedometer gauges."
+    why: "Radial dials consume large rectangular area to encode one scalar value and force imprecise angular comparison."
+    measure: "Detects gauge or radial-dial chart types in figure facts."
+    fix: "Display the scalar with a compact KPI card, sparkline, or horizontal bullet bar against its target."
+
+  - id: heavy-box-plot
+    group: signal-clarity
+    severity: style
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Box plots keep box fills light and whisker ink restrained so medians and outliers read cleanly."
+    why: "Heavy opaque boxes and thick borders dominate small multiples and obscure distribution centers."
+    measure: "Flags box-plot marks with thick opaque strokes or heavy dark fills."
+    fix: "Use a light fill or open quartile geometry with a crisp median marker and thin whiskers."
+
+  - id: thick-line
+    group: signal-clarity
+    severity: style
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Time-series and trend lines stay thin enough to resolve slopes, crossings, and local detail."
+    why: "Overly thick strokes blur fine fluctuations and inflate apparent intersections across multi-series overlays."
+    measure: "Flags line marks whose rendered stroke width exceeds 4 CSS pixels."
+    fix: "Keep primary data lines around 1.5–2.5 px (and secondary/reference lines thinner)."
+
+  - id: check-visual-hierarchy
+    group: signal-clarity
+    severity: warning
+    mode: checklist
+    profiles: [dashboard, publication]
+    surfaces: [page, chart]
+    invariant: "The focal data series and takeaway visually outrank background reference series, axes, and UI chrome."
+    why: "When every line, label, and border shares equal contrast and weight, readers cannot locate the primary signal quickly."
+    measure: "Review whether primary series use stronger contrast/weight while context series and chrome recede."
+    fix: "Mute historical or reference series and strengthen contrast on the primary series and headline."
+
+  - id: check-dashboard-card-density
+    group: signal-clarity
+    severity: style
+    mode: checklist
+    profiles: [dashboard]
+    surfaces: [page, chart]
+    invariant: "Multi-portlet dashboards group related cards cohesively and handle empty states cleanly without wasted dead panels."
+    why: "Sparse grids with unexplained blank cards waste screen area and erode trust in live telemetry."
+    measure: "Inspect card spacing, responsive column balance, and whether empty cards display explicit status reasons."
+    fix: "Collapse unused grid slots or show concise empty-state messages stating the missing series or window."
+
+  - id: check-annotation-signal
+    group: signal-clarity
+    severity: style
+    mode: checklist
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Direct annotations explain key anomalies, regime changes, or policy thresholds without crowding data marks."
+    why: "Leaving notable spikes unexplained forces readers to guess whether the feature is real or a data error."
+    measure: "Check whether major inflection points carry brief callouts placed in open space."
+    fix: "Add concise annotations anchored cleanly with short leader lines to major events or thresholds."
+
+  # ---------------------------------------------------------------------------
+  # 4. Encoding and perception (12 mechanical + 3 checklist)
+  # ---------------------------------------------------------------------------
+  - id: pie-chart
+    group: encoding-perception
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Part-to-whole comparisons with multiple slices prefer length encodings over pie or donut angles."
+    why: "Readers judge aligned bar lengths far more accurately than slice angles and arc areas, especially across more than two categories."
+    measure: "Detects pie, donut, or radial arc mark geometries in figure facts and static ASTs."
+    fix: "Replace pie or donut charts with sorted horizontal bars or a compact share table."
+
+  - id: small-data-chart
+    group: encoding-perception
+    severity: style
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Standalone publication figures justify chart geometry over inline text or a small table."
+    why: "Allocating a full figure frame to four or fewer scalar numbers slows reading compared with a concise sentence or mini-table."
+    measure: "Flags publication charts containing 4 or fewer plotted data points."
+    fix: "Present four or fewer numbers directly in prose or a small table unless visual comparison is essential."
+
+  - id: animation-instead-of-multiples
+    group: encoding-perception
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Cross-period comparisons avoid relying solely on animated frames when side-by-side small multiples can show all states at once."
+    why: "Animation forces readers to hold prior frames in working memory, making quantitative comparison across states unreliable."
+    measure: "Detects frame-based animated chart configurations."
+    fix: "Display key time slices side by side as small multiples sharing identical scales."
+
+  - id: free-facet-scales
+    group: encoding-perception
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Small-multiple panels comparing the same quantitative measure share one consistent value scale."
+    why: "Independent per-panel axis limits make unequal magnitudes look identical across facets."
+    measure: "Detects multi-panel faceted figures whose value-axis ranges diverge across panels."
+    fix: "Lock the shared quantitative axis domain across panels, or clearly separate unrelated units."
+
+  - id: rainbow-colorscale
+    group: encoding-perception
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Continuous quantitative color scales are perceptually uniform and monotonic in lightness."
+    why: "Rainbow and jet scales introduce false visual bands, non-monotonic luminance peaks, and severe ambiguity for color-vision-deficient readers."
+    measure: "Detects rainbow, jet, hsv, or non-monotonic multi-hue color ramps in figure palettes and static ASTs."
+    fix: "Switch to a perceptually uniform scale such as viridis, cividis, or a single-hue lightness ramp."
+    standards: ["OKLab perceptual uniformity"]
+
+  - id: cvd-collision
+    group: encoding-perception
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [page, chart]
+    invariant: "Categorical chart colors remain perceptually distinct under protanomaly, deuteranomaly, and tritanomaly."
+    why: "Red-green and similar low-distance hue pairs collapse into indistinguishable tones for roughly 8% of male readers."
+    measure: "Simulates deuteranomaly, protanomaly, and tritanomaly via Machado (2009) matrices and checks pairwise OKLab separation."
+    fix: "Use a CVD-safe categorical palette (such as Okabe-Ito) and reinforce color with line style, marker shape, or direct labels."
+    standards: ["Machado et al. (2009) CVD simulation", "OKLab perceptual distance"]
+
+  - id: too-many-colors
+    group: encoding-perception
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [page, chart]
+    invariant: "Categorical color encodings stay within human working-memory limits (at most 6–8 distinct hues)."
+    why: "Beyond roughly eight categorical colors, readers cannot reliably match legend swatches to data marks."
+    measure: "Counts distinct categorical palette hues per figure."
+    fix: "Keep at most 6–8 categorical hues; group minor series into 'Other' or split into small multiples."
+
+  - id: oversaturated-fill
+    group: encoding-perception
+    severity: style
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [page, chart]
+    invariant: "Large filled regions avoid extreme chromatic saturation."
+    why: "Neon-high chroma over large bar or area surfaces causes visual glare and obscures text overlays."
+    measure: "Checks large-area chromatic fills against OKLCH chroma bounds."
+    fix: "Reduce fill chroma for large bars and areas; reserve high chroma for small focal points or thin strokes."
+    standards: ["OKLCH chroma bounds"]
+
+  - id: smoothed-data
+    group: encoding-perception
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Discrete observations connected by lines use straight segments rather than spline interpolation that overshoots values."
+    why: "Cubic or monotone splines can imply intermediate extrema or continuity that never occurred in the sampled data."
+    measure: "Detects smoothed/spline line series connecting discrete observations."
+    fix: "Connect observations with straight line segments (or step lines for interval averages) and show markers when sparse."
+
+  - id: excess-ticks
+    group: encoding-perception
+    severity: style
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Axes display a concise set of round tick marks rather than dense, crowded tick arrays."
+    why: "Excessive ticks clutter the axis margin and slow scanning without improving reading accuracy."
+    measure: "Flags quantitative or categorical axes with more than 12 visible tick labels."
+    fix: "Reduce axis ticks to roughly 5–10 round, evenly spaced values."
+
+  - id: alphabetical-order
+    group: encoding-perception
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Nominal categories without intrinsic temporal or ordinal order are sorted by value rather than alphabetically."
+    why: "Alphabetical ordering scatters magnitudes randomly, making ranking and outlier identification slow."
+    measure: "Flags nominal bar charts whose non-temporal, non-ordinal category labels appear in alphabetical order."
+    fix: "Sort nominal categories by value (descending or ascending) unless an intrinsic order applies."
+
+  - id: zero-missing-ambiguity
+    group: encoding-perception
+    severity: error
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Missing observations are visually distinct from measured zero values."
+    why: "Coercing missing data to zero fabricates drops, distorts totals, and misleads operational decisions."
+    measure: "Flags series where null/missing markers are collapsed onto zero bars or unbroken zero-bridged lines."
+    fix: "Break lines across missing intervals, omit missing bars with an explicit gap/marker, and note missingness."
+
+  - id: check-chart-form-fit
+    group: encoding-perception
+    severity: warning
+    mode: checklist
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "The chart form matches the primary analytical relationship being communicated."
+    why: "Using line charts for unordered categories or stacked areas for hard-to-compare series obscures the intended comparison."
+    measure: "Verify the mark type fits the task (bars for ranking, lines for continuous trends, scatter for correlation, small multiples for cohorts)."
+    fix: "Switch to a chart geometry whose strongest visual channel carries the primary comparison."
+
+  - id: check-color-semantics
+    group: encoding-perception
+    severity: warning
+    mode: checklist
+    profiles: [dashboard, publication]
+    surfaces: [page, chart]
+    invariant: "Palette structure matches data scale type: sequential for ordered magnitudes, diverging for centered deviations, qualitative for categories."
+    why: "Mismatched palette families imply false midpoints or arbitrary rankings."
+    measure: "Confirm ordered values use monotonic luminance ramps and diverging ramps center on a meaningful reference."
+    fix: "Select a sequential, diverging, or qualitative palette that matches the variable's measurement scale."
+
+  - id: check-map-vs-chart-choice
+    group: encoding-perception
+    severity: warning
+    mode: checklist
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Geographic maps are used only when spatial pattern matters; otherwise ranked charts convey regional magnitudes more accurately."
+    why: "Tiny dense jurisdictions vanish on geographic maps while large sparse regions dominate visually."
+    measure: "Evaluate whether geographic adjacency is part of the insight or merely a categorical label."
+    fix: "Replace unnecessary maps with sorted bars, dot plots, or cartograms when value ranking is the real goal."
+
+  # ---------------------------------------------------------------------------
+  # 5. Typography and layout (19 mechanical + 3 checklist)
+  # ---------------------------------------------------------------------------
+  - id: legend-instead-of-labels
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Standalone publication charts label a small number of series directly instead of forcing back-and-forth legend lookups."
+    why: "Separate legends increase eye travel and cognitive load when only a few series need identification."
+    measure: "Flags publication figures with a separate legend for 2–5 line or series traces."
+    fix: "Place series labels directly beside line endpoints or focal marks and drop the redundant legend."
+
+  - id: legend-order-mismatch
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Legend entries follow the visual top-to-bottom order of the plotted series at the right edge."
+    why: "Mismatched legend and line ordering forces repeated color verification to map names to curves."
+    measure: "Compares vertical legend item order against the terminal value order of multi-line series."
+    fix: "Order legend items to match the series' vertical visual order."
+
+  - id: legend-inside-plot
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Legends do not overlap or obscure plotted data marks."
+    why: "A legend floating across the plot canvas can hide peaks, crossings, or recent observations."
+    measure: "Checks whether the legend bounding box intersects the active data region or marks."
+    fix: "Move the legend outside the plot area (top/bottom/margin) or use direct series labels."
+
+  - id: label-collision
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [page, chart, table]
+    invariant: "Rendered text labels do not overlap one another."
+    why: "Colliding tick labels, headers, or annotations become unreadable and hide exact values."
+    measure: "Checks pairwise bounding-box intersections across visible DOM, SVG, and canvas text labels."
+    fix: "Reduce tick density, abbreviate or wrap labels, stagger placement, or widen the container."
+
+  - id: clipped-text
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [page, chart, table]
+    invariant: "Visible titles, headings, and labels fit inside their enclosing containers without unintended clipping."
+    why: "Truncated headings and axis labels hide units, country codes, or metric names, especially on narrow viewports."
+    measure: "Detects visible text overflowing an overflow-clipping ancestor or figure boundary, deduplicated per clipping container."
+    fix: "Allow responsive wrapping, adjust grid columns on narrow viewports, widen padding, or shorten verbose labels."
+
+  - id: horizontal-overflow
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [page, chart, table]
+    invariant: "Rendered pages fit within the active viewport width without unintended horizontal scrolling."
+    why: "Horizontal overflow pushes cards, controls, and table columns off-screen on narrow desktop or mobile viewports."
+    measure: "Flags pages where document scroll_width exceeds viewport_width."
+    fix: "Use responsive grid tracks, fluid widths, or scoped overflow containers so the page never overflows the viewport horizontally."
+
+  - id: low-contrast
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [page, chart, table]
+    invariant: "Foreground text and essential labels achieve WCAG 2.1 AA contrast against their effective rendered backdrop."
+    why: "Low-contrast text becomes unreadable across ambient lighting, dark themes, transparent canvases, and reduced visual acuity."
+    measure: "Computes WCAG 2.1 relative-luminance contrast between text color and effective rendered DOM/canvas/SVG backdrop (4.5:1 normal, 3.0:1 large)."
+    fix: "Adjust foreground or backdrop color to meet at least 4.5:1 contrast (3.0:1 for large text >=24px or >=18.66px bold)."
+    standards: ["WCAG 2.1 SC 1.4.3"]
+
+  - id: wasted-whitespace
+    group: typography-layout
+    severity: style
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [page, chart]
+    invariant: "Standalone publication figures occupy a balanced share of their export canvas without excessive blank margins."
+    why: "Huge empty margins shrink the data region and waste space in reports and slides."
+    measure: "Measures rendered content coverage against viewport area for standalone publication figures."
+    fix: "Tighten outer margins or size the export canvas to match the figure's natural bounding box."
+
+  - id: data-on-axis-line
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Point and line marks have slight range padding so extreme observations are not clipped or hidden on the axis border."
+    why: "Markers sitting directly on axis spines get half-clipped and are easy to overlook."
+    measure: "Detects scatter or line points whose coordinates coincide with the exact plot axis boundary."
+    fix: "Add small range padding (roughly 2–5%) on non-bar axes so boundary points remain cleanly visible."
+
+  - id: column-name-label
+    group: typography-layout
+    severity: style
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Axis titles and legends use human-readable labels with units instead of raw database or dataframe identifiers."
+    why: "Raw snake_case or camelCase field names force readers to decode internal schema abbreviations."
+    measure: "Detects snake_case or raw identifier tokens in rendered axis titles and series labels."
+    fix: "Replace raw column identifiers with plain-language metric names and explicit units."
+
+  - id: rotated-ticks
+    group: typography-layout
+    severity: style
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [page, chart]
+    invariant: "Axis tick labels read horizontally rather than vertically or at steep diagonal angles."
+    why: "Rotated text slows reading speed and strains readability across narrow screens."
+    measure: "Flags tick labels rotated past 15 degrees from horizontal."
+    fix: "Flip vertical bar charts to horizontal bars, wrap labels onto two lines, or format dates concisely."
+
+  - id: all-caps-text
+    group: typography-layout
+    severity: style
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [page, chart, table]
+    invariant: "Multi-word titles and sentences use sentence or title case rather than sustained all-caps."
+    why: "Long all-caps passages remove ascender/descender word shapes and reduce scanning speed."
+    measure: "Flags multi-word headings or prose labels rendered entirely in uppercase."
+    fix: "Use sentence case for titles, subtitles, and annotations; reserve uppercase for short acronyms and unit codes."
+
+  - id: tiny-axis-labels
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [page, chart]
+    invariant: "Axis ticks, legend items, and chart labels remain legible at normal reading distance."
+    why: "Sub-9px labels blur on standard displays and fail basic visual legibility."
+    measure: "Flags visible chart text elements rendered smaller than 9 CSS pixels."
+    fix: "Raise label font size to at least 11–13 px (minimum 9 px for dense annotations)."
+
+  - id: inconsistent-compound-colors
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Shared categories keep identical color mappings across every panel of a multi-figure view."
+    why: "Swapping category hues between adjacent panels causes readers to misidentify series across cards."
+    measure: "Compares series-name-to-color bindings across multiple figures on the same page."
+    fix: "Share one canonical category-to-color mapping across all panels."
+
+  - id: vertical-aspect-ratio
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Cartesian charts maintain a readable aspect ratio rather than collapsing into extreme narrow vertical strips."
+    why: "Severely squeezed vertical plot boxes compress horizontal scales, crowd ticks, and distort line slopes."
+    measure: "Flags Cartesian charts whose rendered width-to-height ratio falls below 0.75."
+    fix: "Collapse multi-column grids on narrow viewports or widen the chart container toward roughly 1.4:1–2:1."
+
+  - id: poor-banking
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Standalone line charts choose an aspect ratio that keeps typical segment slopes comfortably discriminable near 45 degrees."
+    why: "Near-vertical or near-flat slopes impair visual judgment of relative rate-of-change across segments."
+    measure: "Computes median absolute rendered line-segment orientation angle across non-flat segments."
+    fix: "Adjust figure aspect ratio so typical segment slopes cluster closer to 45 degrees."
+    standards: ["Median absolute slope banking"]
+
+  - id: missing-labels
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Axes communicate their plotted quantity and units clearly, exempting self-evident temporal axes and units already stated in the figure title."
+    why: "Unlabeled quantitative axes leave readers guessing what scale or unit the numbers represent."
+    measure: "Checks non-temporal axes for an axis title or a quantity+unit qualifier in the enclosing figure title."
+    fix: "Add an axis title with quantity and unit, or include the explicit unit in the figure title."
+
+  - id: missing-title
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Every chart carries a visible title or enclosing heading stating what it displays."
+    why: "An untitled chart forces readers to infer context from surrounding prose or UI state."
+    measure: "Checks for a rendered chart title or nearby enclosing heading."
+    fix: "Add a clear title naming the metric, scope, and unit."
+
+  - id: missing-source
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Standalone publication figures cite their data provenance in a visible source note."
+    why: "Published charts without provenance cannot be audited, verified, or reproduced."
+    measure: "Checks rendered publication figures for a source/attribution note (skipped for reusable component ASTs)."
+    fix: "Add a concise source note naming the data provider and retrieval or publication period."
+
+  - id: check-title-takeaway
+    group: typography-layout
+    severity: style
+    mode: checklist
+    profiles: [dashboard, publication]
+    surfaces: [page, chart]
+    invariant: "Chart titles clearly convey subject, geography, time scope, and units (and the key takeaway in publication figures)."
+    why: "Clear framing lets readers understand the scope before scanning ticks and series."
+    measure: "Review figure titles and subtitles for complete metric, unit, geography, and date coverage."
+    fix: "Include explicit metric, units, geography, and date range in the title or subtitle."
+
+  - id: check-responsive-reflow
+    group: typography-layout
+    severity: warning
+    mode: checklist
+    profiles: [dashboard]
+    surfaces: [page, chart, table]
+    invariant: "Dashboards reflow grids, controls, legends, and cards cleanly across wide desktop and narrow mobile viewports."
+    why: "Fixed multi-column layouts that refuse to stack on narrow screens crush charts and truncate headings."
+    measure: "Inspect the view at both desktop (>=1280px) and mobile (~390px) viewports for clipping, squeeze, and overflow."
+    fix: "Stack multi-column grids into a single column at mobile breakpoints and wrap toolbar controls."
+
+  - id: check-dark-theme-harmony
+    group: typography-layout
+    severity: warning
+    mode: checklist
+    profiles: [dashboard]
+    surfaces: [page, chart, table]
+    invariant: "Dark-mode views coordinate surface elevation, transparent chart canvases, text contrast, and muted gridlines."
+    why: "Inheriting light-mode chart palettes or bright grid strokes onto dark cards causes glare or illegible dark-on-dark labels."
+    measure: "Inspect rendered dark-mode charts and tables for text contrast, gridline glare, and canvas backdrop blending."
+    fix: "Bind chart themes and palette tokens to the active color mode and re-verify contrast on dark surfaces."
+
+  # ---------------------------------------------------------------------------
+  # 6. Tabular clarity (13 mechanical + 3 checklist)
+  # ---------------------------------------------------------------------------
+  - id: table-vertical-rules
+    group: tabular-clarity
+    severity: style
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [table]
+    invariant: "Data tables separate columns with whitespace and alignment rather than vertical gridlines."
+    why: "Vertical rules create a visual cage that interrupts horizontal row scanning."
+    measure: "Detects visible left/right cell borders across body columns of rendered tables or static table markup."
+    fix: "Remove vertical cell borders and rely on horizontal padding and column alignment."
+
+  - id: table-zebra-striping
+    group: tabular-clarity
+    severity: style
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [table]
+    invariant: "Tables avoid heavy alternating zebra-stripe row backgrounds when whitespace or subtle dividers suffice."
+    why: "High-contrast alternating row bands add non-data noise and can falsely imply paired row groups."
+    measure: "Detects alternating background colors across adjacent body rows in rendered tables or static markup."
+    fix: "Remove zebra striping and use generous row height, subtle hover highlight, or faint horizontal rules."
+
+  - id: table-alphabetical-order
+    group: tabular-clarity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [table]
+    invariant: "Tables of unordered nominal entities sort by a meaningful analytical metric rather than alphabetically, exempting chronological or ordinal keys."
+    why: "Alphabetical ordering scatters largest and smallest values across the table, hindering lookup of leaders and outliers."
+    measure: "Flags multi-row tables whose first column is alphabetically sorted once ISO/UTC timestamps, dates, and ordinal sequences are excluded."
+    fix: "Sort nominal rows by a key quantitative metric or logical grouping; keep chronological order for time series."
+
+  - id: table-ungrouped-rows
+    group: tabular-clarity
+    severity: style
+    mode: mechanical
+    profiles: [publication, table]
+    surfaces: [table]
+    invariant: "Long static tables break rows into scannable visual blocks or topical groups."
+    why: "Unbroken walls of 15+ dense rows cause horizontal eye-tracking drift across columns."
+    measure: "Flags publication or standalone tables with many uninterrupted body rows lacking group headers or visual breaks."
+    fix: "Insert topical subheaders or subtle whitespace breaks every 5–10 rows."
+
+  - id: table-unformatted-numbers
+    group: tabular-clarity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [table]
+    invariant: "Every numeric table column formats values to one consistent precision and decimal count."
+    why: "Jagged decimal lengths break vertical decimal alignment and overstate precision."
+    measure: "Flags numeric columns mixing inconsistent decimal precision or excessive raw floating-point digits."
+    fix: "Format each numeric column to a single sensible decimal precision with locale-consistent grouping."
+
+  - id: table-number-alignment
+    group: tabular-clarity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [table]
+    invariant: "Numeric table columns are right-aligned using tabular numerals so place values align vertically."
+    why: "Left-aligned or proportional-width numbers prevent immediate visual magnitude comparison down a column."
+    measure: "Checks computed text alignment and font-variant-numeric on numeric table cells."
+    fix: "Right-align numeric columns (and headers) and enable `font-variant-numeric: tabular-nums`."
+    standards: ["CSS font-variant-numeric: tabular-nums"]
+
+  - id: table-raw-header
+    group: tabular-clarity
+    severity: style
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [table]
+    invariant: "Table column headers use readable labels with units instead of raw schema identifiers."
+    why: "Exposing snake_case database column names forces readers to interpret internal field conventions."
+    measure: "Flags table headers containing raw snake_case or identifier patterns."
+    fix: "Replace raw column names with clear human-readable headers including units or time zones."
+
+  - id: table-missing-zero-ambiguity
+    group: tabular-clarity
+    severity: error
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [table]
+    invariant: "Tables distinguish missing values from measured zero unambiguously."
+    why: "Leaving cells blank without convention or substituting 0 for missing data corrupts interpretation."
+    measure: "Flags numeric tables mixing unexplained blank cells or bare dashes alongside numeric zeros."
+    fix: "Mark missing entries explicitly as `n/a` (or a documented dash) and reserve `0` strictly for measured zeros."
+
+  - id: table-missing-title
+    group: tabular-clarity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [table]
+    invariant: "Every table has a clear accessible title via `<caption>`, enclosing `<figure><figcaption>`, `aria-labelledby`, or a preceding heading."
+    why: "Untitled tables omit scope, units, and context when scanned independently."
+    measure: "Checks for `<caption>`, enclosing `<figcaption>`, `aria-label`/`aria-labelledby`, or an immediately preceding heading."
+    fix: "Add a `<caption>`, enclosing `<figure><figcaption>`, or heading stating what the table shows."
+
+  - id: table-missing-source
+    group: tabular-clarity
+    severity: warning
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [table]
+    invariant: "Published tables state their data source and retrieval scope."
+    why: "Standalone analytical tables without attribution cannot be audited or reproduced."
+    measure: "Checks rendered publication tables for an associated source note or footer attribution."
+    fix: "Add a source note beneath the table naming the dataset and time coverage."
+
+  - id: table-flattened-heading-hierarchy
+    group: tabular-clarity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [table]
+    invariant: "Related table columns sharing a common group prefix use a spanner header instead of repeating prefixes in every column."
+    why: "Repeating identical group words across adjacent headers widens columns and obscures group structure."
+    measure: "Detects multiple adjacent column headers repeating a shared prefix token without a parent spanner row."
+    fix: "Lift the shared prefix into a spanning `<th colspan>` group header above concise sub-column labels."
+
+  - id: table-total-not-set-apart
+    group: tabular-clarity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [table]
+    invariant: "Summary and total rows are visually separated from component body rows."
+    why: "Unstyled total rows blend into regular observations and risk being misread or double-counted."
+    measure: "Checks whether rows labeled Total/Summary/All carry distinct top borders, typography weight, or footer styling."
+    fix: "Place summary rows in `<tfoot>` or separate them with a clean top rule and heavier font weight."
+
+  - id: table-cramped-cells
+    group: tabular-clarity
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication, table]
+    surfaces: [table]
+    invariant: "Table cells maintain adequate vertical and horizontal padding for comfortable row and column scanning."
+    why: "Zero- or tight-padded cells cause adjacent columns to collide visually and strain scanning."
+    measure: "Checks computed cell padding against minimum legibility thresholds (4px vertical, 8px horizontal)."
+    fix: "Provide at least 4 px vertical and 8 px horizontal padding on table cells."
+
+  - id: check-table-lookup-ordering
+    group: tabular-clarity
+    severity: warning
+    mode: checklist
+    profiles: [dashboard, publication, table]
+    surfaces: [table]
+    invariant: "Table row and column order matches the reader's primary comparison workflow."
+    why: "Placing tightly compared columns far apart or scattering related rows increases scanning errors."
+    measure: "Verify that compared metrics sit adjacent and rows follow chronological, magnitude, or hierarchical order."
+    fix: "Place primary comparison columns side by side and order rows by the reader's main lookup key."
+
+  - id: check-table-units-and-footnotes
+    group: tabular-clarity
+    severity: warning
+    mode: checklist
+    profiles: [publication, table]
+    surfaces: [table]
+    invariant: "Units, currencies, time zones, and definitions live in column headers or footnotes rather than repeated inside every cell."
+    why: "Repeating unit strings in every numeric cell adds clutter and disrupts vertical digit alignment."
+    measure: "Inspect numeric cells for repeated unit text and verify ambiguous definitions have concise footnotes."
+    fix: "Move shared units and time zones into column headers or table footnotes and keep cells purely numeric."
+
+  - id: check-table-summary-reconciliation
+    group: tabular-clarity
+    severity: error
+    mode: checklist
+    profiles: [dashboard, publication, table]
+    surfaces: [table]
+    invariant: "Subtotals, totals, and percentages reconcile arithmetically with their component rows."
+    why: "Unreconciled totals or unexplained rounding discrepancies immediately undermine reader trust."
+    measure: "Verify sum/weighted-average totals against component rows and note intentional rounding differences."
+    fix: "Correct formula discrepancies and add a brief rounding note if displayed components differ by 1 in the last digit."

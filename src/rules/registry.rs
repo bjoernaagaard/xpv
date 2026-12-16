@@ -120,6 +120,8 @@ catalog_rules! {
         "Reposition, stagger, or shorten labels so bounding boxes do not collide.";
     ClippedText => Page(layout::clipped_text),
         "Increase container padding or shorten label so it fits inside its box.";
+    HorizontalOverflow => Page(layout::horizontal_overflow),
+        "Use responsive grid tracks or fluid widths so the page never overflows the viewport horizontally.";
     LowContrast => Page(layout::low_contrast),
         "Darken or lighten text color to reach at least 4.5:1 contrast.";
     WastedWhitespace => Page(layout::wasted_whitespace),

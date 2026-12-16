@@ -1,4 +1,4 @@
-//! Exports `xpv`'s 19-book catalog as a `schema_version: 2` sidecar index JSON
+//! Exports `xpv`'s v2 rule catalog as a `schema_version: 2` sidecar index JSON
 //! consumable by `xpd find --index` and `$XDG_DATA_HOME/xpd/indexes.d/`.
 
 use std::fs;
@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use serde::Serialize;
 
-use crate::catalog::BookCatalog;
+use crate::catalog::RuleCatalog;
 use crate::target_io::ensure_parent_dir;
 
 pub(crate) const SIDECAR_SCHEMA_VERSION: u32 = 2;
@@ -46,15 +46,20 @@ pub(crate) fn build_sidecar_json() -> Result<String> {
 }
 
 fn build_sidecar_index() -> Result<SidecarIndex> {
-    let catalog = BookCatalog::load_embedded()?;
+    let catalog = RuleCatalog::load_embedded()?;
     let mut entries = Vec::with_capacity(catalog.rules.len());
     for rule in &catalog.rules {
-        let cite = catalog.short_citation(rule);
         entries.push(SidecarEntry {
             kind: "rule",
             package: SIDECAR_PACKAGE,
             name: format!("{SIDECAR_PACKAGE}/rule/{}", rule.id),
-            summary: format!("{} ({cite}): {}", rule.principle, rule.text),
+            summary: format!(
+                "[{}|{}] {} Fix: {}",
+                rule.severity.as_str(),
+                rule.group,
+                rule.invariant,
+                rule.fix
+            ),
             parameters: &[],
             members: &[],
             rules: &[],

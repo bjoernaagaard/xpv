@@ -1,4 +1,4 @@
-//! Typed inspection requests and CLI themes, ranked defects, and the schema v1 look report.
+//! Typed inspection requests and CLI themes, ranked defects, and the schema v2 look report.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{BookCatalog, Tier};
+use crate::catalog::{RuleCatalog, Severity};
 use crate::compare::CompareReport;
 use crate::ir::{FindingId, RuleSource, Viewport};
 use crate::probe_metrics::DomMetrics;
@@ -49,12 +49,14 @@ pub(crate) struct LookRequest {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub(crate) struct VisualDefect {
     pub(crate) rule_id: FindingId,
-    pub(crate) tier: Tier,
+    pub(crate) severity: Severity,
     pub(crate) source: RuleSource,
     pub(crate) location: String,
     pub(crate) measured: String,
     pub(crate) fix: String,
-    pub(crate) citation: String,
+    /// Open standards or mathematical foundations backing this rule, if any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) standards: Vec<String>,
     /// Index into `dom_metrics.figures` of the chart or table the defect belongs to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) figure: Option<usize>,
@@ -69,21 +71,21 @@ pub(crate) struct DefectRule<'a> {
 }
 
 impl VisualDefect {
-    /// Constructs a defect with its canonical 19-book citation resolved by `rule.rule_id`.
+    /// Constructs a defect with its severity and open-standard references from `catalog`.
     pub(crate) fn from_catalog(
-        catalog: &BookCatalog,
+        catalog: &RuleCatalog,
         rule: DefectRule<'_>,
         location: impl Into<String>,
         measured: impl Into<String>,
     ) -> Self {
         Self {
             rule_id: rule.rule_id,
-            tier: catalog.tier_for(rule.rule_id),
+            severity: catalog.severity_for(rule.rule_id),
             source: rule.source,
             location: location.into(),
             measured: measured.into(),
             fix: rule.fix.to_string(),
-            citation: catalog.citation_for(rule.rule_id),
+            standards: catalog.standards_for(rule.rule_id).to_vec(),
             figure: None,
         }
     }
@@ -96,12 +98,12 @@ impl VisualDefect {
     }
 }
 
-/// Defect totals grouped by Wilke severity tier (`wrong`, `bad`, `ugly`).
+/// Defect totals grouped by severity (`error`, `warning`, `style`).
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub(crate) struct LookSummary {
-    pub(crate) wrong: usize,
-    pub(crate) bad: usize,
-    pub(crate) ugly: usize,
+    pub(crate) error: usize,
+    pub(crate) warning: usize,
+    pub(crate) style: usize,
     pub(crate) total: usize,
     /// Number of catalog findings whose preconditions held; 0 means the target was not evaluated.
     pub(crate) applied: usize,
@@ -110,15 +112,17 @@ pub(crate) struct LookSummary {
     pub(crate) evaluated: bool,
 }
 
-/// One 19-book judgment checklist question included when `--checklist` is enabled.
+/// One checklist rule included when `--checklist` is enabled.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub(crate) struct ChecklistItem {
     pub(crate) id: String,
-    pub(crate) tier: Tier,
-    pub(crate) principle: String,
-    pub(crate) text: String,
-    pub(crate) look: String,
-    pub(crate) citation: String,
+    pub(crate) group: String,
+    pub(crate) severity: Severity,
+    pub(crate) invariant: String,
+    pub(crate) measure: String,
+    pub(crate) fix: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) standards: Vec<String>,
 }
 
 /// Top-level JSON report emitted by `xpv look` and MCP `look_inspect`.
@@ -152,11 +156,11 @@ pub(crate) fn dedup_defects(defects: Vec<VisualDefect>) -> Vec<VisualDefect> {
         .collect()
 }
 
-/// Sorts defects worst-first (`wrong` -> `bad` -> `ugly`), then by `rule_id` and `location`.
+/// Sorts defects worst-first (`error` -> `warning` -> `style`), then by `rule_id` and `location`.
 pub(crate) fn sort_defects(defects: &mut [VisualDefect]) {
     defects.sort_by(|left, right| {
-        left.tier
-            .cmp(&right.tier)
+        left.severity
+            .cmp(&right.severity)
             .then_with(|| left.rule_id.cmp(&right.rule_id))
             .then_with(|| left.location.cmp(&right.location))
     });
@@ -169,15 +173,24 @@ pub(crate) struct RuleCoverage {
     pub(crate) evaluated: bool,
 }
 
-/// Summarizes defect counts across Wilke severity tiers.
+/// Summarizes defect counts across severity levels.
 pub(crate) fn summarize_defects(defects: &[VisualDefect], coverage: RuleCoverage) -> LookSummary {
-    let wrong = defects.iter().filter(|d| d.tier == Tier::Wrong).count();
-    let bad = defects.iter().filter(|d| d.tier == Tier::Bad).count();
-    let ugly = defects.iter().filter(|d| d.tier == Tier::Ugly).count();
+    let error = defects
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
+    let warning = defects
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .count();
+    let style = defects
+        .iter()
+        .filter(|d| d.severity == Severity::Style)
+        .count();
     LookSummary {
-        wrong,
-        bad,
-        ugly,
+        error,
+        warning,
+        style,
         total: defects.len(),
         applied: coverage.applied,
         evaluated: coverage.evaluated,

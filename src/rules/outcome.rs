@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::catalog::BookCatalog;
+use crate::catalog::RuleCatalog;
 use crate::ir::{FindingId, RuleSource};
 use crate::report::{DefectRule, VisualDefect};
 
@@ -103,13 +103,13 @@ impl AppliedTracker {
 /// A rule records applicability and any resulting defects together.
 #[derive(Debug)]
 pub(super) struct RuleResults<'a> {
-    catalog: &'a BookCatalog,
+    catalog: &'a RuleCatalog,
     pub(super) defects: Vec<VisualDefect>,
     pub(super) applied: AppliedTracker,
 }
 
 impl<'a> RuleResults<'a> {
-    pub(super) fn new(catalog: &'a BookCatalog, figures: usize) -> Self {
+    pub(super) fn new(catalog: &'a RuleCatalog, figures: usize) -> Self {
         Self {
             catalog,
             defects: Vec::new(),

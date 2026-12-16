@@ -1,7 +1,6 @@
 //! Discoverable CLI surface and stdout formatting for `xpv`.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -11,7 +10,9 @@ use anyhow::{Result, bail};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use crate::catalog::{BookCatalog, BookMeta, FindingMeta, GroupMeta, Rule, Tier, Workflow};
+use crate::catalog::{
+    GroupMeta, Profile, ProfileMeta, Rule, RuleCatalog, RuleFilter, RuleMode, Severity,
+};
 use crate::init::{bundled_starters, lookup_starter, write_starter_file};
 use crate::ir::{DEFAULT_VIEWPORT, Viewport};
 use crate::look::inspect_visual_target;
@@ -167,25 +168,31 @@ struct LookArgs {
     /// Output format (`text` or `json`).
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
-    /// Exit 1 when any defect is at or above this tier, or when no rule could be evaluated.
+    /// Exit 1 when any defect is at or above this severity, or when no rule could be evaluated.
     #[arg(long, value_enum)]
-    fail_on: Option<Tier>,
+    fail_on: Option<Severity>,
 }
 
 #[derive(Debug, clap::Args)]
 struct BookArgs {
-    /// Optional rule id, finding id, or book key to inspect in detail.
-    #[arg(conflicts_with_all = ["search", "tier", "workflow"])]
+    /// Optional rule id to inspect in detail.
+    #[arg(conflicts_with_all = ["search", "severity", "profile", "group", "mode"])]
     id: Option<String>,
-    /// Case-insensitive substring filter across rule ids, principles, and text.
+    /// Case-insensitive substring filter across rule ids, invariants, and fixes.
     #[arg(long)]
     search: Option<String>,
-    /// Filter rules by Wilke severity tier.
+    /// Filter rules by severity (`error`, `warning`, or `style`).
     #[arg(long, value_enum)]
-    tier: Option<Tier>,
-    /// Filter rules by workflow (`charts`, `tables`, or `views`).
+    severity: Option<Severity>,
+    /// Filter rules by surface profile (`dashboard`, `publication`, or `table`).
     #[arg(long, value_enum)]
-    workflow: Option<Workflow>,
+    profile: Option<Profile>,
+    /// Filter rules by group id (e.g. `scale-integrity`, `typography-layout`).
+    #[arg(long)]
+    group: Option<String>,
+    /// Filter rules by enforcement mode (`mechanical`, `hybrid`, or `checklist`).
+    #[arg(long, value_enum)]
+    mode: Option<RuleMode>,
     /// Output format (`text` or `json`).
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
@@ -244,12 +251,11 @@ struct CommandsOutput {
 }
 
 #[derive(Debug, Serialize)]
-struct BookListOutput<'a> {
+struct RuleListOutput<'a> {
     schema_version: u32,
-    books: &'a BTreeMap<String, BookMeta>,
+    profiles: &'a [ProfileMeta],
     groups: &'a [GroupMeta],
     rules: Vec<&'a Rule>,
-    findings: &'a [FindingMeta],
 }
 
 fn write_pretty_json(out: &mut impl Write, value: &impl Serialize) -> Result<()> {
@@ -320,7 +326,7 @@ fn handle_look(args: LookArgs) -> Result<ExitCode> {
     let failing = report
         .defects
         .iter()
-        .filter(|d| d.tier.at_least(threshold))
+        .filter(|d| d.severity.at_least(threshold))
         .count();
     let reason = match (failing > 0, report.summary.evaluated) {
         (true, true) => Some(format!(
@@ -350,13 +356,13 @@ fn emit_look_report(report: &LookReport, format: OutputFormat) -> Result<()> {
             let header = Style::new().bold().fg_color(Some(AnsiColor::Cyan.into()));
             writeln!(
                 out,
-                "{header}xpv look{header:#} {} ({}, {}) — {} wrong, {} bad, {} ugly",
+                "{header}xpv look{header:#} {} ({}, {}) — {} error, {} warning, {} style",
                 report.target.replace(char::is_control, ""),
                 report.viewport,
                 report.theme.as_str(),
-                report.summary.wrong,
-                report.summary.bad,
-                report.summary.ugly
+                report.summary.error,
+                report.summary.warning,
+                report.summary.style
             )?;
             if let Some(shot) = &report.screenshot_path {
                 writeln!(out, "  screenshot: {}", shot.replace(char::is_control, ""))?;
@@ -380,22 +386,26 @@ fn emit_look_report(report: &LookReport, format: OutputFormat) -> Result<()> {
                 }
             }
             for defect in &report.defects {
-                let color = match defect.tier {
-                    Tier::Wrong => AnsiColor::Red,
-                    Tier::Bad => AnsiColor::Yellow,
-                    Tier::Ugly => AnsiColor::Blue,
+                let color = match defect.severity {
+                    Severity::Error => AnsiColor::Red,
+                    Severity::Warning => AnsiColor::Yellow,
+                    Severity::Style => AnsiColor::Blue,
                 };
                 let badge = Style::new().bold().fg_color(Some(color.into()));
+                let std_suffix = if defect.standards.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", defect.standards.join(", "))
+                };
                 writeln!(
                     out,
-                    "  {badge}[{:5}]{badge:#} {} ({}) — {} [{}]",
-                    defect.tier.as_str(),
+                    "  {badge}[{:7}]{badge:#} {} ({}) — {}{std_suffix}",
+                    defect.severity.as_str(),
                     defect.rule_id,
                     defect.location.replace(char::is_control, ""),
                     defect.measured.replace(char::is_control, ""),
-                    defect.citation
                 )?;
-                writeln!(out, "          fix: {}", defect.fix)?;
+                writeln!(out, "            fix: {}", defect.fix)?;
             }
         }
     }
@@ -430,61 +440,52 @@ fn handle_commands(args: &CommandsArgs) -> Result<()> {
 }
 
 fn handle_book(args: &BookArgs) -> Result<()> {
-    let catalog = BookCatalog::load_embedded()?;
+    let catalog = RuleCatalog::load_embedded()?;
     let format = args.format;
     if let Some(id) = &args.id {
         return emit_book_lookup(catalog, id, format);
     }
     emit_book_list(
         catalog,
-        args.workflow,
-        args.tier,
-        args.search.as_deref(),
+        RuleFilter {
+            profile: args.profile,
+            severity: args.severity,
+            group: args.group.as_deref(),
+            mode: args.mode,
+            query: args.search.as_deref(),
+        },
         format,
     )
 }
 
-fn emit_book_lookup(catalog: &BookCatalog, id: &str, format: OutputFormat) -> Result<()> {
+fn emit_book_lookup(catalog: &RuleCatalog, id: &str, format: OutputFormat) -> Result<()> {
     let mut out = anstream::stdout().lock();
     if let Some(rule) = catalog.find_rule(id) {
-        return emit_single_rule(&mut out, catalog, rule, format);
+        return emit_single_rule(&mut out, rule, format);
     }
-    if let Some(book) = catalog.books.get(id) {
-        match format {
-            OutputFormat::Json => write_pretty_json(&mut out, book)?,
-            OutputFormat::Text => writeln!(out, "{} — {}", book.short, book.title)?,
-        }
-        return Ok(());
-    }
-    bail!("xpv unknown rule, finding, or book id '{id}'. Run `xpv book` to list all rules.")
+    bail!("xpv unknown rule id '{id}'. Run `xpv book` to list all rules.")
 }
 
-fn emit_single_rule(
-    out: &mut impl Write,
-    catalog: &BookCatalog,
-    rule: &Rule,
-    format: OutputFormat,
-) -> Result<()> {
+fn emit_single_rule(out: &mut impl Write, rule: &Rule, format: OutputFormat) -> Result<()> {
     match format {
         OutputFormat::Json => write_pretty_json(out, rule)?,
         OutputFormat::Text => {
             let bold = Style::new().bold();
+            let profiles: Vec<&str> = rule.profiles.iter().map(|p| p.as_str()).collect();
             writeln!(
                 out,
-                "{bold}{}{bold:#} [{}] — {}",
+                "{bold}{}{bold:#} [{} | {} | {}] — {}",
                 rule.id,
-                rule.tier.as_str(),
-                rule.principle
+                rule.severity.as_str(),
+                rule.mode.as_str(),
+                profiles.join(", "),
+                rule.invariant
             )?;
-            writeln!(out, "{}", rule.text)?;
-            for src in &rule.sources {
-                writeln!(
-                    out,
-                    "  - {} ({}): \"{}\"",
-                    catalog.format_source(src),
-                    src.chapter,
-                    src.quote
-                )?;
+            writeln!(out, "  why:     {}", rule.why)?;
+            writeln!(out, "  measure: {}", rule.measure)?;
+            writeln!(out, "  fix:     {}", rule.fix)?;
+            if !rule.standards.is_empty() {
+                writeln!(out, "  standards: {}", rule.standards.join(", "))?;
             }
         }
     }
@@ -492,40 +493,37 @@ fn emit_single_rule(
 }
 
 fn emit_book_list(
-    catalog: &BookCatalog,
-    workflow: Option<Workflow>,
-    tier: Option<Tier>,
-    search: Option<&str>,
+    catalog: &RuleCatalog,
+    filter: RuleFilter<'_>,
     format: OutputFormat,
 ) -> Result<()> {
     let mut out = anstream::stdout().lock();
-    let filtered = catalog.filter_rules(workflow, tier, search);
+    let filtered = catalog.filter_rules(filter);
     match format {
         OutputFormat::Json => {
-            let payload = BookListOutput {
-                schema_version: 1,
-                books: &catalog.books,
+            let payload = RuleListOutput {
+                schema_version: catalog.schema_version,
+                profiles: &catalog.profiles,
                 groups: &catalog.groups,
                 rules: filtered,
-                findings: &catalog.findings,
             };
             write_pretty_json(&mut out, &payload)?;
         }
         OutputFormat::Text => {
-            let book_count = catalog.books.len();
             writeln!(
                 out,
-                "{book_count}-book catalog: {book_count} books, {} matching rules",
+                "xpv rules catalog (v{}): {} groups, {} matching rules",
+                catalog.schema_version,
+                catalog.groups.len(),
                 filtered.len()
             )?;
             for rule in filtered {
                 writeln!(
                     out,
-                    "  [{:5}] {:32} {} ({})",
-                    rule.tier.as_str(),
+                    "  [{:7}] {:34} {}",
+                    rule.severity.as_str(),
                     rule.id,
-                    rule.principle,
-                    catalog.short_citation(rule)
+                    rule.invariant
                 )?;
             }
         }

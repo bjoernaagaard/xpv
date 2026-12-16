@@ -23,7 +23,7 @@ use serde_json::json;
 use tokio::sync::Semaphore;
 
 use super::{internal_error, invalid_params, mcp_message, starter_library_description};
-use crate::catalog::{BookCatalog, BookMeta, Rule, Tier, Workflow};
+use crate::catalog::{Profile, Rule, RuleCatalog, RuleFilter, RuleMode, Severity};
 use crate::color::{
     WcagLevel, contrast_ratio, cvd_collisions, is_oversaturated_fill, looks_sequential,
     oklab_distance, oklch, parse_css_color,
@@ -128,26 +128,30 @@ struct LookCompareInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct BookRuleInput {
-    /// Exact rule id, mechanical finding id, or reference book key (e.g. `zero-baseline`, `wilke`).
+    /// Exact rule id (e.g. `non-zero-baseline`, `low-contrast`).
     #[serde(default)]
     id: Option<String>,
     /// Case-insensitive search substring when `id` is omitted.
     #[serde(default)]
     query: Option<String>,
-    /// Filter by Wilke severity tier (`wrong`, `bad`, `ugly`).
+    /// Filter by severity (`error`, `warning`, `style`).
     #[serde(default)]
-    tier: Option<Tier>,
-    /// Filter by workflow (`charts`, `tables`, or `views`).
+    severity: Option<Severity>,
+    /// Filter by surface profile (`dashboard`, `publication`, or `table`).
     #[serde(default)]
-    workflow: Option<Workflow>,
+    profile: Option<Profile>,
+    /// Filter by group id (e.g. `scale-integrity`, `typography-layout`).
+    #[serde(default)]
+    group: Option<String>,
+    /// Filter by rule mode (`mechanical`, `hybrid`, or `checklist`).
+    #[serde(default)]
+    mode: Option<RuleMode>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 struct BookRuleOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     rule: Option<Rule>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    book: Option<BookMeta>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rules: Option<Vec<Rule>>,
 }
@@ -565,32 +569,29 @@ fn run_look_compare(
 }
 
 fn run_book_rule(input: &BookRuleInput) -> Result<BookRuleOutput> {
-    let catalog = BookCatalog::load_embedded()?;
+    let catalog = RuleCatalog::load_embedded()?;
     if let Some(id) = input.id.as_deref() {
         if let Some(rule) = catalog.find_rule(id) {
             return Ok(BookRuleOutput {
                 rule: Some(rule.clone()),
-                book: None,
                 rules: None,
             });
         }
-        if let Some(book) = catalog.books.get(id) {
-            return Ok(BookRuleOutput {
-                rule: None,
-                book: Some(book.clone()),
-                rules: None,
-            });
-        }
-        anyhow::bail!("xpv-mcp: unknown rule, finding, or book id '{id}'");
+        anyhow::bail!("xpv-mcp: unknown rule id '{id}'");
     }
     let rules = catalog
-        .filter_rules(input.workflow, input.tier, input.query.as_deref())
+        .filter_rules(RuleFilter {
+            profile: input.profile,
+            severity: input.severity,
+            group: input.group.as_deref(),
+            mode: input.mode,
+            query: input.query.as_deref(),
+        })
         .into_iter()
         .cloned()
         .collect();
     Ok(BookRuleOutput {
         rule: None,
-        book: None,
         rules: Some(rules),
     })
 }
