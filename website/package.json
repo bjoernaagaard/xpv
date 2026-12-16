@@ -8,7 +8,7 @@
   "scripts": {
     "generate": "node scripts/generate.mjs",
     "dev": "node scripts/generate.mjs && next dev",
-    "build": "node scripts/check-version.mjs --source && node scripts/generate.mjs && next build && node scripts/check-links.mjs && node scripts/check-version.mjs",
+    "build": "node scripts/check-version.mjs --source && node scripts/generate.mjs && next build && lychee --offline --no-progress --include-fragments --index-files index.html --fallback-extensions html --root-dir \"$PWD/out\" --exclude-path '(^|/)(_next|api|llms\\.mdx)(/|$)' --exclude '#nd-page$' out && node scripts/check-version.mjs",
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {

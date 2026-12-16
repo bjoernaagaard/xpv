@@ -1,3 +1,5 @@
+// Gap: enforces uvx xpv@latest launch strings, mcp.json args, and live PyPI/HTML version badge parity across docs; no off-the-shelf tool checks CLI launch conventions plus rendered docs badges.
+// Upstream: https://github.com/renovatebot/renovate
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';

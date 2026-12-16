@@ -16,6 +16,13 @@ steps {
   ["cargo_fmt"] = Builtins.cargo_fmt
   ["tombi"] = Builtins.tombi
   ["jactionlint"] = Builtins.jactionlint
+  ["bespoke-script-header"] {
+    glob = List("website/scripts/**")
+    check = new CommandSpec {
+      command = #"rg --no-config -U --files-without-match '^(#|//) Gap: .+\n(#|//) Upstream: https?://\S+' {{files}} && exit 1 || [ $? -eq 1 ]"#
+      effect = "read"
+    }
+  }
   ["js_syntax"] {
     glob = List("scripts/**/*.mjs", "website/scripts/*.mjs", "src/probe*.js")
     check = new CommandSpec {
