@@ -9,7 +9,7 @@ export function BeforeAfterDiff({ pair = 'bar-baseline' }: { pair?: ShowcaseKey 
   if (!item) return null;
   const pct = ((item.after.compare?.changed_pixel_ratio ?? 0) * 100).toFixed(1);
   const uniqueRules = Array.from(
-    new Map(item.before.defects.map((d) => [`${d.tier}:${d.rule_id}`, d])).values(),
+    new Map(item.before.defects.map((d) => [`${d.severity}:${d.rule_id}`, d])).values(),
   );
 
   return (
@@ -50,16 +50,16 @@ export function BeforeAfterDiff({ pair = 'bar-baseline' }: { pair?: ShowcaseKey 
           <div className="flex flex-wrap gap-1.5 pt-1">
             {uniqueRules.map((d) => (
               <span
-                key={`${d.tier}:${d.rule_id}`}
+                key={`${d.severity}:${d.rule_id}`}
                 className={
-                  d.tier === 'wrong'
+                  d.severity === 'error'
                     ? 'rounded-md border border-red-500/30 bg-red-500/10 px-2 py-0.5 font-mono text-[11px] text-red-700 dark:text-red-300'
-                    : d.tier === 'bad'
+                    : d.severity === 'warning'
                       ? 'rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-mono text-[11px] text-amber-800 dark:text-amber-200'
                       : 'rounded-md border border-fd-border bg-fd-muted px-2 py-0.5 font-mono text-[11px] text-fd-muted-foreground'
                 }
               >
-                {d.tier}: {d.rule_id}
+                {d.severity}: {d.rule_id}
               </span>
             ))}
           </div>

@@ -1,9 +1,9 @@
 ---
 title: Get started with xpv
-description: Render charts, tables, and views in headless Chrome CDP, catch 19-book visual defects, and prove fixes with pixel diffs.
+description: Render charts, tables, and dashboards in headless Chrome CDP, catch surface-aware visual defects, and prove fixes with pixel diffs.
 ---
 
-`xpv` renders `.html`, `.py`, `.ts`/`.tsx`, `.png`, and live URLs through headless Chrome CDP, measures real DOM, SVG, table, WCAG 2.1, and Machado 2009 color-vision-deficiency metrics, and checks visualization code against a 19-book defect catalog (174 principles, 65 compiled mechanical findings, 14 book conflicts).
+`xpv` renders `.html`, `.py`, `.ts`/`.tsx`, `.png`, and live URLs through headless Chrome CDP, measures real DOM, SVG, table, WCAG 2.1, and Machado 2009 color-vision-deficiency metrics, and checks visualization code against an original, MIT-clean surface-aware ruleset (84 rules: 66 compiled mechanical findings + 18 review checklist rules across `dashboard`, `publication`, and `table` profiles).
 
 <BeforeAfterDiff pair="bar-baseline" />
 
@@ -23,12 +23,12 @@ The npm wrapper `@dynd/xpv` is retired and receives no further releases. Replace
 
 ## Core loop
 
-1. Run `uvx xpv@latest look <target> --screenshot before.png --format json` to capture the real rendering and defects sorted `wrong`, then `bad`, then `ugly`.
-2. Fix every `wrong` defect first (scale distortions, truncated baselines, dual axes), then `bad` (CVD collisions, clipped text, low contrast), then `ugly`.
+1. Run `uvx xpv@latest look <target> --profile auto --screenshot before.png --format json` to capture the real rendering and defects sorted `error`, then `warning`, then `style`.
+2. Fix every `error` defect first (scale distortions, truncated baselines, dual axes), then `warning` (CVD collisions, clipped text, horizontal overflow, low contrast), then `style`.
 3. Re-run `uvx xpv@latest look <target> --compare before.png --format json` to prove `summary.total == 0` and verify the visual delta.
 
 <Callout type="warn" title="CI exit code behavior">
-  Without `--fail-on`, `xpv look` exits `0` when rendering succeeds even if defects are present. In CI, pass `--fail-on wrong` (or `bad`/`ugly`) to exit `1` on defects at or above that tier, or when `summary.evaluated` is `false` (`summary.applied == 0`).
+  Without `--fail-on`, `xpv look` exits `0` when rendering succeeds even if defects are present. In CI, pass `--fail-on error` (or `warning`/`style`) to exit `1` on defects at or above that severity, or when `summary.evaluated` is `false` (`summary.applied == 0`).
 </Callout>
 
 ## Where to go next
@@ -38,4 +38,4 @@ The npm wrapper `@dynd/xpv` is retired and receives no further releases. Replace
 | Run your first visual inspection loop | [First visual inspection](/tutorials/first-inspection/) |
 | Start from a clean zero-defect chart or table | [Scaffold a clean chart](/tutorials/scaffold-clean-chart/) |
 | Wire `xpv` into CI or coding agents | [CI visual regression](/guides/ci-visual-regression/) and [Coding agents and MCP](/guides/coding-agents-mcp/) |
-| Search all 19 books, 174 principles, and 65 findings | [19-Book Catalog Explorer](/reference/catalog/) |
+| Search all 84 v2 rules and 3 surface profiles | [v2 Ruleset Explorer](/reference/catalog/) |

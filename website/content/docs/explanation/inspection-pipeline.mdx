@@ -1,6 +1,6 @@
 ---
 title: Inspection pipeline architecture
-description: How xpv moves from source file or URL through static analysis and Chrome measurements to deterministic 19-book findings.
+description: How xpv moves from source file or URL through static analysis and Chrome measurements to deterministic surface-aware v2 findings.
 ---
 
 `xpv` is a single stateless Rust binary with zero background daemon or database state.
@@ -21,5 +21,5 @@ flowchart LR
 1. **`RuleEval::Chart` (42 findings)**: library-specific SVG/Canvas adapters (`vega`, `plotly`, `echarts`, `uplot`, `observable-plot`, `matplotlib`). For Vega Canvas renders, `probe_hook.js` twins the view with `view.toSVG()`; for `uplot` and ESM `echarts/core`, it records `CanvasRenderingContext2D` and `Path2D` draw calls so marks, axes, and canvas text are measured without app changes.
 2. **`RuleEval::FigureTable` (8 findings)**: structural table checks on figure/rendered tables.
 3. **`RuleEval::DomTable` (5 findings)**: CSS border, alignment, and striping checks on HTML tables.
-4. **`RuleEval::Page` (7 findings)**: DOM and virtual Canvas text geometry (clipping, overlap, rotated ticks, whitespace, WCAG contrast).
+4. **`RuleEval::Page` (8 findings)**: DOM and virtual Canvas text geometry (deduped clipping, horizontal overflow, overlap, rotated ticks, whitespace, WCAG contrast).
 5. **`RuleEval::Palette` (3 findings)**: OKLab/OKLCH chroma and Machado 2009 CVD palette collision checks.

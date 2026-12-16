@@ -9,10 +9,10 @@ When you pass a `.py` file to `xpv look`, `xpv` runs both its Python tree-sitter
 
 | Library | Static AST checks | Runtime CDP adapter |
 | --- | --- | --- |
-| Plotly | Baselines, dual axes, 3D, pie, rainbow scales, missing source | `plotly` figure facts |
+| Plotly | Baselines, dual axes, 3D, pie, rainbow scales | `plotly` figure facts |
 | Altair / Vega-Lite | Zero scale, encoding checks | `vega` SVG + Canvas twin (`probe_hook.js`) |
 | Matplotlib / Seaborn | Baselines, bar/pie/error-bar patterns | `matplotlib` SVG facts |
-| Great Tables / Pandas Styler | Vertical rules, zebra striping, source notes | `great-tables` / `pandas-styler` table rules |
+| Great Tables / Pandas Styler | Vertical rules, zebra striping | `great-tables` / `pandas-styler` table rules |
 
 ## Inspect a publication table
 
@@ -22,4 +22,4 @@ When you pass a `.py` file to `xpv look`, `xpv` runs both its Python tree-sitter
 uvx xpv@latest look table_report.py --viewport 1000x600 --screenshot table.png --format json
 ```
 
-Use `--checklist` to list the `judgment` and `hybrid` principles from the 19-book catalog that a person or agent still has to check by eye, most severe first. Every `wrong`-tier principle is always listed; `bad` and `ugly` ones fill the list up to 12. Pages with two or more charts also get the multi-view principles.
+Use `--checklist` to list the `checklist` and `hybrid` rules matching the active surface profile (`dashboard`, `publication`, or `table`) that a person or agent still checks by eye, sorted worst-first (`error`, then `warning`, then `style`).

@@ -1,0 +1,24 @@
+---
+title: The surface-aware v2 ruleset
+description: How xpv v2 organizes 84 original MIT-clean rules across 6 thematic groups, 3 surface profiles, and 3 severity levels.
+---
+
+`catalog/rules.yml` (`schema_version: 2`) defines every `xpv` diagnostic as an original, MIT-licensed physical, perceptual, or analytical invariant backed only by open technical standards and mathematics (WCAG 2.1, Machado et al. 2009 CVD simulation, OKLab/OKLCH, and linear/planar scale geometry).
+
+## Mechanical findings vs review checklist
+
+- **66 mechanical findings (`FindingId::ALL`)**: deterministic checks evaluated automatically by `xpv look` across 6 groups (`scale-integrity`, `distribution-fidelity`, `signal-clarity`, `encoding-perception`, `typography-layout`, `tabular-clarity`).
+- **18 checklist rules (`mode: checklist`)**: 3 profile-scoped judgment checks per group surfaced by `--checklist` for concerns that require domain context (denominator normalization, comparison baselines, uncertainty vs spread, dark-theme harmony, responsive reflow, and summary reconciliation).
+
+## Surface profiles (`dashboard`, `publication`, `table`)
+
+Pass `--profile auto|dashboard|publication|table` to `xpv look` (or `profile` to MCP `look_inspect`):
+1. **`dashboard`**: interactive multi-card views, live telemetry, and web apps. Enforces integrity, contrast, polarity-aware grid contrast, CVD separability, deduped clipping, overflow, and narrow-card readability while exempting print-only rules (`wasted-whitespace`, `missing-source`, `legend-instead-of-labels`, `small-data-chart`).
+2. **`publication`**: standalone analytical figures, reports, and static exports. Enforces the full set of standalone figure invariants including source notes, viewport balance, direct labeling, and slope banking.
+3. **`table`**: tabular data views and operational grids. Enforces vertical-rule, zebra-striping, alignment, numeric formatting, missing-vs-zero, `<figcaption>`/`<caption>` title, and temporal-order-aware checks.
+
+## Severity levels (`error`, `warning`, `style`)
+
+1. **`error`**: objectively misleading scale, baseline, projection, density-bound, or missing-vs-zero distortion.
+2. **`warning`**: readability, contrast, clipping, overflow, CVD collision, or structural clarity defect.
+3. **`style`**: visual clutter, heavy gridlines, or typographic polish opportunity.

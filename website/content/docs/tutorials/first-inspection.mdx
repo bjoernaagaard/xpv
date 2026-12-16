@@ -13,18 +13,19 @@ Run `xpv look` with `--screenshot` and `--format json` to capture both the rende
 uvx xpv@latest look chart.html --viewport 800x480 --theme light --screenshot before.png --format json
 ```
 
-`xpv` returns a `LookReport` (`schema_version: 1`) containing:
+`xpv` returns a `LookReport` (`schema_version: 2`) containing:
+- `profile`: resolved surface profile (`dashboard`, `publication`, or `table`).
 - `screenshot_path`: path to the captured PNG.
 - `dom_metrics`: measured bounding boxes, contrast ratios, whitespace ratios, and detected chart/table backends.
-- `defects`: every triggered finding sorted worst-first (`wrong`, then `bad`, then `ugly`) with book citations and concrete fixes.
-- `summary`: counts for `wrong`, `bad`, `ugly`, `total`, `applied` (catalog findings whose preconditions held), and `evaluated` (`true` when the target was actually evaluated).
+- `defects`: every triggered finding sorted worst-first (`error`, then `warning`, then `style`) with open-standard references and concrete fixes.
+- `summary`: counts for `error`, `warning`, `style`, `total`, `applied` (catalog findings whose preconditions held), and `evaluated` (`true` when the target was actually evaluated).
 
 ## 2. Fix defects worst-first
 
-Address findings in strict tier order:
-1. **`wrong`**: factual or perceptual distortion (non-zero bar baselines, dual y-axes, 3D extrusion).
-2. **`bad`**: comprehension friction (red/green CVD collisions, rotated tick labels, low-contrast text, overlapping labels).
-3. **`ugly`**: typographic or table polish (vertical rules in tables, zebra striping, dense tick grids).
+Address findings in strict severity order:
+1. **`error`**: factual or perceptual distortion (non-zero bar baselines, dual y-axes, missing-vs-zero ambiguity).
+2. **`warning`**: comprehension friction (red/green CVD collisions, low-contrast text, clipped headings, horizontal overflow, overlapping labels).
+3. **`style`**: typographic or table polish (vertical rules in tables, zebra striping, high-contrast gridlines).
 
 <BeforeAfterDiff pair="palette-cvd" />
 

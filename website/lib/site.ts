@@ -4,7 +4,7 @@ export const site = {
   version: process.env.NEXT_PUBLIC_DOCS_VERSION,
   domain: 'xpv.dynd.ai',
   origin: (process.env.XPV_DOCS_URL ?? 'https://xpv.dynd.ai').replace(/\/$/, ''),
-  tagline: 'Stateless 19-book chart, table, and view inspector for Python, TypeScript, and coding agents.',
+  tagline: 'Stateless, visual-first chart, table, and dashboard inspector for Python, TypeScript, and coding agents.',
   repoUrl: 'https://git.cafe/dynd/xpv',
   branch: 'main',
   accentLight: '#0f766e',

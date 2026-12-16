@@ -1,6 +1,6 @@
 ---
 title: Static-only mode without Chrome
-description: Run xpv look --static-only in minimal containers or pre-commit hooks and understand which 10 findings run statically.
+description: Run xpv look --static-only in minimal containers or pre-commit hooks and understand which 9 findings run statically.
 ---
 
 Pass `--static-only` when headless Chrome is unavailable or when you want sub-50ms pre-commit feedback on `.py`, `.ts`, `.tsx`, `.js`, or `.jsx` source files:
@@ -11,12 +11,14 @@ uvx xpv@latest look chart.py --static-only --format json
 
 ## What runs in `--static-only`
 
-Tree-sitter AST rules (`ast_py.rs` and `ast_ts.rs`) scope each check to its own chart and evaluate **10 findings** without executing your script or launching Chrome:
+Tree-sitter AST rules (`ast_py.rs` and `ast_ts.rs`) scope each check to its own chart (including ECharts `setOption`, Plotly, Recharts, Observable Plot, Matplotlib, and TanStack Table) and evaluate **9 findings** without executing your script or launching Chrome:
 
-`non-zero-baseline`, `log-scale-bars`, `dual-axis`, `extra-dimensions`, `pie-chart`, `dynamite-plot`, `rainbow-colorscale`, `table-vertical-rules`, `table-zebra-striping`, and `missing-source`.
+`non-zero-baseline`, `log-scale-bars`, `dual-axis`, `extra-dimensions`, `pie-chart`, `dynamite-plot`, `rainbow-colorscale`, `table-vertical-rules`, and `table-zebra-striping`.
 
-Combine `--static-only` with `--fail-on wrong|bad|ugly` to gate CI on static defects; `summary.applied` and `summary.evaluated` report whether any static rules actually applied to the file.
+`missing-source` runs on rendered `publication` DOM only, so reusable React/TSX components never trigger false alarms under `--static-only`.
+
+Combine `--static-only` with `--fail-on error|warning|style` to gate CI on static defects; `summary.applied` and `summary.evaluated` report whether any static rules actually applied to the file.
 
 ## What requires Chrome CDP
 
-DOM geometry (`clipped-text`, `label-collision`, `rotated-ticks`, `wasted-whitespace`), computed WCAG contrast (`low-contrast`), Canvas/SVG rendered palette extraction (`cvd-collision`, `too-many-colors`, `oversaturated-fill`), and `--compare` pixel diffs require full `xpv look` with Chrome.
+DOM geometry (`clipped-text`, `horizontal-overflow`, `label-collision`, `rotated-ticks`, `wasted-whitespace`), computed WCAG contrast (`low-contrast`), Canvas/SVG rendered palette extraction (`cvd-collision`, `too-many-colors`, `oversaturated-fill`), source-note checks (`missing-source`), and `--compare` pixel diffs require full `xpv look` with Chrome.

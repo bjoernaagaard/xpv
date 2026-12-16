@@ -18,7 +18,7 @@ const TOOLS = [
   {
     id: 'xpv',
     name: 'xpv',
-    role: 'Visual 19-book chart and table inspector',
+    role: 'Visual chart, table, and dashboard inspector',
     href: 'https://xpv.dynd.ai/',
     dot: 'bg-teal-500',
   },

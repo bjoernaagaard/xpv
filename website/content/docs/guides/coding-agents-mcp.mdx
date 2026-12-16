@@ -33,4 +33,4 @@ XPV_MCP_AUTH_TOKEN="replace-with-secret" uvx xpv@latest mcp --root . --transport
 
 Every local file path passed to `look_inspect`, `look_compare`, `starter_init`, or `sidecar` is canonicalized inside the configured `--root` (or `XPV_MCP_ROOT`). Traversal attempts (`../`) and symlink escapes return `isError: true`. `http(s)://` URLs remain permitted for `look_inspect`.
 
-See all 6 tools, 5 resources, 3 templates, and 4 prompts in the [MCP Server reference](/reference/mcp/).
+See all 6 tools, 3 static resources, 2 URI templates, and 4 prompts in the [MCP Server reference](/reference/mcp/).

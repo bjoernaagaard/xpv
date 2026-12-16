@@ -65,12 +65,6 @@ function writeMeta(relDir, title, pages) {
   writeFileSync(full, `${JSON.stringify({ title, pages }, null, 2)}\n`);
 }
 
-/** Formats a catalog SourceRef as `<short> p.<page>`, matching BookCatalog::format_source. */
-function formatSourceCitation(books, source) {
-  const short = books[source.book]?.short ?? source.book;
-  return source.page != null ? `${short} p.${source.page}` : short;
-}
-
 function introspectMcp(bin, version) {
   const tempRoot = mkdtempSync(join(tmpdir(), 'xpv-docs-mcp-'));
   try {
@@ -87,8 +81,7 @@ function introspectMcp(bin, version) {
       { id: 3, method: 'resources/list', params: { _meta: meta } },
       { id: 4, method: 'resources/templates/list', params: { _meta: meta } },
       { id: 5, method: 'prompts/list', params: { _meta: meta } },
-      { id: 7, method: 'resources/read', params: { uri: 'xpv://conflicts', _meta: meta } },
-      { id: 8, method: 'resources/read', params: { uri: 'xpv://starters', _meta: meta } },
+      { id: 6, method: 'resources/read', params: { uri: 'xpv://starters', _meta: meta } },
     ];
     const input = requests.map((r) => JSON.stringify({ jsonrpc: '2.0', ...r })).join('\n') + '\n';
     const proc = spawnSync(bin, ['mcp', '--root', tempRoot], {
@@ -106,9 +99,7 @@ function introspectMcp(bin, version) {
       const msg = JSON.parse(line);
       if (msg.id !== undefined) byId.set(msg.id, msg.result);
     }
-    const conflictsText = byId.get(7)?.contents?.[0]?.text ?? '[]';
-    const parsedConflicts = JSON.parse(conflictsText);
-    const startersText = byId.get(8)?.contents?.[0]?.text ?? '[]';
+    const startersText = byId.get(6)?.contents?.[0]?.text ?? '[]';
     const parsedStarters = JSON.parse(startersText);
     assert.equal(byId.get(1)?._meta?.['io.modelcontextprotocol/serverInfo']?.version, version, 'MCP server version');
     return {
@@ -117,7 +108,6 @@ function introspectMcp(bin, version) {
       resources: byId.get(3)?.resources ?? [],
       templates: byId.get(4)?.resourceTemplates ?? [],
       prompts: byId.get(5)?.prompts ?? [],
-      conflicts: Array.isArray(parsedConflicts) ? parsedConflicts : (parsedConflicts.conflicts ?? []),
       starters: Array.isArray(parsedStarters) ? parsedStarters : [],
     };
   } finally {
@@ -209,8 +199,8 @@ function renderShowcases(bin) {
         summary: beforeRep.summary,
         defects: (beforeRep.defects ?? []).map((d) => ({
           rule_id: d.rule_id,
-          tier: d.tier,
-          citation: d.citation ?? '',
+          severity: d.severity,
+          standards: d.standards ?? [],
           fix: d.fix ?? '',
         })),
       },
@@ -225,186 +215,116 @@ function renderShowcases(bin) {
   return showcaseData;
 }
 
-function generateCatalog(bookData, conflicts) {
-  const books = bookData.books ?? {};
-  const bookCount = Object.keys(books).length;
-  const groups = bookData.groups ?? [];
-  const rules = bookData.rules ?? [];
-  const findings = bookData.findings ?? [];
+function generateCatalog(catalogData) {
+  const profiles = catalogData.profiles ?? [];
+  const groups = catalogData.groups ?? [];
+  const rules = catalogData.rules ?? [];
+  const mechanicalCount = rules.filter((r) => r.mode === 'mechanical' || r.mode === 'hybrid').length;
+  const checklistCount = rules.filter((r) => r.mode === 'checklist').length;
 
-  // Index JSON for client RuleExplorer
   mkdirSync(pubDataDir, { recursive: true });
-  const ruleIndex = rules.map((r) => {
-    const wf = r.primary_workflow || r.workflows?.[0] || 'charts';
-    return {
-      id: r.id,
-      tier: r.tier,
-      workflow: wf,
-      mode: r.mode,
-      task: r.task,
-      principle: r.principle,
-      books: (r.sources ?? []).map((s) => books[s.book]?.short ?? s.book),
-      href: `/reference/catalog/rules/${wf}/#${r.id}`,
-    };
-  });
+  const ruleIndex = rules.map((r) => ({
+    id: r.id,
+    severity: r.severity,
+    group: r.group,
+    mode: r.mode,
+    profiles: r.profiles ?? [],
+    surfaces: r.surfaces ?? [],
+    invariant: r.invariant,
+    standards: r.standards ?? [],
+    href: `/reference/catalog/groups/${r.group}/#${r.id}`,
+  }));
   writeFileSync(
     join(pubDataDir, 'catalog-index.json'),
     `${JSON.stringify({ total: ruleIndex.length, rules: ruleIndex }, null, 2)}\n`,
   );
 
-  // Catalog index MDX with interactive explorer
+  const groupOverviewRows = groups.map((g) => {
+    const groupRules = rules.filter((r) => r.group === g.id);
+    const mech = groupRules.filter((r) => r.mode !== 'checklist').length;
+    const chk = groupRules.length - mech;
+    return `| [\`${g.id}\`](/reference/catalog/groups/${g.id}/) | ${escCell(g.heading)} | ${mech} mechanical + ${chk} checklist |`;
+  });
+
   writePage(
     'catalog/index.mdx',
     {
-      title: `${bookCount}-Book Catalog Explorer`,
-      description: `Search and filter all ${rules.length} principles, ${findings.length} mechanical findings, ${bookCount} reference books, and ${conflicts.length} documented book conflicts.`,
-      editUrl: 'https://git.cafe/dynd/xpv/blob/main/catalog/present.yml',
+      title: 'v2 Ruleset Explorer',
+      description: `Search and filter all ${rules.length} original xpv v2 rules (${mechanicalCount} mechanical + ${checklistCount} checklist) across ${groups.length} groups and ${profiles.length} surface profiles.`,
+      editUrl: 'https://git.cafe/dynd/xpv/blob/main/catalog/rules.yml',
     },
-    `Every \`xpv\` finding traces back to \`catalog/present.yml\`: **${bookCount} books**, **${groups.length} thematic groups**, **${rules.length} presentation principles**, **${findings.length} compiled mechanical findings**, and **${conflicts.length} documented conflicts**.
+    `Every \`xpv\` v2 diagnostic traces back to \`catalog/rules.yml\` (\`schema_version: 2\`): **${rules.length} original MIT-clean rules** (**${mechanicalCount}** compiled mechanical findings in \`FindingId::ALL\` and **${checklistCount}** review checklist rules) organized across **${groups.length} groups** and **${profiles.length} surface profiles**.
 
 <RuleExplorer />
 
-## Browse by section
+## Browse by group
 
-| Section | Coverage |
-| --- | --- |
-| [Reference books](/reference/catalog/books/) | All ${bookCount} visualization and typography books |
-| [Book conflicts](/reference/catalog/conflicts/) | ${conflicts.length} disagreements where authors differ and how \`xpv\` resolves them |
-| [Chart principles](/reference/catalog/rules/charts/) | ${rules.filter((r) => r.primary_workflow === 'charts').length} chart principles |
-| [Table principles](/reference/catalog/rules/tables/) | ${rules.filter((r) => r.primary_workflow === 'tables').length} tabular presentation principles |
-| [View and dashboard principles](/reference/catalog/rules/views/) | ${rules.filter((r) => r.primary_workflow === 'views').length} layout, typography, and view principles |
+| Group | Focus | Coverage |
+| --- | --- | --- |
+${groupOverviewRows.join('\n')}
 `,
   );
 
-  // Books page
-  const bookCounts = new Map();
-  for (const r of rules) {
-    const seen = new Set();
-    for (const s of r.sources ?? []) {
-      if (!seen.has(s.book)) {
-        seen.add(s.book);
-        bookCounts.set(s.book, (bookCounts.get(s.book) ?? 0) + 1);
-      }
-    }
-  }
-  const bookRows = Object.entries(books)
-    .sort((a, b) => (bookCounts.get(b[0]) ?? 0) - (bookCounts.get(a[0]) ?? 0))
-    .map(
-      ([key, meta]) =>
-        `| \`${key}\` | ${escCell(meta.short)} | ${escCell(meta.title)} | ${bookCounts.get(key) ?? 0} |`,
-    );
-  writePage(
-    'catalog/books.md',
-    {
-      title: `${bookCount} Reference Books`,
-      description: `The ${bookCount} visualization, perception, cartography, and typography books embedded in xpv.`,
-      editUrl: 'https://git.cafe/dynd/xpv/blob/main/catalog/present.yml',
-    },
-    `Query any book from the CLI with \`uvx xpv@latest book <key> --format json\` or via MCP resource \`xpv://books/{book}\`.
-
-| Key | Short citation | Author and title | Rules citing |
-| --- | --- | --- | ---: |
-${bookRows.join('\n')}
-`,
-  );
-
-  // Conflicts page
-  const conflictBlocks = conflicts.map((c) => {
-    const positions = Object.entries(c.positions ?? {})
-      .map(([bookKey, stance]) => `- **${books[bookKey]?.short ?? bookKey}**: ${stance}`)
-      .join('\n');
-    return `## ${c.question ?? c.id}\n\n${positions}\n\n**Chosen default in \`xpv\`:** ${c.chosen ?? ''}`;
+  const profileRows = profiles.map((p) => {
+    const count = rules.filter((r) => (r.profiles ?? []).includes(p.id)).length;
+    return `| \`${p.id}\` | ${escCell(p.summary)} | ${count} |`;
   });
   writePage(
-    'catalog/conflicts.md',
+    'catalog/profiles.md',
     {
-      title: `${conflicts.length} Documented Book Conflicts`,
-      description: `Cases where the ${bookCount} reference authors disagree and the default stance xpv applies.`,
-      editUrl: 'https://git.cafe/dynd/xpv/blob/main/catalog/present.yml',
+      title: 'Surface Profiles',
+      description: 'How dashboard, publication, and table profiles control rule applicability in xpv look.',
+      editUrl: 'https://git.cafe/dynd/xpv/blob/main/catalog/rules.yml',
     },
-    `When canonical authors disagree, \`xpv\` records every position and makes its default explicit. Read live via MCP resource \`xpv://conflicts\`.
+    `Pass \`--profile auto|dashboard|publication|table\` to \`xpv look\` (or \`profile\` to MCP \`look_inspect\`) to scope checks to the surface you are building. Under \`auto\`, tables without charts resolve to \`table\`, multi-card or interactive web app shells resolve to \`dashboard\`, and standalone figures resolve to \`publication\`.
 
-${conflictBlocks.join('\n\n')}
+| Profile | Surface | Active rules |
+| --- | --- | ---: |
+${profileRows.join('\n')}
 `,
   );
 
-  // Group pages (one per thematic finding group)
   const groupSlugs = [];
   for (const g of groups) {
     groupSlugs.push(g.id);
-    const groupFindings = findings.filter((f) => f.group === g.id);
-    const rows = groupFindings.map((f) => {
-      const linked = (f.questions ?? [])
-        .map((qid) => {
-          const rule = rules.find((r) => r.id === qid);
-          const wf = rule?.primary_workflow ?? 'charts';
-          return `[\`${qid}\`](/reference/catalog/rules/${wf}/#${qid})`;
-        })
-        .join(', ');
-      const cite = f.cite ? escCell(formatSourceCitation(books, f.cite)) : 'Inherited from linked principles';
-      return `| \`${f.id}\` | ${linked || 'None'} | ${cite} |`;
+    const groupRules = rules.filter((r) => r.group === g.id);
+    const sections = groupRules.map((r) => {
+      const profs = (r.profiles ?? []).map((p) => `\`${p}\``).join(', ');
+      const surfs = (r.surfaces ?? []).map((s) => `\`${s}\``).join(', ');
+      const stds = (r.standards ?? []).join(', ') || '—';
+      return [
+        `## ${r.id}`,
+        '',
+        '| Severity | Mode | Profiles | Surfaces | Standards |',
+        '| --- | --- | --- | --- | --- |',
+        `| \`${r.severity}\` | \`${r.mode}\` | ${profs} | ${surfs} | ${escCell(stds)} |`,
+        '',
+        `**Invariant:** ${r.invariant}`,
+        '',
+        `**Why:** ${r.why}`,
+        '',
+        `**Measure:** ${r.measure}`,
+        '',
+        `**Fix:** ${r.fix}`,
+      ].join('\n');
     });
     writePage(
       `catalog/groups/${g.id}.md`,
       {
         title: g.id,
-        description: `${g.heading} (${groupFindings.length} compiled mechanical findings).`,
-        editUrl: 'https://git.cafe/dynd/xpv/blob/main/catalog/present.yml',
+        description: `${g.heading} (${groupRules.length} rules).`,
+        editUrl: 'https://git.cafe/dynd/xpv/blob/main/catalog/rules.yml',
       },
       `${g.heading}.
 
-This group contains **${groupFindings.length}** compiled mechanical findings in \`FindingId::ALL\`.
-
-| Finding ID | Linked principles | Citation override |
-| --- | --- | --- |
-${rows.join('\n')}
-`,
-    );
-  }
-  writeMeta('catalog/groups', 'Finding Groups', groupSlugs);
-
-  // Workflow rule pages (one per primary workflow)
-  const workflows = [
-    { id: 'charts', title: 'Chart Principles' },
-    { id: 'tables', title: 'Table Principles' },
-    { id: 'views', title: 'View and Dashboard Principles' },
-  ];
-  for (const wf of workflows) {
-    const wfRules = rules.filter((r) => r.primary_workflow === wf.id);
-    const sections = wfRules.map((r) => {
-      const cites = (r.sources ?? [])
-        .map((s) => formatSourceCitation(books, s))
-        .join(', ');
-      return [
-        `## ${r.id}`,
-        '',
-        `| Tier | Mode | Task | Citations |`,
-        `| --- | --- | --- | --- |`,
-        `| \`${r.tier}\` | \`${r.mode}\` | \`${r.task}\` | ${escCell(cites)} |`,
-        '',
-        `**Principle:** ${r.principle}`,
-        '',
-        r.text ? `${r.text}\n` : '',
-        r.look ? `**What to inspect:** ${r.look}\n` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-    });
-    writePage(
-      `catalog/rules/${wf.id}.md`,
-      {
-        title: wf.title,
-        description: `${wfRules.length} presentation principles for ${wf.id} from the ${bookCount}-book xpv catalog.`,
-        editUrl: 'https://git.cafe/dynd/xpv/blob/main/catalog/present.yml',
-      },
-      `Total **${wfRules.length}** principles in the \`${wf.id}\` primary workflow. Inspect any single principle from the CLI with \`uvx xpv@latest book <id> --format json\`.
+Inspect any single rule from the CLI with \`uvx xpv@latest rules <id> --format json\` or via MCP \`rule_lookup\` / \`xpv://rules/{id}\`.
 
 ${sections.join('\n\n')}
 `,
     );
   }
-  writeMeta('catalog/rules', 'Principles by Workflow', ['charts', 'tables', 'views']);
-  writeMeta('catalog', `${bookCount}-Book Catalog`, ['index', 'books', 'conflicts', 'groups', 'rules']);
+  writeMeta('catalog/groups', 'Rule Groups', groupSlugs);
+  writeMeta('catalog', 'Ruleset Catalog', ['index', 'profiles', 'groups']);
 }
 
 function generateStarters(bin, starterSummaries) {
@@ -482,8 +402,8 @@ ${rows.join('\n')}
 
 | Code | Meaning |
 | ---: | --- |
-| \`0\` | Command succeeded (without \`--fail-on\`, \`uvx xpv@latest look\` exits \`0\` even when visual defects are reported; with \`--fail-on <tier>\`, exits \`0\` only when the surface was evaluated with no defects at or above \`<tier>\`) |
-| \`1\` | Runtime, IO, Chrome CDP, PNG decode, or lookup error, or \`--fail-on <tier>\` gate failure (defect at or above \`<tier>\`, or no rule applied to the inspected surface) |
+| \`0\` | Command succeeded (without \`--fail-on\`, \`uvx xpv@latest look\` exits \`0\` even when visual defects are reported; with \`--fail-on <severity>\`, exits \`0\` only when the surface was evaluated with no defects at or above \`<severity>\`) |
+| \`1\` | Runtime, IO, Chrome CDP, PNG decode, or lookup error, or \`--fail-on <severity>\` gate failure (defect at or above \`<severity>\`, or no rule applied to the inspected surface) |
 | \`2\` | Invalid CLI arguments |
 
 ## Environment variables
@@ -642,15 +562,15 @@ assert.equal(cli.split(/\s+/)[1], version, 'CLI version');
 rmSync(refDir, { recursive: true, force: true });
 mkdirSync(refDir, { recursive: true });
 
-const bookData = JSON.parse(runXpv(bin, ['book', '--format', 'json']));
+const catalogData = JSON.parse(runXpv(bin, ['rules', '--format', 'json']));
 const mcpData = introspectMcp(bin, version);
 const showcaseData = renderShowcases(bin);
-generateCatalog(bookData, mcpData.conflicts);
+generateCatalog(catalogData);
 generateStarters(bin, mcpData.starters);
 generateCli(bin, version);
 generateMcp(mcpData);
 writeMeta('.', 'Reference', ['catalog', 'starters', 'cli', 'mcp']);
 
 console.log(
-  `xpv generate.mjs: ${bookData.rules.length} rules, ${bookData.findings.length} findings, ${Object.keys(bookData.books).length} books, ${mcpData.tools.length} MCP tools, ${Object.keys(showcaseData).length} showcases`,
+  `xpv generate.mjs: ${catalogData.rules.length} rules, ${catalogData.groups.length} groups, ${catalogData.profiles.length} profiles, ${mcpData.tools.length} MCP tools, ${Object.keys(showcaseData).length} showcases`,
 );

@@ -10,5 +10,5 @@ Prior Art: headless Chromium, `maturin`, `clippy` and `hk` builtins. Mark any Be
 
 1. **Zero Duroxide, zero `llama-cpp-2`, zero unvendored C header dependencies.** `xpv` stays a single fast, stateless Rust binary cross-compilable with `maturin build --release --zig`.
 2. **Keep `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` green** before every commit.
-3. **Real CLI verification.** Prove changes against real HTML, Python, TypeScript, and PNG targets through `xpv look`, `xpv book`, `xpv init`, `xpv sidecar`, and `xpv mcp`.
-4. **Canonical book IDs.** Defect rule IDs map to `catalog/present.yml` so every finding cites a real book, page, and tier (`wrong` -> `bad` -> `ugly`).
+3. **Real CLI verification.** Prove changes against real HTML, Python, TypeScript, and PNG targets through `xpv look`, `xpv rules`, `xpv init`, `xpv sidecar`, and `xpv mcp`.
+4. **Original MIT-clean ruleset.** Every mechanical finding maps 1:1 to `catalog/rules.yml` (`schema_version: 2`, `error` -> `warning` -> `style`, `dashboard|publication|table` profiles) backed only by open standards and math; `build.rs` rejects unknown legacy fields, 64-hex digests, and `p.<digits>` page citations at compile time.

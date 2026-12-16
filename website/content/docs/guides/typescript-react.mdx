@@ -8,10 +8,10 @@ description: Audit uPlot, ECharts (UMD and ESM), Plotly, Recharts, Observable Pl
 ## Choose source inspection vs live URL inspection
 
 - **Standalone `.ts`/`.js` scripts** that print HTML or SVG to stdout run directly via Node and render in Chrome CDP.
-- **`.tsx`/`.jsx` React components** run static AST checks directly (including `Plotly.newPlot`/`Plotly.react`, `new uPlot`, `echarts.init`, and JSX chart components); for full layout, font, contrast, and live chart probing, point `xpv look` at your running preview URL or built HTML file:
+- **`.tsx`/`.jsx` React components** run static AST checks directly (including `Plotly.newPlot`/`Plotly.react`, `new uPlot`, `echarts.init` / `setOption`, and JSX chart components) without false-alarming `missing-source`; for full layout, font, contrast, and live chart probing, point `xpv look` at your running preview URL or Playwright-captured HTML state snapshot:
 
 ```sh
-uvx xpv@latest look http://127.0.0.1:3000/charts/forecast --viewport 1440x900 --theme dark --format json
+uvx xpv@latest look http://127.0.0.1:3000/charts/forecast --viewport 1440x900 --theme dark --profile dashboard --format json
 ```
 
 ## Runtime probing for ESM-bundled Canvas libraries
