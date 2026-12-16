@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use self::measurements::{ChartContext, ChromaticEntry, TableContext, extract_categorical_palette};
 use self::outcome::{Outcome, PageCollector, RuleMeta, RuleResults, Violation};
 use self::registry::{RuleEval, rule_for};
-use crate::catalog::RuleCatalog;
+use crate::catalog::{Profile, RuleCatalog};
 use crate::facts::{AstFacts, AstSignal, AstSignalKind, DomView};
 use crate::ir::{FigureKind, FindingId, RuleSource};
 use crate::probe_metrics::DomMetrics;
@@ -29,9 +29,10 @@ use crate::report::{VisualDefect, dedup_defects, sort_defects};
 pub(crate) fn evaluate_dom(
     metrics: &mut DomMetrics,
     catalog: &RuleCatalog,
+    profile: Profile,
 ) -> (Vec<VisualDefect>, Vec<FindingId>) {
     let mut state = RuleResults::new(catalog, metrics.figures.len());
-    evaluate_rendered_rules(&DomView::lower(metrics), &mut state);
+    evaluate_rendered_rules(&DomView::lower(metrics), &mut state, catalog, profile);
     for (fig, rules) in metrics.figures.iter_mut().zip(state.applied.by_figure) {
         fig.applied_rules = rules.into_iter().collect();
     }
@@ -52,7 +53,12 @@ fn collect_palettes<'a>(dom: &'a DomView<'a>) -> Vec<(Option<usize>, Vec<Chromat
         .collect()
 }
 
-fn evaluate_rendered_rules(dom: &DomView<'_>, state: &mut RuleResults<'_>) {
+fn evaluate_rendered_rules(
+    dom: &DomView<'_>,
+    state: &mut RuleResults<'_>,
+    catalog: &RuleCatalog,
+    profile: Profile,
+) {
     let palettes = collect_palettes(dom);
     let mut charts = Vec::new();
     let mut tables = Vec::new();
@@ -75,6 +81,9 @@ fn evaluate_rendered_rules(dom: &DomView<'_>, state: &mut RuleResults<'_>) {
     }
 
     for id in FindingId::ALL {
+        if !catalog.applies_to_profile(id, profile) {
+            continue;
+        }
         let spec = rule_for(id);
         match spec.eval {
             RuleEval::Chart(eval) => {
@@ -108,34 +117,44 @@ fn evaluate_rendered_rules(dom: &DomView<'_>, state: &mut RuleResults<'_>) {
     }
 }
 
+/// Mechanical findings checked statically by the Python and TypeScript AST lowerers.
+const STATIC_AST_RULES: [FindingId; 9] = [
+    FindingId::NonZeroBaseline,
+    FindingId::LogScaleBars,
+    FindingId::DualAxis,
+    FindingId::ExtraDimensions,
+    FindingId::PieChart,
+    FindingId::DynamitePlot,
+    FindingId::RainbowColorscale,
+    FindingId::TableVerticalRules,
+    FindingId::TableZebraStriping,
+];
+
 /// Evaluates static AST facts, returning defects and every finding whose preconditions held.
+///
+/// `missing-source` is intentionally scoped to rendered `publication` DOM only, so reusable
+/// React/TSX components and helper functions are not false-alarmed under `--static-only`.
 pub(crate) fn evaluate_ast_facts(
     ast: AstFacts,
     catalog: &RuleCatalog,
+    profile: Profile,
 ) -> (Vec<VisualDefect>, BTreeSet<FindingId>) {
     let mut results = RuleResults::new(catalog, 0);
     let source = ast.lang.rule_source();
     for signal in ast.signals {
         let loc = format!("{}:{}", ast.file, signal.line);
         let (meta, violation) = lower_ast_signal(signal, source);
-        results.record(meta, &loc, None, Outcome::Fail(vec![violation]));
+        if catalog.applies_to_profile(meta.id, profile) {
+            results.record(meta, &loc, None, Outcome::Fail(vec![violation]));
+        }
     }
 
     if ast.has_viz_or_table {
-        let outcome = if ast.has_source_note {
-            Outcome::Pass
-        } else {
-            Outcome::fail("no source note")
-        };
-        results.record(
-            RuleMeta {
-                source,
-                ..rule_for(FindingId::MissingSource).meta
-            },
-            &format!("{}:1", ast.file),
-            None,
-            outcome,
-        );
+        for id in STATIC_AST_RULES {
+            if catalog.applies_to_profile(id, profile) {
+                results.applied.record(None, id);
+            }
+        }
     }
 
     (dedup_defects(results.defects), results.applied.page)
@@ -182,7 +201,7 @@ fn lower_ast_signal(signal: AstSignal, source: RuleSource) -> (RuleMeta, Violati
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
-        AstFacts, ChartContext, DomMetrics, DomView, FindingId, Outcome, RuleCatalog,
+        AstFacts, ChartContext, DomMetrics, DomView, FindingId, Outcome, Profile, RuleCatalog,
         evaluate_ast_facts,
     };
     use serde_json::json;
@@ -210,7 +229,8 @@ pub(crate) mod tests {
                     figure: Some(0),
                 },
             ];
-            let (defects, applied) = super::evaluate_dom(&mut metrics, catalog);
+            let (defects, applied) =
+                super::evaluate_dom(&mut metrics, catalog, Profile::Publication);
             for id in [FindingId::MissingTitle, FindingId::MissingSource] {
                 assert_eq!(
                     applied.contains(&id),
@@ -242,7 +262,7 @@ pub(crate) mod tests {
             "fixture did not produce chart or table facts: {facts:?}"
         );
         let catalog = RuleCatalog::load_embedded().expect("embedded catalog");
-        evaluate_ast_facts(facts, catalog)
+        evaluate_ast_facts(facts, catalog, Profile::Publication)
             .0
             .into_iter()
             .filter(|d| d.rule_id == rule)

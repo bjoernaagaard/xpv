@@ -11,7 +11,8 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use crate::catalog::{
-    GroupMeta, Profile, ProfileMeta, Rule, RuleCatalog, RuleFilter, RuleMode, Severity,
+    GroupMeta, Profile, ProfileMeta, ProfileSelection, Rule, RuleCatalog, RuleFilter, RuleMode,
+    Severity,
 };
 use crate::init::{bundled_starters, lookup_starter, write_starter_file};
 use crate::ir::{DEFAULT_VIEWPORT, Viewport};
@@ -150,6 +151,9 @@ struct LookArgs {
     /// Color theme hint for rendered pages.
     #[arg(long, value_enum, default_value_t = RenderTheme::Light)]
     theme: RenderTheme,
+    /// Surface profile (`auto`, `dashboard`, `publication`, or `table`).
+    #[arg(long, value_enum, default_value_t = ProfileSelection::Auto)]
+    profile: ProfileSelection,
     /// Path where the captured PNG screenshot should be written.
     #[arg(long)]
     screenshot: Option<PathBuf>,
@@ -312,6 +316,7 @@ fn handle_look(args: LookArgs) -> Result<ExitCode> {
         target: args.target,
         viewport: args.viewport,
         theme: args.theme,
+        profile: args.profile,
         screenshot: args.screenshot,
         compare: args.compare,
         session: args.session,
@@ -356,10 +361,11 @@ fn emit_look_report(report: &LookReport, format: OutputFormat) -> Result<()> {
             let header = Style::new().bold().fg_color(Some(AnsiColor::Cyan.into()));
             writeln!(
                 out,
-                "{header}xpv look{header:#} {} ({}, {}) — {} error, {} warning, {} style",
+                "{header}xpv look{header:#} {} ({}, {}, {}) — {} error, {} warning, {} style",
                 report.target.replace(char::is_control, ""),
                 report.viewport,
                 report.theme.as_str(),
+                report.profile.as_str(),
                 report.summary.error,
                 report.summary.warning,
                 report.summary.style

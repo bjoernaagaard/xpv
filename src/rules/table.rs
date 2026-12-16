@@ -183,9 +183,39 @@ pub(super) fn table_total_not_set_apart(ctx: &TableContext<'_>) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{TableContext, table_flattened_heading_hierarchy};
+    use super::{
+        TableContext, table_alphabetical_order, table_flattened_heading_hierarchy,
+        table_missing_title,
+    };
     use crate::rules::tests::Verdict;
     use serde_json::json;
+
+    #[test]
+    fn table_temporal_stub_and_caption_boundaries() {
+        let temporal = serde_json::from_value(json!({
+            "selector": "table", "rows": 6, "total_cells": 18, "vertical_border_cells": 0,
+            "zebra_striping": false, "left_aligned_numbers": 0, "total_numbers": 10,
+            "min_padding_px": 5, "headers": ["Timestamp (UTC)", "Actual", "Forecast"],
+            "caption": "Day-Ahead Price Germany (EUR/MWh)",
+            "data_rows": 5,
+            "columns": [
+                {"texts": ["2026-12-15 13:00", "2026-12-15 14:00", "2026-12-15 15:00", "2026-12-15 16:00", "2026-12-15 17:00"]},
+                {"numeric": 5, "texts": ["42.10","48.50","41.20","55.00","49.80"], "values": [42.1,48.5,41.2,55.0,49.8]},
+                {"numeric": 5, "texts": ["43.00","47.00","40.50","54.20","50.10"], "values": [43.0,47.0,40.5,54.2,50.1]}
+            ]
+        }))
+        .expect("temporal table");
+        assert_eq!(
+            Verdict::from(table_alphabetical_order(&TableContext::new(&temporal))),
+            Verdict::NotApplicable,
+            "UTC timestamp rows are chronological, not alphabetical"
+        );
+        assert_eq!(
+            Verdict::from(table_missing_title(&TableContext::new(&temporal))),
+            Verdict::Pass,
+            "figcaption/caption title satisfies table-missing-title"
+        );
+    }
 
     #[test]
     fn heading_hierarchy_boundaries() {

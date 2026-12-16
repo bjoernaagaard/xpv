@@ -15,7 +15,7 @@ use ast_grep_core::{AstGrep, Language};
 use ast_grep_language::SupportLang;
 use regex::Regex;
 
-use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, ValueAxis, has_source_note};
+use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, ValueAxis};
 
 static TS_RAINBOW_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -124,7 +124,8 @@ const VIZ_CALLS: &[&str] = &[
     "uPlot",
     "d3.select",
 ];
-const THREE_D_TYPES: &[&str] = &["scatter3d", "surface", "mesh3d", "bar3d", "line3d"];
+const THREE_D_TYPES: &[&str] = &["scatter3d", "surface", "mesh3d", "bar3d", "line3d", "globe"];
+const THREE_D_KEYS: &[&str] = &["grid3D", "xAxis3D", "yAxis3D", "zAxis3D", "globe"];
 const LOG_TYPES: &[&str] = &["log", "logarithmic", "symlog"];
 
 fn key_text<'a>(pair: &Node<'a>) -> Option<Cow<'a, str>> {
@@ -212,7 +213,6 @@ fn inside_jsx(element: &Node<'_>, names: &[&str]) -> bool {
 struct TsLowerer {
     has_viz: bool,
     table_hooks: BTreeSet<usize>,
-    has_source_note: bool,
     signals: Vec<AstSignal>,
 }
 
@@ -246,7 +246,10 @@ impl TsLowerer {
         if name == "useReactTable" {
             self.has_viz = true;
             self.table_hooks.extend(component_scope(node));
-        } else if VIZ_CALLS.contains(&name.as_ref()) {
+        } else if VIZ_CALLS.contains(&name.as_ref())
+            || name.ends_with(".setOption")
+            || name.ends_with("?.setOption")
+        {
             self.has_viz = true;
         }
     }
@@ -254,9 +257,6 @@ impl TsLowerer {
     fn inspect_text(&mut self, node: &Node<'_>) {
         let text = node.text();
         let content = text.trim_matches(['\'', '"', '`']).trim();
-        if has_source_note(content) {
-            self.has_source_note = true;
-        }
         if TS_RAINBOW_RE.is_match(content) {
             self.push(
                 node.start_pos().line() + 1,
@@ -397,7 +397,7 @@ impl TsLowerer {
                 _ => {}
             }
         }
-        if key == "is3D" && value.kind() == "true" {
+        if (key == "is3D" && value.kind() == "true") || THREE_D_KEYS.contains(&key.as_ref()) {
             self.three_d(line);
         }
         let dual = match key.as_ref() {
@@ -482,6 +482,14 @@ impl TsLowerer {
                 AstSignalKind::NonZeroBaseline {
                     measured: "Chart.js bar chart disables beginAtZero".to_string(),
                     fix: "Set beginAtZero: true for bar charts.",
+                },
+            ),
+            "scale" if value.kind() == "true" => self.push(
+                line,
+                AstSignalKind::NonZeroBaseline {
+                    measured: "ECharts bar value axis sets scale: true (drops zero baseline)"
+                        .to_string(),
+                    fix: "Remove scale: true on bar value axes so bars originate at 0.",
                 },
             ),
             "type" | "scale"
@@ -622,7 +630,6 @@ pub(crate) fn lower_typescript_source(path: &Path, source: &str) -> AstFacts {
         file: path.display().to_string(),
         lang: AstLang::TypeScript,
         has_viz_or_table: lowerer.has_viz,
-        has_source_note: lowerer.has_source_note,
         signals: lowerer.signals,
     }
 }
@@ -705,7 +712,10 @@ mod tests {
 
     #[test]
     fn jsx_and_config_boundaries() {
-        use FindingId::{MissingSource, RainbowColorscale, TableVerticalRules};
+        use FindingId::{
+            DualAxis, ExtraDimensions, NonZeroBaseline, PieChart, RainbowColorscale,
+            TableVerticalRules,
+        };
         for (case, source, rule, expected) in [
             (
                 "other component",
@@ -720,40 +730,40 @@ mod tests {
                 1,
             ),
             (
-                "dataset",
-                "echarts.init(el).setOption({dataset:{source:[[1,2]]}})",
-                MissingSource,
-                1,
-            ),
-            (
-                "bare footer",
-                "const Plot=()=> <><LineChart/><footer>2025</footer></>",
-                MissingSource,
-                1,
-            ),
-            (
-                "caption without attribution",
-                "const Plot=()=> <><LineChart/><figcaption>2025</figcaption></>",
-                MissingSource,
-                1,
-            ),
-            (
-                "image URL caption",
-                "Plot.plot({caption:'data:image/png'})",
-                MissingSource,
-                1,
-            ),
-            (
-                "credit",
-                "Plot.plot({caption:'Courtesy of ONS'})",
-                MissingSource,
+                "echarts setOption clean line component",
+                "chartRef.current?.setOption({ xAxis: { type: 'category' }, yAxis: { type: 'value' }, series: [{ type: 'line', data: [1, 2] }] })",
+                DualAxis,
                 0,
             ),
             (
-                "attributed footer",
-                "const Plot=()=> <><LineChart/><footer>Source: survey</footer></>",
-                MissingSource,
-                0,
+                "echarts setOption dual yAxis",
+                "chartRef.current?.setOption({ yAxis: [{ type: 'value' }, { type: 'value' }], series: [{ type: 'line' }] })",
+                DualAxis,
+                1,
+            ),
+            (
+                "echarts setOption bar truncated min",
+                "chartRef.current?.setOption({ xAxis: { type: 'category' }, yAxis: { type: 'value', min: 20 }, series: [{ type: 'bar', data: [25, 30] }] })",
+                NonZeroBaseline,
+                1,
+            ),
+            (
+                "echarts setOption bar scale true",
+                "chartRef.current?.setOption({ xAxis: { type: 'category' }, yAxis: { type: 'value', scale: true }, series: [{ type: 'bar', data: [25, 30] }] })",
+                NonZeroBaseline,
+                1,
+            ),
+            (
+                "echarts setOption pie series",
+                "chartRef.current?.setOption({ series: [{ type: 'pie', data: [{ value: 10 }] }] })",
+                PieChart,
+                1,
+            ),
+            (
+                "echarts setOption 3D grid",
+                "chartRef.current?.setOption({ grid3D: {}, series: [{ type: 'bar3D', data: [] }] })",
+                ExtraDimensions,
+                1,
             ),
             (
                 "diverging",

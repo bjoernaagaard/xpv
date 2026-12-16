@@ -361,6 +361,9 @@ pub(crate) struct DomMetrics {
     pub(crate) table_count: usize,
     pub(crate) mark_count: usize,
     pub(crate) content_area_ratio: Ratio,
+    /// True when the page exhibits interactive dashboard chrome (nav/header + controls/cards).
+    #[serde(default)]
+    pub(crate) dashboard_shell: bool,
     #[serde(default)]
     pub(crate) figures: Vec<MeasuredFigure>,
     pub(crate) text_items: Vec<MeasuredText>,

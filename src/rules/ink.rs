@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::measurements::ChartContext;
 use super::outcome::{Outcome, Violation};
-use crate::color::{SrgbColor, contrast_ratio, oklch, parse_css_color};
+use crate::color::{
+    SrgbColor, blend_over, contrast_ratio, oklch, parse_css_color, parse_css_color_alpha,
+};
 use crate::ir::{AxisDim, Contrast, MarkKind};
 
 pub(super) fn default_template(ctx: &ChartContext<'_>) -> Outcome {
@@ -53,15 +55,17 @@ pub(super) fn heavy_grid(ctx: &ChartContext<'_>) -> Outcome {
                 .and_then(|t| parse_css_color(&t.background))
         })
         .unwrap_or(SrgbColor::WHITE);
-    let dark_grid = ctx.facts.axes.iter().filter(|a| a.grid).find_map(|a| {
+    let high_contrast_grid = ctx.facts.axes.iter().filter(|a| a.grid).find_map(|a| {
         let color = a.grid_color.as_deref()?;
-        let c = parse_css_color(color)?;
-        (Contrast(contrast_ratio(c, plot_bg)) > Contrast(2.5)).then_some(color)
+        let (fg, alpha) = parse_css_color_alpha(color)?;
+        let effective = blend_over(fg, alpha, plot_bg);
+        let ratio = contrast_ratio(effective, plot_bg);
+        (Contrast(ratio) > Contrast(2.5)).then_some((color, ratio))
     });
-    if (x_grid && y_grid) || dark_grid.is_some() {
-        let what = dark_grid.map_or_else(
+    if (x_grid && y_grid) || high_contrast_grid.is_some() {
+        let what = high_contrast_grid.map_or_else(
             || "grid lines in both directions".to_string(),
-            |c| format!("dark grid lines ({c})"),
+            |(c, ratio)| format!("high-contrast grid lines ({c}, {ratio:.1}:1 against canvas)"),
         );
         Outcome::fail(what)
     } else {
@@ -180,6 +184,56 @@ pub(super) fn inconsistent_compound_colors(ctx: &ChartContext<'_>) -> Outcome {
 mod tests {
     use crate::rules::tests::{Verdict, chart};
     use serde_json::json;
+
+    #[test]
+    fn heavy_grid_polarity_boundaries() {
+        for (case, bg, grid_color, expected) in [
+            (
+                "light canvas subtle grid",
+                "#ffffff",
+                "#e5e7eb",
+                Verdict::Pass,
+            ),
+            (
+                "light canvas heavy dark grid",
+                "#ffffff",
+                "#333333",
+                Verdict::Fail,
+            ),
+            (
+                "dark canvas subtle grid",
+                "#171717",
+                "#2e2e2e",
+                Verdict::Pass,
+            ),
+            (
+                "dark canvas subtle alpha grid",
+                "#171717",
+                "rgba(255, 255, 255, 0.12)",
+                Verdict::Pass,
+            ),
+            (
+                "dark canvas bright high-contrast grid",
+                "#171717",
+                "rgb(219, 222, 228)",
+                Verdict::Fail,
+            ),
+        ] {
+            let facts = json!({
+                "background": bg,
+                "axes": [{"dim": "y", "grid": true, "grid_color": grid_color}]
+            });
+            let outcome = chart(facts, super::heavy_grid);
+            if let super::Outcome::Fail(ref vs) = outcome {
+                assert!(
+                    !vs[0].measured.contains("dark grid"),
+                    "{case}: polarity-agnostic wording required: {}",
+                    vs[0].measured
+                );
+            }
+            assert_eq!(Verdict::from(outcome), expected, "{case}");
+        }
+    }
 
     #[test]
     fn default_template_boundaries() {

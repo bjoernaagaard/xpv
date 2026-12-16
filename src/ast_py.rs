@@ -10,7 +10,7 @@ use ast_grep_core::AstGrep;
 use ast_grep_core::tree_sitter::StrDoc;
 use ast_grep_language::SupportLang;
 
-use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, ValueAxis, has_source_note};
+use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, ValueAxis};
 
 type Node<'a> = ast_grep_core::Node<'a, StrDoc<SupportLang>>;
 
@@ -293,7 +293,6 @@ fn figure_key(call: &Call<'_>) -> Option<String> {
 #[derive(Default)]
 struct PyLowerer {
     has_chart_call: bool,
-    has_source_note: bool,
     signals: Vec<AstSignal>,
 }
 
@@ -463,9 +462,6 @@ impl PyLowerer {
         {
             self.push(line, AstSignalKind::DynamitePlot);
         }
-        if call.is_method("tab_source_note") {
-            self.has_source_note = true;
-        }
         if call.canon.as_deref().is_some_and(|c| {
             ["px.", "go.", "plt.", "sns.", "alt.", "gt."]
                 .iter()
@@ -481,9 +477,6 @@ impl PyLowerer {
             return;
         };
         let lower = content.trim().to_ascii_lowercase();
-        if has_source_note(&content) {
-            self.has_source_note = true;
-        }
         if RAINBOW.contains(&lower.as_str()) {
             self.push(
                 node.start_pos().line() + 1,
@@ -623,7 +616,6 @@ pub(crate) fn lower_python_source(path: &Path, source: &str) -> AstFacts {
         file: path.display().to_string(),
         lang: AstLang::Python,
         has_viz_or_table: lowerer.has_chart_call,
-        has_source_note: lowerer.has_source_note,
         signals: lowerer.signals,
     }
 }
@@ -632,7 +624,7 @@ pub(crate) fn lower_python_source(path: &Path, source: &str) -> AstFacts {
 mod tests {
     use super::{AstGrep, Path, SupportLang, lower_python_source, number_value};
     use crate::ir::FindingId::{
-        DualAxis, DynamitePlot, LogScaleBars, MissingSource, NonZeroBaseline, RainbowColorscale,
+        DualAxis, DynamitePlot, LogScaleBars, NonZeroBaseline, RainbowColorscale,
     };
     use crate::rules::tests::finding_count;
 
@@ -723,19 +715,6 @@ mod tests {
                 1,
             ),
             ("plt.imshow(data,cmap='Spectral')", RainbowColorscale, 0),
-            ("plt.title('sOuRcE: survey')", MissingSource, 0),
-            ("plt.title('data:image/png')", MissingSource, 1),
-            ("plt.title('metadata: survey')", MissingSource, 1),
-            (
-                "plt.title('Report', caption='metadata: survey')",
-                MissingSource,
-                1,
-            ),
-            (
-                "plt.title('Report', caption='Data by ONS')",
-                MissingSource,
-                0,
-            ),
         ] {
             let facts = lower_python_source(Path::new("chart.py"), source);
             assert_eq!(finding_count(facts, rule), expected, "{source}");

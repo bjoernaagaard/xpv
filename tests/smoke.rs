@@ -479,7 +479,7 @@ fn look_missing_target_fails_naming_the_path() {
 }
 
 #[test]
-fn look_static_python_flags_baseline_and_source() {
+fn look_static_python_flags_baseline() {
     let ws = Workspace::new();
     let report = json_ok(&[
         "look",
@@ -490,7 +490,7 @@ fn look_static_python_flags_baseline_and_source() {
     ]);
     let ids = rule_ids(&report);
     assert!(
-        ids.contains(&"non-zero-baseline") && ids.contains(&"missing-source"),
+        ids.contains(&"non-zero-baseline") && !ids.contains(&"missing-source"),
         "{ids:?}"
     );
 }
@@ -701,7 +701,7 @@ fn mcp_stdio_book_and_look_tools() {
     );
     let ids = rule_ids(&look["structuredContent"]);
     assert!(
-        ids.contains(&"non-zero-baseline") && ids.contains(&"missing-source"),
+        ids.contains(&"non-zero-baseline") && !ids.contains(&"missing-source"),
         "{ids:?}"
     );
 

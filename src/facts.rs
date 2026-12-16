@@ -103,7 +103,6 @@ pub(crate) struct AstFacts {
     pub(crate) file: String,
     pub(crate) lang: AstLang,
     pub(crate) has_viz_or_table: bool,
-    pub(crate) has_source_note: bool,
     pub(crate) signals: Vec<AstSignal>,
 }
 

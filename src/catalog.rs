@@ -97,6 +97,39 @@ impl fmt::Display for Profile {
     }
 }
 
+/// User-selectable surface profile for `xpv look` (`auto` resolves from rendered DOM metrics).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ProfileSelection {
+    #[default]
+    Auto,
+    Dashboard,
+    Publication,
+    Table,
+}
+
+impl ProfileSelection {
+    /// Resolves an explicit or auto-detected concrete surface [`Profile`].
+    pub(crate) fn resolve(self, metrics: Option<&crate::probe_metrics::DomMetrics>) -> Profile {
+        match self {
+            Self::Dashboard => Profile::Dashboard,
+            Self::Publication => Profile::Publication,
+            Self::Table => Profile::Table,
+            Self::Auto => match metrics {
+                Some(m) if m.table_count > 0 && m.svg_count == 0 && m.canvas_count == 0 => {
+                    Profile::Table
+                }
+                Some(m) if m.figures.len().max(m.view_count) >= 2 || m.dashboard_shell => {
+                    Profile::Dashboard
+                }
+                _ => Profile::Publication,
+            },
+        }
+    }
+}
+
 /// Visual surface kind inspected by a rule.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize, JsonSchema,
@@ -238,6 +271,11 @@ impl RuleCatalog {
     /// Open standards or mathematical foundations cited by a finding, if any.
     pub(crate) fn standards_for(&self, id: FindingId) -> &[String] {
         &self.rule_for_finding(id).standards
+    }
+
+    /// Whether a mechanical finding applies under the active surface [`Profile`].
+    pub(crate) fn applies_to_profile(&self, id: FindingId, profile: Profile) -> bool {
+        self.rule_for_finding(id).profiles.contains(&profile)
     }
 
     /// Resolves any rule (mechanical or checklist) by exact id.

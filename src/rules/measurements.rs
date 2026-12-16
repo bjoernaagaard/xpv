@@ -75,8 +75,25 @@ static YEAR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(19|20)\d{2}$").expect("year regex"));
 
 static MONTH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?( \d{2,4})?$|^(mon|tue|wed|thu|fri|sat|sun)[a-z]*$|^q[1-4]( \d{4})?$|^\d{4}-\d{2}(-\d{2})?$|^\d{4} ?q[1-4]$")
+    Regex::new(r"(?i)^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?( \d{1,4})?$|^(mon|tue|wed|thu|fri|sat|sun)[a-z]*$|^q[1-4]( \d{4})?$|^\d{4} ?q[1-4]$|^\d{4}-W\d{2}$")
         .expect("month regex")
+});
+
+/// ISO dates, UTC/local timestamps (`2026-12-15 13:00`, `2026-12-15T13:00:00Z`),
+/// short month-day timestamps (`12-15 13:00`), slash dates (`16/12/2026`), and clock times (`13:00`).
+static TEMPORAL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?:\d{4}-\d{2}(?:-\d{2})?(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z| ?UTC|[+-]\d{2}:?\d{2})?)?|\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?|\d{1,2}/\d{1,2}/\d{2,4}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?|\d{1,2}:\d{2}(?::\d{2})?(?: ?(?:Z|UTC|am|pm))?)$",
+    )
+    .expect("temporal regex")
+});
+
+/// Parenthesized or bracketed unit expression inside a chart title, such as `(EUR/MWh)` or `(MW)`.
+static TITLE_UNIT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)[\(\[]\s*(?:[^()\[\]]*[/€$£%°][^()\[\]]*|(?:MWh|GWh|TWh|kWh|Wh|MW|GW|TW|kW|W|Hz|kHz|MHz|GHz|EUR|USD|GBP|CHF|NOK|SEK|DKK|JPY|CNY|kg|mg|km|cm|mm|ms|ns|us|bps|ppm|ppb|bar|Pa|kPa|MPa|mol|K|m|g|s|L|t|kt|Mt|Gt|index|ratio|count|share|rate|pct))\s*[\)\]]",
+    )
+    .expect("title unit regex")
 });
 
 pub(super) static CURRENCY_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -102,10 +119,21 @@ pub(super) fn is_alphabetical<'a>(labels: impl Iterator<Item = &'a str>) -> bool
     }) && distinct
 }
 
-/// Whether a category label has a natural numeric or calendar ordering.
+/// Whether a label is a recognizable date, timestamp, clock time, or calendar period.
+pub(super) fn is_temporal_label(label: &str) -> bool {
+    let t = label.trim();
+    YEAR_RE.is_match(t) || MONTH_RE.is_match(t) || TEMPORAL_RE.is_match(t)
+}
+
+/// Whether a category label has a natural numeric or calendar/temporal ordering.
 pub(super) fn is_ordinal_label(label: &str) -> bool {
     let t = label.trim();
-    t.parse::<f64>().is_ok() || YEAR_RE.is_match(t) || MONTH_RE.is_match(t)
+    t.parse::<f64>().is_ok() || is_temporal_label(t)
+}
+
+/// Whether a figure title already names a quantitative unit (e.g. `(EUR/MWh)`, `(MW)`, `(%)`).
+pub(super) fn has_title_unit(title: &str) -> bool {
+    TITLE_UNIT_RE.is_match(title)
 }
 
 /// Fraction of rectangle `a` covered by its intersection with rectangle `b`.

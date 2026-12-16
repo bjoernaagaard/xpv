@@ -650,11 +650,25 @@ async function measureDom() {
   }
 
   function tableStructure(tbl) {
-    const caption = tbl.querySelector("caption, .gt_heading .gt_title, .gt_title");
+    const captionEl = tbl.querySelector("caption, .gt_heading .gt_title, .gt_title");
     const before = nearbyText(tbl, "before");
     const after = nearbyText(tbl, "after");
     const fig = tbl.closest("figure");
     const figcap = fig && fig.querySelector("figcaption");
+    const ariaLabel = (tbl.getAttribute("aria-label") || "").trim();
+    const ariaLabelledBy = (tbl.getAttribute("aria-labelledby") || "")
+      .split(/\s+/)
+      .map((id) => id && document.getElementById(id))
+      .filter(Boolean)
+      .map(cellText)
+      .join(" ")
+      .trim();
+    const resolvedTitle = [
+      captionEl ? cellText(captionEl) : "",
+      figcap ? cellText(figcap) : "",
+      ariaLabel,
+      ariaLabelledBy,
+    ].find((t) => t.length > 0) || null;
     const notes = [
       ...Array.from(tbl.querySelectorAll("tfoot, .gt_sourcenote, .gt_footnote")).map(cellText),
       figcap ? cellText(figcap) : "",
@@ -708,7 +722,7 @@ async function measureDom() {
       total = { label: cellText(totalCandidate.cells[0]).slice(0, 40), set_apart: !ref || sig(ref) !== sig(totalCandidate) };
     }
     return {
-      caption: caption ? cellText(caption).slice(0, 200) : null,
+      caption: resolvedTitle ? resolvedTitle.slice(0, 200) : null,
       heading_before: (before.find((b) => b.heading || (b.tag === "p" && /:$/.test(b.text))) || {}).text || null,
       notes: notes.filter(Boolean).map((n) => n.slice(0, 300)),
       header_rows: headerRows.length,
@@ -743,6 +757,14 @@ async function measureDom() {
     if (r.width >= 120 && r.height >= 80) viewRects.add([r.x, r.y, r.width, r.height].map(Math.round).join(","));
   }
 
+  // Interactive multi-card / web-app dashboard shell heuristic for `--profile auto`.
+  const hasAppLandmark = !!document.querySelector("header, nav, aside, [role='navigation'], [role='toolbar']");
+  const visibleControls = Array.from(
+    document.querySelectorAll("button, select, input, [role='tab'], [role='switch']"),
+  ).filter((el) => !el.closest(".modebar") && !hiddenByStyle(el)).length;
+  const gridCardContainers = document.querySelectorAll(".react-grid-layout, [data-grid], figure, article").length;
+  const dashboardShell = (hasAppLandmark && visibleControls >= 3) || gridCardContainers >= 2 && visibleControls >= 2;
+
   return {
     viewport_width: vw,
     viewport_height: vh,
@@ -754,6 +776,7 @@ async function measureDom() {
     table_count: tables.length,
     mark_count: markCount,
     content_area_ratio: contentAreaRatio,
+    dashboard_shell: dashboardShell,
     figures,
     text_items: textItems,
     palette_colors: paletteColors,

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{RuleCatalog, Severity};
+use crate::catalog::{Profile, ProfileSelection, RuleCatalog, Severity};
 use crate::compare::CompareReport;
 use crate::ir::{FindingId, RuleSource, Viewport};
 use crate::probe_metrics::DomMetrics;
@@ -38,6 +38,7 @@ pub(crate) struct LookRequest {
     pub(crate) target: String,
     pub(crate) viewport: Viewport,
     pub(crate) theme: RenderTheme,
+    pub(crate) profile: ProfileSelection,
     pub(crate) screenshot: Option<PathBuf>,
     pub(crate) compare: Option<PathBuf>,
     pub(crate) session: Option<PathBuf>,
@@ -132,6 +133,7 @@ pub(crate) struct LookReport {
     pub(crate) target: String,
     pub(crate) viewport: String,
     pub(crate) theme: RenderTheme,
+    pub(crate) profile: Profile,
     pub(crate) screenshot_path: Option<String>,
     pub(crate) dom_metrics: Option<DomMetrics>,
     /// Figure locations and errors from adapters or fact deserialization.

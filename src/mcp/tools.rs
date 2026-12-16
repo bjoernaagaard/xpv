@@ -23,7 +23,9 @@ use serde_json::json;
 use tokio::sync::Semaphore;
 
 use super::{internal_error, invalid_params, mcp_message, starter_library_description};
-use crate::catalog::{Profile, Rule, RuleCatalog, RuleFilter, RuleMode, Severity};
+use crate::catalog::{
+    Profile, ProfileSelection, Rule, RuleCatalog, RuleFilter, RuleMode, Severity,
+};
 use crate::color::{
     WcagLevel, contrast_ratio, cvd_collisions, is_oversaturated_fill, looks_sequential,
     oklab_distance, oklch, parse_css_color,
@@ -84,6 +86,9 @@ struct LookInspectInput {
     /// Color theme hint (`light` or `dark`, default `light`).
     #[serde(default)]
     theme: RenderTheme,
+    /// Surface profile (`auto`, `dashboard`, `publication`, or `table`, default `auto`).
+    #[serde(default)]
+    profile: ProfileSelection,
     /// Optional output path inside project root for captured PNG screenshot.
     #[serde(default)]
     screenshot: Option<String>,
@@ -517,6 +522,7 @@ fn build_look_request(root: Option<&ProjectRoot>, input: LookInspectInput) -> Re
         target,
         viewport: input.viewport.parse()?,
         theme: input.theme,
+        profile: input.profile,
         screenshot: input.screenshot.as_deref().map(resolve).transpose()?,
         compare: input.compare.as_deref().map(resolve).transpose()?,
         session: input.session.as_deref().map(resolve).transpose()?,

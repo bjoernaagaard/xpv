@@ -45,18 +45,38 @@ struct SessionLogEntry<'a> {
 pub(crate) fn inspect_visual_target(request: LookRequest) -> Result<LookReport> {
     let catalog = RuleCatalog::load_embedded()?;
 
-    let (mut defects, mut applied_set) = collect_static_defects(&request.target, catalog)?;
-    let static_applied = !applied_set.is_empty();
-    let (dom_metrics, screenshot_path, evaluated) = if request.static_only {
-        (None, None, static_applied)
-    } else {
-        let (mut metrics, shot_path) = render_target_and_save(&request)?;
-        let (dom_defects, dom_applied) = evaluate_dom(&mut metrics, catalog);
-        defects.extend(dom_defects);
-        let rendered_applied = !dom_applied.is_empty();
-        applied_set.extend(dom_applied);
-        (Some(metrics), Some(shot_path), rendered_applied)
-    };
+    let (dom_metrics, screenshot_path, rendered_profile, mut defects, applied_set, evaluated) =
+        if request.static_only {
+            let profile = request.profile.resolve(None);
+            let (static_defects, static_applied) =
+                collect_static_defects(&request.target, catalog, profile)?;
+            let evaluated = !static_applied.is_empty();
+            (
+                None,
+                None,
+                profile,
+                static_defects,
+                static_applied,
+                evaluated,
+            )
+        } else {
+            let (mut metrics, shot_path) = render_target_and_save(&request)?;
+            let profile = request.profile.resolve(Some(&metrics));
+            let (mut defects, mut applied_set) =
+                collect_static_defects(&request.target, catalog, profile)?;
+            let (dom_defects, dom_applied) = evaluate_dom(&mut metrics, catalog, profile);
+            defects.extend(dom_defects);
+            let rendered_applied = !dom_applied.is_empty();
+            applied_set.extend(dom_applied);
+            (
+                Some(metrics),
+                Some(shot_path),
+                profile,
+                defects,
+                applied_set,
+                rendered_applied,
+            )
+        };
 
     let compare = match (&request.compare, &screenshot_path) {
         (Some(before), Some(after)) => Some(compare_pngs(before, Path::new(after))?),
@@ -65,7 +85,7 @@ pub(crate) fn inspect_visual_target(request: LookRequest) -> Result<LookReport> 
 
     let checklist = request
         .checklist
-        .then(|| build_checklist(dom_metrics.as_ref(), catalog));
+        .then(|| build_checklist(rendered_profile, catalog));
 
     sort_defects(&mut defects);
     let summary = summarize_defects(
@@ -88,6 +108,7 @@ pub(crate) fn inspect_visual_target(request: LookRequest) -> Result<LookReport> 
         target: request.target,
         viewport: request.viewport.to_string(),
         theme: request.theme,
+        profile: rendered_profile,
         screenshot_path,
         dom_metrics,
         probe_errors,
@@ -109,6 +130,7 @@ pub(crate) fn inspect_visual_target(request: LookRequest) -> Result<LookReport> 
 fn collect_static_defects(
     target: &str,
     catalog: &RuleCatalog,
+    profile: Profile,
 ) -> Result<(Vec<VisualDefect>, BTreeSet<FindingId>)> {
     if is_http_url(target) {
         return Ok((Vec::new(), BTreeSet::new()));
@@ -127,7 +149,7 @@ fn collect_static_defects(
     };
     let source = fs::read_to_string(path)
         .with_context(|| format!("xpv look failed to read source file {}", path.display()))?;
-    Ok(evaluate_ast_facts(lower(path, &source), catalog))
+    Ok(evaluate_ast_facts(lower(path, &source), catalog, profile))
 }
 
 fn render_target_and_save(request: &LookRequest) -> Result<(DomMetrics, String)> {
@@ -166,16 +188,7 @@ fn render_target_and_save(request: &LookRequest) -> Result<(DomMetrics, String)>
 }
 
 /// Checklist rules a reviewer should still answer by eye, most severe first.
-fn build_checklist(dom_metrics: Option<&DomMetrics>, catalog: &RuleCatalog) -> Vec<ChecklistItem> {
-    let profile = dom_metrics.map_or(Profile::Publication, |m| {
-        if m.table_count > 0 && m.svg_count == 0 && m.canvas_count == 0 {
-            Profile::Table
-        } else if m.figures.len().max(m.view_count) >= 2 {
-            Profile::Dashboard
-        } else {
-            Profile::Publication
-        }
-    });
+fn build_checklist(profile: Profile, catalog: &RuleCatalog) -> Vec<ChecklistItem> {
     let mut rules: Vec<_> = catalog
         .filter_rules(RuleFilter {
             profile: Some(profile),

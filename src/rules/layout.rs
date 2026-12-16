@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::measurements::{ChartContext, overlap_ratio};
+use super::measurements::{ChartContext, has_title_unit, is_temporal_label, overlap_ratio};
 use super::outcome::{Outcome, PageCollector, Violation};
 use crate::color::{
     SrgbColor, WCAG_AA_LARGE, WCAG_AA_NORMAL, blend_over, contrast_ratio, oklab_distance,
@@ -16,8 +16,21 @@ use crate::facts::{DomView, has_source_note};
 use crate::ir::{AxisDim, Contrast, Deg, FigureKind, MarkKind, Px, Ratio, RuleSource, ScaleKind};
 use crate::probe_metrics::{ChartFacts, MeasuredText, PageRect, VirtualText};
 
-pub(super) fn horizontal_overflow(_dom: &DomView<'_>, _collector: &mut PageCollector<'_, '_>) {
-    // Implemented with viewport-overflow measurement in Slice 2.
+pub(super) fn horizontal_overflow(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
+    let vw = dom.metrics.viewport_width;
+    let sw = dom.metrics.scroll_width;
+    if vw == 0 {
+        return;
+    }
+    let outcome = if sw > vw.saturating_add(1) {
+        Outcome::fail(format!(
+            "page scroll width {sw}px exceeds {vw}px viewport by {}px",
+            sw - vw
+        ))
+    } else {
+        Outcome::Pass
+    };
+    out.record(None, "document", outcome);
 }
 
 static IDENTIFIER_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -221,7 +234,31 @@ pub(super) fn missing_labels(ctx: &ChartContext<'_>) -> Outcome {
             .iter()
             .any(|a| a.dim == dim && a.title.as_deref().is_some_and(|t| !t.trim().is_empty()))
     };
-    match (titled(AxisDim::X), titled(AxisDim::Y)) {
+    let temporal_x = ctx.facts.axes.iter().any(|a| {
+        if a.dim != AxisDim::X {
+            return false;
+        }
+        if a.scale == ScaleKind::Time {
+            return true;
+        }
+        let non_empty: Vec<&str> = a
+            .labels
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let temporal_hits = non_empty
+            .iter()
+            .filter(|label| is_temporal_label(label))
+            .count();
+        temporal_hits >= 1 && temporal_hits * 2 >= non_empty.len()
+    });
+    let title_names_unit = ctx.facts.title.as_deref().is_some_and(has_title_unit)
+        || ctx.figure.caption.as_deref().is_some_and(has_title_unit);
+    let x_ok = titled(AxisDim::X) || temporal_x;
+    let y_ok = titled(AxisDim::Y) || title_names_unit;
+    match (x_ok, y_ok) {
         (false, false) => Outcome::fail("x and y axes have no titles"),
         (false, true) => Outcome::fail("x axis has no title"),
         (true, false) => Outcome::fail("y axis has no title"),
@@ -400,19 +437,64 @@ pub(super) fn rotated_ticks(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) 
 }
 
 pub(super) fn clipped_text(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
-    for item in dom.texts.iter() {
-        let outcome = if let Some(overflow) = clipped_overflow_px(item) {
-            Outcome::fail(format!(
-                "text \"{}\" is cut off by {overflow:.0}px",
-                item.text
-            ))
-        } else if item.figure.is_some() && item.clip.is_some() {
-            Outcome::Pass
-        } else {
-            Outcome::NotApplicable
-        };
-        out.record(item.figure, &item.selector, outcome);
+    // Group clipped DOM text runs by enclosing clipping container + vertical line bucket so
+    // multi-node headings (e.g. `<h2>{title} ({unit}) {date}</h2>`) emit one defect per element.
+    struct ClippedGroup<'a> {
+        figure: Option<usize>,
+        selector: &'a str,
+        max_overflow: f64,
+        fragments: Vec<&'a str>,
     }
+
+    let mut groups: BTreeMap<(Option<usize>, [i64; 4], i64), ClippedGroup<'_>> = BTreeMap::new();
+    for item in dom.texts.iter() {
+        if let Some(overflow) = clipped_overflow_px(item) {
+            let clip = item.clip.expect("clipped_overflow_px requires clip");
+            let key = (
+                item.figure,
+                [
+                    quantize_px(clip.x),
+                    quantize_px(clip.y),
+                    quantize_px(clip.width),
+                    quantize_px(clip.height),
+                ],
+                quantize_px(item.y / 6.0),
+            );
+            let entry = groups.entry(key).or_insert_with(|| ClippedGroup {
+                figure: item.figure,
+                selector: &item.selector,
+                max_overflow: overflow,
+                fragments: Vec::new(),
+            });
+            if overflow > entry.max_overflow {
+                entry.max_overflow = overflow;
+            }
+            if !entry.fragments.contains(&item.text.as_str()) {
+                entry.fragments.push(&item.text);
+            }
+        } else if item.figure.is_some() && item.clip.is_some() {
+            out.record(item.figure, &item.selector, Outcome::Pass);
+        }
+    }
+
+    for group in groups.into_values() {
+        let joined = group.fragments.join(" ");
+        let preview: String = joined.chars().take(80).collect();
+        out.record(
+            group.figure,
+            group.selector,
+            Outcome::fail(format!(
+                "text \"{preview}\" is cut off by {:.0}px",
+                group.max_overflow
+            )),
+        );
+    }
+}
+
+fn quantize_px(value: f64) -> i64 {
+    format!("{:.0}", value.clamp(-1e9, 1e9))
+        .parse()
+        .unwrap_or(0)
 }
 
 fn clipped_overflow_px(item: &MeasuredText) -> Option<f64> {
@@ -599,7 +681,7 @@ mod tests {
     use serde_json::json;
 
     use super::{Outcome, clipped_overflow_px, missing_labels, poor_banking};
-    use crate::catalog::RuleCatalog;
+    use crate::catalog::{Profile, RuleCatalog};
     use crate::ir::{FindingId, RuleSource};
     use crate::rules::evaluate_dom;
     use crate::rules::tests::{Verdict, chart, chart_metrics};
@@ -617,7 +699,7 @@ mod tests {
             let label = json!({"text":"ABCDEFGHIJK", "font_size_px":size, "color":color});
             let mut metrics =
                 chart_metrics(json!({"background": background, "virtual_texts":[label,label]}));
-            let (defects, applied) = evaluate_dom(&mut metrics, catalog);
+            let (defects, applied) = evaluate_dom(&mut metrics, catalog, Profile::Publication);
             assert!(applied.contains(&FindingId::LowContrast), "{case}");
             assert!(!applied.contains(&FindingId::AllCapsText), "{case}");
             let contrast = defects
@@ -644,7 +726,7 @@ mod tests {
                 })
                 .collect();
             let mut metrics = chart_metrics(json!({"background":"#fff", "virtual_texts":labels}));
-            let (defects, _) = evaluate_dom(&mut metrics, catalog);
+            let (defects, _) = evaluate_dom(&mut metrics, catalog, Profile::Publication);
             let pairs = defects
                 .iter()
                 .filter(|d| d.rule_id == FindingId::LabelCollision)
@@ -718,6 +800,105 @@ mod tests {
                 "clip":{"x":0,"y":0,"width":80,"height":20}
             })).expect(case);
             assert_eq!(clipped_overflow_px(&item), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn missing_labels_exempts_temporal_x_and_title_unit() {
+        for (case, facts, expected) in [
+            (
+                "powerview timestamp x and unit in title",
+                json!({
+                    "title": "Day-Ahead Price Germany (EUR/MWh)",
+                    "axes": [
+                        {"dim": "x", "scale": "band", "labels": ["12-15 13:00", "12-16 00:00", "12-16 12:00"]},
+                        {"dim": "y", "scale": "linear"}
+                    ]
+                }),
+                Verdict::Pass,
+            ),
+            (
+                "mobile narrow single timestamp tick and unit in title",
+                json!({
+                    "title": "Day-Ahead Price Germany (EUR/MWh)",
+                    "axes": [
+                        {"dim": "x", "scale": "band", "labels": ["12-15 14:00"]},
+                        {"dim": "y", "scale": "linear"}
+                    ]
+                }),
+                Verdict::Pass,
+            ),
+            (
+                "time scale x without title unit still requires y title",
+                json!({
+                    "title": "Day-Ahead Price Germany",
+                    "axes": [
+                        {"dim": "x", "scale": "time"},
+                        {"dim": "y", "scale": "linear"}
+                    ]
+                }),
+                Verdict::Fail,
+            ),
+            (
+                "non-temporal x with title unit still requires x title",
+                json!({
+                    "title": "Output by Plant (MW)",
+                    "axes": [
+                        {"dim": "x", "scale": "band", "labels": ["Alpha", "Beta", "Gamma"]},
+                        {"dim": "y", "scale": "linear"}
+                    ]
+                }),
+                Verdict::Fail,
+            ),
+        ] {
+            assert_eq!(
+                Verdict::from(chart(facts, missing_labels)),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_text_deduplicates_per_heading_container() {
+        let catalog = RuleCatalog::load_embedded().expect("embedded catalog");
+        let mut metrics = chart_metrics(json!({}));
+        metrics.text_items = serde_json::from_value(json!([
+            {"text":"Wind Power Germany","selector":"h2","font_size_px":14,"color":"#000","background":"#fff","rotation_deg":0,"is_svg":false,"x":10,"y":12,"width":160,"height":18,"clip":{"x":10,"y":12,"width":100,"height":18}},
+            {"text":"(","selector":"h2","font_size_px":14,"color":"#000","background":"#fff","rotation_deg":0,"is_svg":false,"x":170,"y":12,"width":6,"height":18,"clip":{"x":10,"y":12,"width":100,"height":18}},
+            {"text":"MW","selector":"h2","font_size_px":14,"color":"#000","background":"#fff","rotation_deg":0,"is_svg":false,"x":176,"y":12,"width":24,"height":18,"clip":{"x":10,"y":12,"width":100,"height":18}},
+            {"text":")","selector":"h2","font_size_px":14,"color":"#000","background":"#fff","rotation_deg":0,"is_svg":false,"x":200,"y":12,"width":6,"height":18,"clip":{"x":10,"y":12,"width":100,"height":18}}
+        ])).expect("clipped heading runs");
+        let (defects, _) = evaluate_dom(&mut metrics, catalog, Profile::Dashboard);
+        let hits: Vec<_> = defects
+            .iter()
+            .filter(|d| d.rule_id == FindingId::ClippedText)
+            .collect();
+        assert_eq!(
+            hits.len(),
+            1,
+            "sibling text runs in one clipped heading collapse to one hit: {hits:?}"
+        );
+        assert!(hits[0].measured.contains("96px"), "{hits:?}");
+    }
+
+    #[test]
+    fn horizontal_overflow_boundaries() {
+        let catalog = RuleCatalog::load_embedded().expect("embedded catalog");
+        for (vw, sw, expected) in [(390, 390, 0), (390, 391, 0), (390, 420, 1)] {
+            let mut metrics = chart_metrics(json!({}));
+            metrics.viewport_width = vw;
+            metrics.scroll_width = sw;
+            let (defects, applied) = evaluate_dom(&mut metrics, catalog, Profile::Dashboard);
+            assert!(
+                applied.contains(&FindingId::HorizontalOverflow),
+                "vw={vw} sw={sw}"
+            );
+            let count = defects
+                .iter()
+                .filter(|d| d.rule_id == FindingId::HorizontalOverflow)
+                .count();
+            assert_eq!(count, expected, "vw={vw} sw={sw}");
         }
     }
 }
