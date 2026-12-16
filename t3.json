@@ -10,6 +10,12 @@
       "name": "Full CI",
       "command": "hk check --all --profile ci",
       "icon": "test"
+    },
+    {
+      "name": "Clean target",
+      "command": "cargo clean",
+      "icon": "configure",
+      "runOnSettle": true
     }
   ]
 }
