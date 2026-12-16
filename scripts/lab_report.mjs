@@ -38,7 +38,7 @@ function isExecutableFile(candidate) {
   }
 }
 
-/** Resolves the Chrome binary from XPV_CHROME, PATH, or mise chrome-for-testing fallback. */
+/** Resolves the Chrome binary from XPV_CHROME or PATH (mise.toml declares chrome-for-testing on Linux). */
 function resolveChromeBinary() {
   if (process.env.XPV_CHROME?.trim()) return process.env.XPV_CHROME.trim();
   const pathDirs = (process.env.PATH || "").split(delimiter).filter(Boolean);
@@ -48,9 +48,6 @@ function resolveChromeBinary() {
       if (isExecutableFile(full)) return full;
     }
   }
-  const miseData = process.env.MISE_DATA_DIR || join(homedir(), ".local/share/mise");
-  const miseChrome = join(miseData, "installs/http-chrome-for-testing/latest/chrome-linux64/chrome");
-  if (isExecutableFile(miseChrome)) return miseChrome;
   return "chrome";
 }
 

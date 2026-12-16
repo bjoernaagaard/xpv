@@ -13,6 +13,7 @@ node = "26.15.0"
 ruff = "0.17.7"
 ty = "1.4.0"
 uv = "0.13.15"
+"http:chrome-for-testing" = { version = "160.0.8195.19", os = ["linux"], url = "https://storage.googleapis.com/chrome-for-testing-public/{{ version }}/linux64/chrome-linux64.zip", version_list_url = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json", version_json_path = ".channels.Stable.version", bin_path = "chrome-linux64" }
 
 [tasks.lint]
 description = "Run all hk CI checks across the repository"
@@ -73,12 +74,6 @@ grep -q 'color_check' <<< "$mcp_out"
 description = "Build the Fumadocs documentation site into website/out/"
 run = """
 set -euo pipefail
-if [ -z "${XPV_CHROME:-}" ] && ! command -v chrome >/dev/null 2>&1; then
-  CHROME_CANDIDATE="${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs/http-chrome-for-testing/latest/chrome-linux64/chrome"
-  if [ -x "$CHROME_CANDIDATE" ]; then
-    export XPV_CHROME="$CHROME_CANDIDATE"
-  fi
-fi
 cd website
 npm ci
 npm run build
@@ -93,12 +88,6 @@ if [ -z "${XPV_BIN:-}" ] && [ -z "${CI:-}" ] && [ "${XPV_SKIP_BUILD:-0}" != "1" 
   cargo build --quiet --bin xpv
 fi
 [ -x "$BIN" ] || { echo "Missing xpv binary: $BIN" >&2; exit 1; }
-if [ -z "${XPV_CHROME:-}" ] && ! command -v chrome >/dev/null 2>&1; then
-  CHROME_CANDIDATE="${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs/http-chrome-for-testing/latest/chrome-linux64/chrome"
-  if [ -x "$CHROME_CANDIDATE" ]; then
-    export XPV_CHROME="$CHROME_CANDIDATE"
-  fi
-fi
 uv run --script scripts/fidelity.py "$@"
 """
 

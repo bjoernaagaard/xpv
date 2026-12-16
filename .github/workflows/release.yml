@@ -34,7 +34,7 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           python3 - <<'PYTHON' >> "$GITHUB_OUTPUT"
-          import json, os, subprocess, sys, tomllib
+          import os, subprocess, sys, tomllib
           from pathlib import Path
 
           cargo_version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
@@ -45,19 +45,6 @@ jobs:
                   f"::error title=Dynamic version required::pyproject.toml must declare dynamic version from Cargo.toml (dynamic={pyproject_dynamic!r})",
                   file=sys.stderr,
               )
-              sys.exit(1)
-
-          plugin_version = json.loads(Path(".claude-plugin/plugin.json").read_text())["version"]
-          if plugin_version != cargo_version:
-              print(f"::error title=Version mismatch::.claude-plugin/plugin.json ({plugin_version}) != Cargo.toml ({cargo_version})", file=sys.stderr)
-              sys.exit(1)
-
-          mcp_server = json.loads(Path("mcp.json").read_text())["mcpServers"]["xpv"]
-
-          launch = [mcp_server.get("command"), *mcp_server.get("args", [])]
-          expected_launch = ["uvx", "--python", ">=3.10", "xpv@latest", "mcp"]
-          if launch != expected_launch:
-              print(f"::error title=MCP launch mismatch::mcp.json launches {launch}, expected {expected_launch}", file=sys.stderr)
               sys.exit(1)
 
           tag = f"v{cargo_version}"

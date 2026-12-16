@@ -32,31 +32,20 @@ steps {
   }
   ["version_parity"] {
     profiles = List("ci")
-    glob = List("Cargo.toml", "pyproject.toml", ".claude-plugin/plugin.json", "mcp.json")
+    glob = List("Cargo.toml", "pyproject.toml")
     check = new CommandSpec {
       command = new Command {
         argv = List(
           "python3",
           "-c",
           """
-          import json, sys, tomllib
+          import sys, tomllib
           from pathlib import Path
 
-          cargo = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
           project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
           dynamic = project.get("dynamic", [])
           if "version" in project or "version" not in dynamic:
               sys.exit(f"pyproject.toml must declare dynamic version from Cargo.toml (dynamic={dynamic!r})")
-
-          plugin = json.loads(Path(".claude-plugin/plugin.json").read_text())["version"]
-          if plugin != cargo:
-              sys.exit(f"version mismatch: .claude-plugin/plugin.json ({plugin}) != Cargo.toml ({cargo})")
-
-          mcp = json.loads(Path("mcp.json").read_text())["mcpServers"]["xpv"]
-          launch = [mcp.get("command"), *mcp.get("args", [])]
-          expected = ["uvx", "--python", ">=3.10", "xpv@latest", "mcp"]
-          if launch != expected:
-              sys.exit(f"mcp.json launch mismatch: {launch} != {expected}")
           """
         )
       }

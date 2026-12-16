@@ -1,4 +1,4 @@
-// Gap: enforces uvx xpv@latest launch strings, mcp.json args, and live PyPI/HTML version badge parity across docs; no off-the-shelf tool checks CLI launch conventions plus rendered docs badges.
+// Gap: enforces uvx xpv@latest launch strings and live PyPI/HTML version badge parity across docs; no off-the-shelf tool checks CLI launch conventions plus rendered docs badges.
 // Upstream: https://github.com/renovatebot/renovate
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -18,7 +18,7 @@ export function packageVersion() {
 }
 
 function checkLaunches() {
-  const files = run('git', ['ls-files', '-z', 'README.md', 'skills/**/*.md', 'website/**/*.md', 'website/**/*.mdx']).split('\0');
+  const files = run('git', ['ls-files', '-z', 'README.md', 'website/**/*.md', 'website/**/*.mdx']).split('\0');
   for (const file of files.filter(Boolean)) {
     const lines = readFileSync(resolve(root, file), 'utf8').split('\n');
     for (const [i, line] of lines.entries()) {
@@ -27,9 +27,6 @@ function checkLaunches() {
       }
     }
   }
-  const server = JSON.parse(readFileSync(resolve(root, 'mcp.json'), 'utf8')).mcpServers[tool];
-  assert.equal(server.command, 'uvx');
-  assert.deepEqual(server.args, ['--python', '>=3.10', tool + '@latest', 'mcp']);
 }
 
 function checkPage(html, path, version) {
