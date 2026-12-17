@@ -1,0 +1,31 @@
+amends "pkl:test"
+
+import "pkl:yaml"
+import "hk:/Builtins.pkl"
+import "hk.pkl"
+
+// No self-hosted runners. The pre-push hook runs the full gate; a forge workflow may return only on hosted runners.
+local parser = new yaml.Parser { useMapping = true }
+local workflows = read*(".github/workflows/*.y*ml")
+local contract = hk.steps["ci_contract"]
+local ciSteps = hk.steps.toMap().filter((_, step) -> step.profiles?.toList()?.contains("ci") ?? false)
+
+facts {
+  ["gate runs on push"] {
+    hk.steps["jactionlint"] == Builtins.jactionlint
+    hk.hooks["pre-commit"].steps["ci_contract"] == contract
+    hk.hooks["pre-push"].steps["ci_contract"] == contract
+    ciSteps.length > 0
+    ciSteps.every((name, _) -> hk.hooks["pre-push"].steps[name].profiles == null)
+    contract.glob == null && contract.profiles == null && !contract.allow_failure
+    contract.check.effect == "read" && contract.fix == null
+    contract.check.command.argv == List("pkl", "test", "--external-module-reader", "hk=hk read", "ci-contract.pkl")
+  }
+  for (path, file in workflows) {
+    for (name, job in parser.parse(file.text)["jobs"]) {
+      ["\(path) / \(name)"] {
+        let (runsOn = job.getOrNull("runs-on")) !(if (runsOn is Listing) runsOn.toList() else List(runsOn)).contains("self-hosted")
+      }
+    }
+  }
+}

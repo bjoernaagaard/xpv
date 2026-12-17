@@ -9,48 +9,33 @@ Run every step from a clean checkout of `main` at the release commit. Set `VERSI
 ```sh
 git fetch origin && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
 test -z "$(git ls-remote --tags origin "refs/tags/v$VERSION")"   # bump Cargo.toml first if the tag exists
-hk check --all --profile ci && hk check --all --profile release   # full gate plus cargo deny
+hk check --all --profile ci                                        # full gate on the release commit
 cargo nextest run --test smoke --release                           # smoke-test the stripped release binary
 npm ci --prefix website && node website/scripts/check-version.mjs --live   # public docs serve the previous release
 ```
 
 The live check replaces the old weekly `verify-live` schedule. Run it by hand before each release.
 
-## 2. Build wheels
+## 2. Build and smoke-test the wheels (each host)
 
-On `vps`, cross-compile the 4 Linux wheels with zig and build the sdist:
+The `release` profile runs `cargo_deny`, `release_dist` and `release_smoke`. It does not rerun the `ci` suite, so cut it from an already-green commit.
+
+On `vps`, it cross-compiles the 4 Linux wheels with zig and builds the sdist into `dist/`. It clears `CARGO_BUILD_RUSTFLAGS` and the `x86_64`/`aarch64` GNU `CARGO_TARGET_*_RUSTFLAGS`, so the global `mold` flags do not conflict with `cargo-zigbuild`. `sccache` stays on.
 
 ```sh
-for target in x86_64-unknown-linux-gnu:2014 aarch64-unknown-linux-gnu:2014 \
-              x86_64-unknown-linux-musl:musllinux_1_2 aarch64-unknown-linux-musl:musllinux_1_2; do
-  rustup target add "${target%%:*}"
-  uvx --from maturin==1.16.0 --with ziglang==0.17.1 maturin build --release --zig \
-    --target "${target%%:*}" --manylinux "${target##*:}" --out dist
-done
-uvx --from maturin==1.16.0 maturin sdist --out dist
+hk check --all --profile release
 ```
 
-On `mini`, build the macOS arm64 wheel. Only a Mac can build and smoke-test it:
+On `mini`, the same command builds the macOS arm64 wheel (`MACOSX_DEPLOYMENT_TARGET=11.0`). Only a Mac can build and smoke-test it. Copy it to `vps`:
 
 ```sh
-MACOSX_DEPLOYMENT_TARGET=11.0 uvx --from maturin==1.16.0 maturin build --release --out dist
+hk check --all --profile release
 scp dist/xpv-"$VERSION"-*macosx*.whl vps:"$PWD"/dist/
 ```
 
-## 3. Smoke-test the native wheel (each host)
+`release_smoke` installs the host-native wheel into an isolated throwaway `uv` venv, then runs `xpv commands`, `xpv rules non-zero-baseline` and MCP `server/discover` plus `tools/list`. The output must contain `2026-07-28`, `color_check` and `look_inspect`.
 
-Run this on each host against its native wheel. The last command must print `2026-07-28`, `color_check` and `look_inspect`:
-
-```sh
-wheel=$(ls dist/xpv-"$VERSION"-*manylinux*x86_64.whl)   # on mini: dist/xpv-"$VERSION"-*macosx*arm64.whl
-uv run --isolated --no-project --with "$wheel" -- xpv commands --format json >/dev/null
-uv run --isolated --no-project --with "$wheel" -- xpv rules non-zero-baseline --format json >/dev/null
-meta='{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"release-smoke","version":"1.0"},"io.modelcontextprotocol/clientCapabilities":{}}'
-printf '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":%s}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":%s}}\n' "$meta" "$meta" \
-  | uv run --isolated --no-project --with "$wheel" -- xpv mcp | grep -o 'look_inspect\|color_check\|2026-07-28' | sort -u
-```
-
-## 4. Publish to PyPI (vps)
+## 3. Publish to PyPI (vps)
 
 `dist/` must hold 5 wheels and `xpv-$VERSION.tar.gz`. Take `UV_PUBLISH_TOKEN` from Bitwarden.
 
@@ -61,7 +46,7 @@ uv publish 'dist/*'
 
 Never republish a version. If a later step fails, repair it at this revision.
 
-## 5. Promote production docs (vps)
+## 4. Promote production docs (vps)
 
 Production docs follow PyPI publication. Take `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from Bitwarden.
 
@@ -72,7 +57,7 @@ npm ci --prefix website && npm run build --prefix website
 node website/scripts/check-version.mjs --live --release
 ```
 
-## 6. Tag and publish the GitCafe release
+## 5. Tag and publish the GitCafe release
 
 ```sh
 previous=$(git describe --tags --abbrev=0 "$REV^")
@@ -80,4 +65,4 @@ git log --no-merges --format='- %s (%h)' "$previous..$REV" \
   | cafe release create "v$VERSION" --target "$REV" --title "v$VERSION" --notes-file -
 ```
 
-The release is complete once the tag exists. If docs promotion failed, rerun step 5 at `$REV` before tagging.
+The release is complete once the tag exists. If docs promotion failed, rerun step 4 at `$REV` before tagging.

@@ -8,11 +8,12 @@ steps {
   ["cargo_fmt"] = Builtins.cargo_fmt
   ["tombi"] = Builtins.tombi
   ["jactionlint"] = Builtins.jactionlint
-  // No self-hosted runners exist: fail any workflow job whose runs-on names self-hosted.
-  ["no_self_hosted_runners"] {
-    glob = List(".github/workflows/*.yml", ".github/workflows/*.yaml")
+  // ci-contract.pkl: pre-push gates on the ci profile, jactionlint is wired, no workflow job targets self-hosted.
+  ["ci_contract"] {
     check = new CommandSpec {
-      command = #"rg --no-config -U -n '^\s*runs-on:\s*(\[[^\]\n]*\bself-hosted\b|self-hosted\b|\n(\s*-[^\n]*\n)*?\s*-\s*self-hosted\b)' {{files}} && exit 1 || [ $? -eq 1 ]"#
+      command = new Command {
+        argv = List("pkl", "test", "--external-module-reader", "hk=hk read", "ci-contract.pkl")
+      }
       effect = "read"
     }
   }
@@ -165,12 +166,73 @@ steps {
       effect = "write"
     }
   }
+  // RELEASING.md: `hk check --all --profile release` builds dist/ on vps (Linux wheels, sdist) or mini (macOS wheel),
+  // then smoke-tests the host-native wheel. It never reruns the ci suite: cut it from an already-green commit.
+  ["release_dist"] {
+    profiles = List("release")
+    depends = "cargo_deny"
+    check = new CommandSpec {
+      command = new Script {
+        // cargo-zigbuild must own cross-linking: clear the global mold rustflags (~/.cargo/config.toml), keep sccache.
+        linux = """
+          set -eu
+          export CARGO_BUILD_RUSTFLAGS="" CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="" CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=""
+          rm -rf dist
+          for t in x86_64-unknown-linux-gnu:2014 aarch64-unknown-linux-gnu:2014 x86_64-unknown-linux-musl:musllinux_1_2 aarch64-unknown-linux-musl:musllinux_1_2; do
+            rustup target add "${t%%:*}"
+            uv run --no-project --isolated --with maturin==1.16.0 --with ziglang==0.17.1 --with patchelf==0.19.3.0 -- \
+              sh -c 'CARGO_ZIGBUILD_PYTHON_PATH="$(command -v python)" maturin build --release --zig --target "$1" --manylinux "$2" --out dist' sh "${t%%:*}" "${t#*:}"
+          done
+          uvx --from maturin==1.16.0 maturin sdist --out dist
+          """
+        macos = """
+          set -eu
+          rm -rf dist
+          MACOSX_DEPLOYMENT_TARGET=11.0 uvx --from maturin==1.16.0 maturin build --release --out dist
+          """
+      }
+      effect = "write"
+    }
+  }
+  ["release_smoke"] {
+    profiles = List("release")
+    depends = "release_dist"
+    check = new CommandSpec {
+      command = #"""
+        set -eu
+        venv="$(mktemp -d)"
+        trap 'rm -rf "$venv"' EXIT
+        uv venv -q "$venv"
+        uv pip install -q --python "$venv/bin/python" --no-index --find-links dist --no-deps xpv
+        bin="$venv/bin/xpv"
+        "$bin" commands --format json >/dev/null
+        "$bin" rules non-zero-baseline --format json >/dev/null
+        meta='{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"release-smoke","version":"1.0"},"io.modelcontextprotocol/clientCapabilities":{}}'
+        out=$(printf '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":%s}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":%s}}\n' "$meta" "$meta" | "$bin" mcp)
+        for want in 2026-07-28 look_inspect color_check; do
+          printf '%s' "$out" | grep -q "$want" || { echo "release smoke: MCP output lacks $want" >&2; exit 1; }
+        done
+        """#
+      effect = "read"
+    }
+  }
 }
 
 hooks {
+  ["pre-commit"] {
+    // Commits keep the fast default steps: ci and release steps stay off.
+    steps = module.steps.toMap().mapValues((_, step) ->
+      if (step.profiles?.toList()?.any((p) -> p == "ci" || p == "release") ?? false)
+        (step) { condition = "false" }
+      else
+        step
+    ).toMapping()
+  }
   ["pre-push"] {
-    // No forge CI: `git push` is the gate, so it runs every step regardless of profile.
-    steps = (module.steps.toMap().mapValues((_, step) -> (step) { profiles = null }).toMapping()) {
+    // No forge CI: `git push` is the gate, so it runs every ci step regardless of profile. Release steps stay opt-in.
+    steps = (module.steps.toMap().mapValues((_, step) ->
+      if (step.profiles?.toList()?.contains("release") ?? false) step else (step) { profiles = null }
+    ).toMapping()) {
       ["cargo_deny"] = (Builtins.cargo_deny) {
         glob = List("Cargo.toml", "Cargo.lock", "deny.toml")
         check = new CommandSpec {
