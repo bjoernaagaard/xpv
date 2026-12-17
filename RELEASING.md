@@ -9,7 +9,7 @@ Run every step from a clean checkout of `main` at the release commit. Set `VERSI
 ```sh
 git fetch origin && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
 test -z "$(git ls-remote --tags origin "refs/tags/v$VERSION")"   # bump Cargo.toml first if the tag exists
-hk check --all --profile ci                                        # full gate on the release commit
+hk check --all                                                     # full gate on the release commit
 cargo nextest run --test smoke --release                           # smoke-test the stripped release binary
 npm ci --prefix website && node website/scripts/check-version.mjs --live   # public docs serve the previous release
 ```

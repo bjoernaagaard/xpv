@@ -1,6 +1,9 @@
 amends "hk:/Config.pkl"
 import "hk:/Builtins.pkl"
 
+profiles = List("ci")
+jobs = 4
+
 local py_sources = List("scripts/**/*.py")
 local rust_inputs = List("**/*.rs", "src/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "catalog/**", ".config/nextest.toml")
 
@@ -55,40 +58,12 @@ steps {
   }
   ["ruff_check"] = (Builtins.ruff) {
     glob = py_sources
-    check = new CommandSpec {
-      command = new Command {
-        argv = List("ruff", "check", "--force-exclude", "{{files}}")
-      }
-      effect = "read"
-    }
-    check_diff = new CommandSpec {
-      command =
-        "ruff check --force-exclude --diff --exit-non-zero-on-fix {{ files }} && ruff check --force-exclude {{ files }}"
-      effect = "read"
-    }
-    fix = new CommandSpec {
-      command = new Command {
-        argv = List("ruff", "check", "--force-exclude", "--fix", "{{files}}")
-      }
-      effect = "write"
-    }
+    check { effect = "read" }
+    check_diff { effect = "read" }
   }
   ["ruff_format"] = (Builtins.ruff_format) {
     glob = py_sources
     depends = "ruff_check"
-    check = new CommandSpec {
-      command = new Command {
-        argv = List("ruff", "format", "--quiet", "--force-exclude", "--check", "--diff", "{{files}}")
-      }
-      effect = "read"
-    }
-    check_diff = null
-    fix = new CommandSpec {
-      command = new Command {
-        argv = List("ruff", "format", "--quiet", "--force-exclude", "{{files}}")
-      }
-      effect = "write"
-    }
   }
   ["ty_check"] = (Builtins.ty) {
     glob = py_sources
@@ -99,18 +74,11 @@ steps {
   }
   ["cargo_clippy"] = (Builtins.cargo_clippy) {
     glob = rust_inputs
-    check = new CommandSpec {
-      command = "cargo clippy --all-targets --all-features -- -D warnings"
-      effect = "write"
-    }
+    check { command = "cargo clippy --all-targets --all-features -- -D warnings" }
     fix = null
   }
   ["cargo_deny"] = (Builtins.cargo_deny) {
-    profiles = List("release")
-    check = new CommandSpec {
-      command = "cargo deny check"
-      effect = "read"
-    }
+    profile_condition = "profile('ci') or profile('release')"
   }
   ["cargo_doc"] {
     profiles = List("ci")
@@ -219,27 +187,25 @@ steps {
 }
 
 hooks {
+  ["check"] {
+    steps = module.steps.toMap().mapValues((name, step) ->
+      if (name == "cargo_deny" || (step.profiles?.toList()?.contains("release") ?? false))
+        step
+      else
+        (step) { profiles = (step.profiles?.toList() ?? List()) + List("!release") }
+    ).toMapping()
+  }
   ["pre-commit"] {
     // Commits keep the fast default steps: ci and release steps stay off.
     steps = module.steps.toMap().mapValues((_, step) ->
-      if (step.profiles?.toList()?.any((p) -> p == "ci" || p == "release") ?? false)
+      if (step.profiles != null || step.profile_condition != null)
         (step) { condition = "false" }
       else
         step
     ).toMapping()
   }
   ["pre-push"] {
-    // No forge CI: `git push` is the gate, so it runs every ci step regardless of profile. Release steps stay opt-in.
-    steps = (module.steps.toMap().mapValues((_, step) ->
-      if (step.profiles?.toList()?.contains("release") ?? false) step else (step) { profiles = null }
-    ).toMapping()) {
-      ["cargo_deny"] = (Builtins.cargo_deny) {
-        glob = List("Cargo.toml", "Cargo.lock", "deny.toml")
-        check = new CommandSpec {
-          command = "cargo deny check"
-          effect = "read"
-        }
-      }
+    steps = (module.steps) {
       ["xpd_audit"] = new Step {
         glob = py_sources
         clean_git_env = true
