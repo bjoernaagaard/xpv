@@ -7,7 +7,7 @@
       "icon": "lint"
     },
     {
-      "name": "Full CI",
+      "name": "Full gate",
       "command": "hk check --all --profile ci",
       "icon": "test"
     },

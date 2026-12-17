@@ -8,6 +8,14 @@ steps {
   ["cargo_fmt"] = Builtins.cargo_fmt
   ["tombi"] = Builtins.tombi
   ["jactionlint"] = Builtins.jactionlint
+  // No self-hosted runners exist: fail any workflow job whose runs-on names self-hosted.
+  ["no_self_hosted_runners"] {
+    glob = List(".github/workflows/*.yml", ".github/workflows/*.yaml")
+    check = new CommandSpec {
+      command = #"rg --no-config -U -n '^\s*runs-on:\s*(\[[^\]\n]*\bself-hosted\b|self-hosted\b|\n(\s*-[^\n]*\n)*?\s*-\s*self-hosted\b)' {{files}} && exit 1 || [ $? -eq 1 ]"#
+      effect = "read"
+    }
+  }
   ["bespoke-script-header"] {
     glob = List("website/scripts/**")
     check = new CommandSpec {
@@ -139,6 +147,15 @@ steps {
       effect = "write"
     }
   }
+  ["docs_build"] {
+    profiles = List("ci")
+    glob = List("website/**", "catalog/**", "src/**", "Cargo.toml", "Cargo.lock", "README.md")
+    exclude = List("website/node_modules/**", "website/out/**", "website/.next/**")
+    check = new CommandSpec {
+      command = "npm ci --prefix website && npm run build --prefix website"
+      effect = "write"
+    }
+  }
   ["fidelity"] {
     profiles = List("ci")
     depends = "build"
@@ -152,7 +169,8 @@ steps {
 
 hooks {
   ["pre-push"] {
-    steps {
+    // No forge CI: `git push` is the gate, so it runs every step regardless of profile.
+    steps = (module.steps.toMap().mapValues((_, step) -> (step) { profiles = null }).toMapping()) {
       ["cargo_deny"] = (Builtins.cargo_deny) {
         glob = List("Cargo.toml", "Cargo.lock", "deny.toml")
         check = new CommandSpec {
@@ -160,18 +178,7 @@ hooks {
           effect = "read"
         }
       }
-      ["cargo_doc"] = (module.steps["cargo_doc"]) {
-        profiles = null
-        depends = List()
-      }
-      ["cargo_doctest"] = (module.steps["cargo_doctest"]) {
-        profiles = null
-      }
-      ["cargo_nextest"] = (module.steps["cargo_nextest"]) {
-        profiles = null
-        glob = rust_inputs
-      }
-      ["xpd_audit"] {
+      ["xpd_audit"] = new Step {
         glob = py_sources
         clean_git_env = true
         check = new CommandSpec {
