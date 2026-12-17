@@ -4,7 +4,7 @@ Use `uvx xpd@latest`, `uvx xpo@latest` and `uvx xpv@latest` for published tools,
 
 Fast check: `hk check --all`. Full gate: `hk check --all --profile ci`. The hk `pre-push` hook runs every step regardless of profile, so `git push` runs the full gate. There is no forge CI and there are no self-hosted runners. The `ci_contract` step (`ci-contract.pkl`) fails any workflow job that targets one.
 
-Release profile: `hk check --all --profile release` builds `dist/` and smoke-tests the native wheel (see RELEASING.md). `.buildkite/pipeline.yml` only delegates to `hk`.
+Release profile: `hk check --all --profile release` builds `dist/` and smoke-tests the native wheel (see RELEASING.md). `.github/workflows/{ci,release}.yml` only delegate to `hk` (public mirror, hosted runners).
 
 Release by hand with [RELEASING.md](RELEASING.md): Linux wheels on `vps`, the macOS wheel on `mini`. Production docs follow PyPI publication. If promotion fails, rerun its step at the published revision, verify the public pages, then tag. Never republish a version.
 
