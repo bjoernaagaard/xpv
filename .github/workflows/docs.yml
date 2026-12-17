@@ -9,11 +9,9 @@ on:
       - Cargo.toml
       - Cargo.lock
       - README.md
-      - mise.toml
       - .github/workflows/docs.yml
       - .github/workflows/release.yml
       - .github/actions/promote-docs/**
-      - .github/actions/setup-mise/**
   push:
     branches: [main]
     paths: *inputs
@@ -39,13 +37,13 @@ jobs:
         with:
           clean: false
       - name: Configure environment
-        uses: ./.github/actions/setup-mise
-        with:
-          clean: "true"
+        run: |
+          git clean -fd
+          printf '%s\n' "$HOME/.cargo/bin" "$HOME/.local/bin" "${AQUA_ROOT_DIR:-$HOME/.local/share/aquaproj-aqua}/bin" "$HOME/.local/share/pnpm/bin" >> "$GITHUB_PATH"
       - name: Build Fumadocs site
-        run: mise run docs
-        env:
-          MISE_TASK_RUN_AUTO_INSTALL: "false"
+        run: |
+          npm ci --prefix website
+          npm run build --prefix website
       - name: Recover documentation at the published revision
         if: github.event_name == 'workflow_dispatch'
         uses: ./.github/actions/promote-docs
@@ -86,9 +84,7 @@ jobs:
           clean: false
           persist-credentials: false
       - name: Configure environment
-        uses: ./.github/actions/setup-mise
-        with:
-          export-env: "false"
+        run: printf '%s\n' "$HOME/.cargo/bin" "$HOME/.local/bin" "${AQUA_ROOT_DIR:-$HOME/.local/share/aquaproj-aqua}/bin" "$HOME/.local/share/pnpm/bin" >> "$GITHUB_PATH"
       - name: Compare public pages with uvx xpv@latest
         working-directory: website
         run: |

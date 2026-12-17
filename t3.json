@@ -3,7 +3,7 @@
   "scripts": [
     {
       "name": "Quick lint",
-      "command": "mise run lint",
+      "command": "hk check --all",
       "icon": "lint"
     },
     {

@@ -38,7 +38,7 @@ function isExecutableFile(candidate) {
   }
 }
 
-/** Resolves the Chrome binary from XPV_CHROME or PATH (mise.toml declares chrome-for-testing on Linux). */
+/** Resolves the Chrome binary from XPV_CHROME or PATH (for example Chrome for Testing). */
 function resolveChromeBinary() {
   if (process.env.XPV_CHROME?.trim()) return process.env.XPV_CHROME.trim();
   const pathDirs = (process.env.PATH || "").split(delimiter).filter(Boolean);
@@ -68,7 +68,7 @@ async function newestLabRun() {
   if (!res.ok || !text.trim()) throw new Error(`lab_report: ${BASE}/lab/manifest.json returned HTTP ${res.status} with ${text.length} bytes; is the lab being rebuilt?`);
   const manifest = JSON.parse(text);
   const live = new Set(manifest.cases.map((c) => c.path));
-  if (!existsSync(STATE)) throw new Error(`lab_report: state directory ${STATE} does not exist; run \`mise run lab\` first`);
+  if (!existsSync(STATE)) throw new Error(`lab_report: state directory ${STATE} does not exist; run \`cargo build --release --bin xpv && python3 scripts/lab.py\` first`);
   const runs = readdirSync(STATE).filter((d) => RUN_DIR_RE.test(d)).sort().reverse();
   let partial = null;
   for (const d of runs) {
@@ -83,7 +83,7 @@ async function newestLabRun() {
     console.error(`lab_report: no run covers all ${live.size} live lab pages; using partial run ${partial}`);
     return partial;
   }
-  throw new Error(`lab_report: no run with a "lab" key under ${STATE}; run \`mise run lab\` first`);
+  throw new Error(`lab_report: no run with a "lab" key under ${STATE}; run \`cargo build --release --bin xpv && python3 scripts/lab.py\` first`);
 }
 
 const RUN = opts.run ? resolve(opts.run) : await newestLabRun();

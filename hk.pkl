@@ -144,7 +144,7 @@ steps {
     depends = "build"
     clean_git_env = true
     check = new CommandSpec {
-      command = #"XPV_BIN="${CARGO_TARGET_DIR:-target}/debug/xpv" mise run fidelity"#
+      command = #"XPV_BIN="${CARGO_TARGET_DIR:-target}/debug/xpv" uv run --script scripts/fidelity.py"#
       effect = "write"
     }
   }

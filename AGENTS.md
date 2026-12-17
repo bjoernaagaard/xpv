@@ -1,12 +1,12 @@
 # Working in xpv
 
-Use `uvx xpd@latest`, `uvx xpo@latest` and `uvx xpv@latest` for published tools, including companion calls and MCP. To verify unreleased changes, use the checkout binary or staged wheel explicitly. Run `mise run docs` against the checkout.
+Use `uvx xpd@latest`, `uvx xpo@latest` and `uvx xpv@latest` for published tools, including companion calls and MCP. To verify unreleased changes, use the checkout binary or staged wheel explicitly. Build the docs against the checkout with `npm ci --prefix website && npm run build --prefix website`.
 
 Production docs follow PyPI publication. If promotion fails, dispatch Documentation at the exact published revision that contains the promotion guard, verify the public pages, then complete tagging. Do not retry publication or dispatch legacy workflows from older tags.
 
 ## Invariants
 
-Prior Art: headless Chromium, `maturin`, `clippy` and `hk` builtins. Mark any Bespoke script per ADR 0008 in `dynd/mise`.
+Prior Art: headless Chromium, `maturin`, `clippy` and `hk` builtins. Mark any Bespoke script per ADR 0008 in `dynd/fleet`.
 
 1. **Zero Duroxide, zero `llama-cpp-2`, zero unvendored C header dependencies.** `xpv` stays a single fast, stateless Rust binary cross-compilable with `maturin build --release --zig`.
 2. **Keep `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` green** before every commit.

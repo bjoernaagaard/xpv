@@ -22,13 +22,13 @@ jobs:
         with:
           clean: false
       - name: Configure environment
-        uses: ./.github/actions/setup-mise
-        with:
-          clean: "true"
+        run: |
+          git clean -fd
+          printf '%s\n' "$HOME/.cargo/bin" "$HOME/.local/bin" "${AQUA_ROOT_DIR:-$HOME/.local/share/aquaproj-aqua}/bin" "$HOME/.local/share/pnpm/bin" >> "$GITHUB_PATH"
       - name: Run hk CI suite
-        run: mise exec -- hk check --all --profile ci --no-fail-fast --github-annotations
+        run: hk check --all --profile ci --no-fail-fast --github-annotations
       # hk's nextest run smoke-tests the debug binary; repeat against the stripped release build.
       - name: Smoke-test release binary
-        run: mise run smoke --release
+        run: cargo nextest run --test smoke --release
       - name: Ensure clean worktree
         run: git diff --exit-code HEAD

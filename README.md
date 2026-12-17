@@ -30,4 +30,4 @@ The npm wrapper `@dynd/xpv` is retired and receives no further releases. Replace
 
 Run published tools with `uvx xpd@latest`, `uvx xpo@latest` and `uvx xpv@latest`. Use a checkout binary only to test unreleased changes.
 
-`mise run docs` builds the CLI from this checkout and verifies the exported site against Cargo. Run `node website/scripts/check-version.mjs --live` after installing the website dependencies to compare the public pages with the latest release. A push to main validates the candidate. Production documentation follows successful package publication.
+`npm ci --prefix website && npm run build --prefix website` builds the CLI from this checkout and verifies the exported site against Cargo. Run `node website/scripts/check-version.mjs --live` after installing the website dependencies to compare the public pages with the latest release. A push to main validates the candidate. Production documentation follows successful package publication.

@@ -109,19 +109,38 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - &setup-package
-        name: Install pinned packaging tools
-        run: |
-          mise trust --quiet
-          mise install --yes uv
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        name: Put fleet packaging tools on PATH
+        run: printf '%s\n' "$HOME/.cargo/bin" "$HOME/.local/bin" "${AQUA_ROOT_DIR:-$HOME/.local/share/aquaproj-aqua}/bin" "$HOME/.local/share/pnpm/bin" >> "$GITHUB_PATH"
       - name: Build Linux wheel
         env:
           RUST_TARGET: ${{ matrix.rust_target }}
           MANYLINUX: ${{ matrix.manylinux }}
-        run: mise run wheel-linux
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          export CARGO_ZIGBUILD_CACHE_DIR="$RUNNER_TEMP/zigbuild"
+          export CARGO_ZIGBUILD_PYTHON_PATH="$RUNNER_TEMP/maturin/bin/python"
+          rustup target add "$RUST_TARGET"
+          uv venv "$RUNNER_TEMP/maturin" --python /usr/bin/python3
+          uv pip install --python "$CARGO_ZIGBUILD_PYTHON_PATH" \
+            maturin==1.16.0 ziglang==0.17.1 patchelf==0.19.3.0
+          export PATH="$RUNNER_TEMP/maturin/bin:$PATH"
+          maturin build --target "$RUST_TARGET" --manylinux "$MANYLINUX" --release --out dist --zig
       - name: Smoke-test wheel
         if: matrix.smoke
-        run: mise run smoke-wheel
+        run: &smoke-wheel |
+          set -euo pipefail
+          shopt -s nullglob
+          set -- dist/*.whl
+          (( $# == 1 )) || { echo "Expected 1 wheel in dist/, found $#" >&2; exit 1; }
+          wheel="$1"
+          uv run --isolated --no-project --with "$wheel" -- xpv commands --format json >/dev/null
+          uv run --isolated --no-project --with "$wheel" -- xpv rules non-zero-baseline --format json >/dev/null
+          meta='{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"release-smoke","version":"1.0"},"io.modelcontextprotocol/clientCapabilities":{}}'
+          mcp_out=$(printf '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":%s}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":%s}}\n' "$meta" "$meta" | uv run --isolated --no-project --with "$wheel" -- xpv mcp)
+          grep -q '2026-07-28' <<< "$mcp_out"
+          grep -q 'look_inspect' <<< "$mcp_out"
+          grep -q 'color_check' <<< "$mcp_out"
       - &stage-package
         name: Stage package on GitCafe draft release
         if: needs.plan.outputs.publish == 'true'
@@ -143,9 +162,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - *setup-package
       - name: Build macOS wheel
-        run: mise run wheel-macos
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: CARGO_TARGET_DIR="${RUNNER_TEMP:?}/target" uvx --from maturin==1.16.0 maturin build --release --out dist
       - name: Smoke-test wheel
-        run: mise run smoke-wheel
+        run: *smoke-wheel
       - *stage-package
 
   sdist:
@@ -156,7 +177,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - *setup-package
       - name: Build sdist
-        run: mise run sdist
+        run: CARGO_TARGET_DIR="${RUNNER_TEMP:?}/target" uvx --from maturin==1.16.0 maturin sdist --out dist
       - *stage-package
 
   publish:
@@ -210,12 +231,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Configure a cache-free docs build
-        uses: ./.github/actions/setup-mise
+        run: printf '%s\n' "$HOME/.cargo/bin" "$HOME/.local/bin" "${AQUA_ROOT_DIR:-$HOME/.local/share/aquaproj-aqua}/bin" "$HOME/.local/share/pnpm/bin" >> "$GITHUB_PATH"
       - name: Build docs at the release revision
-        run: mise run docs
+        run: |
+          npm ci --prefix website
+          npm run build --prefix website
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/target
-          MISE_TASK_RUN_AUTO_INSTALL: "false"
       - name: Publish documentation for this release
         uses: ./.github/actions/promote-docs
         env:
