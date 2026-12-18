@@ -334,8 +334,10 @@ pub(super) fn zero_missing_ambiguity(ctx: &ChartContext<'_>) -> Outcome {
         .bars
         .iter()
         .filter(|b| {
-            b.value
-                .map_or(b.width > 2.0 && b.height < 0.5, |v| v == 0.0)
+            b.value.map_or(
+                (b.width > 2.0 && b.height < 0.5) || (b.height > 2.0 && b.width < 0.5),
+                |v| v == 0.0,
+            )
         })
         .count();
     if zero == 0 {

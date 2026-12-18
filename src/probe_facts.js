@@ -1,6 +1,6 @@
 // Per-evaluation adapters for the ChartFacts wire contract in probe_metrics.rs.
 const probeFacts = (() => {
-  const { views, canvasLogs, isTransparentColor } = window.__xpvProbeHook;
+  const { views, canvasLogs, isTransparentColor, matrixRotationDeg } = window.__xpvProbeHook;
 
   function xpvEmptyFacts() {
     return {
@@ -926,6 +926,8 @@ const probeFacts = (() => {
   function xpvEchartsFacts(root) {
     const inst = window.echarts?.getInstanceByDom?.(root);
     if (!inst) {
+      const svg = root.querySelector("svg");
+      if (svg) return xpvSvgChartFacts(svg);
       const fallback = xpvCanvasFactsFromLog(root.querySelector("canvas"));
       if (!fallback.background || isTransparentColor(fallback.background)) {
         fallback.background = effectiveBg(root);
@@ -1248,32 +1250,225 @@ const probeFacts = (() => {
     return out;
   }
 
-  function xpvCanvasFactsFromLog(canvas, { title = null, legend = null, panelRect } = {}) {
+  function xpvFactsFromGeometry(geom, { pageBg = null, title = null, legend = null, panelRect = null, emitVirtualTexts = true } = {}) {
     const facts = xpvEmptyFacts();
     facts.title = title;
     facts.legend = legend;
     if (panelRect?.width > 10 && panelRect.height > 10) facts.panels.push(panelRect);
-    const pageBg = canvas ? effectiveBg(canvas) : null;
-    const log = canvas ? canvasLogs.get(canvas) : null;
-    if (!log) {
-      facts.background = pageBg;
-      return facts;
-    }
-
-    const { cRect, strokes, fills, texts } = canvasPageGeometry(canvas, log);
-    recordCanvasTexts(facts, texts);
-    const panel = facts.panels[0] ?? inferCanvasPanel(strokes, cRect);
+    const { cRect, strokes, fills, texts, continuousColors = [] } = geom;
+    if (emitVirtualTexts) recordCanvasTexts(facts, texts);
+    else for (const t of texts) facts.texts.push(t.text);
+    const panel = facts.panels[0] ?? inferCanvasPanel(strokes, cRect, fills);
     if (panel) facts.panels = [panel];
     recordCanvasFills(facts, fills, panel, cRect, pageBg);
+    if (continuousColors.length) {
+      facts.continuous_colors = continuousColors;
+      facts.continuous_ordered = true;
+    }
     if (!facts.background || isTransparentColor(facts.background)) facts.background = pageBg;
     const grid = recordCanvasStrokes(facts, strokes, panel);
     if (panel) {
       const used = new Set();
       if (!legend) recordCanvasLegend(facts, strokes, fills, texts, panel, used);
       recordCanvasAxes(facts, texts, panel, grid, used);
+      if (facts.lines.length > 0 && !facts.legend) {
+        const hasEndLabel = texts.some((t) =>
+          !used.has(t) &&
+          t.x >= panel.x + panel.width - 12 &&
+          facts.lines.some((l) => Math.abs(t.cy - l.end_y) <= 28)
+        );
+        if (hasEndLabel) facts.direct_labels = true;
+      }
     }
     finishChartMarks(facts, grid.rules);
     return facts;
+  }
+
+  function svgPathIsRect(pts) {
+    if (!pts || pts.length < 4 || pts.length > 5) return false;
+    const xs = new Set(pts.map((p) => Math.round(p[0] * 2) / 2));
+    const ys = new Set(pts.map((p) => Math.round(p[1] * 2) / 2));
+    return xs.size <= 2 && ys.size <= 2;
+  }
+
+  function svgGradientColors(svg) {
+    const stops = [];
+    for (const grad of svg.querySelectorAll("linearGradient")) {
+      const cols = Array.from(grad.querySelectorAll("stop"))
+        .map((s) => s.getAttribute("stop-color") || getComputedStyle(s).stopColor)
+        .filter((c) => c && !isTransparentColor(c))
+        .map(xpvNormalizeCssColor);
+      if (cols.length >= 2) {
+        const dedup = cols.filter((c, idx) => idx === 0 || c !== cols[idx - 1]);
+        if (dedup.length > stops.length) {
+          stops.length = 0;
+          if (dedup.length <= 16) {
+            stops.push(...dedup);
+          } else {
+            for (let k = 0; k < 11; k++) {
+              stops.push(dedup[Math.round((k * (dedup.length - 1)) / 10)]);
+            }
+          }
+        }
+      }
+    }
+    return stops;
+  }
+
+  function svgPageGeometry(svg) {
+    const cRect = rectOf(svg);
+    const texts = [];
+    for (const t of svg.querySelectorAll("text")) {
+      if (t.parentElement?.closest("text")) continue;
+      const txt = (t.textContent || "").trim();
+      if (!txt) continue;
+      const cs = getComputedStyle(t);
+      if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) continue;
+      const fill = cs.fill && cs.fill !== "none" ? cs.fill : cs.color;
+      if (!fill || fill === "none" || isTransparentColor(fill) || parseFloat(cs.fillOpacity) === 0) continue;
+      const r = rectOf(t);
+      if (r.width <= 0 || r.height <= 0) continue;
+      const ctm = t.getScreenCTM?.();
+      const rot = ctm ? matrixRotationDeg(ctm) : 0;
+      texts.push({
+        text: txt,
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+        cx: r.x + r.width / 2,
+        cy: r.y + r.height / 2,
+        font_size_px: Math.max(1, finiteOr(parseFloat(cs.fontSize), 12)),
+        color: xpvNormalizeCssColor(fill),
+        rotation_deg: rot > 5 ? rot : 0,
+      });
+    }
+
+    const strokes = [];
+    const fills = [];
+    const toPage = (ctm, [px, py]) =>
+      ctm ? [ctm.a * px + ctm.c * py + ctm.e + window.scrollX, ctm.b * px + ctm.d * py + ctm.f + window.scrollY] : [px, py];
+
+    for (const el of svg.querySelectorAll("path, rect, line, polyline, polygon, circle, ellipse")) {
+      if (el.closest("defs, clipPath, mask, pattern, marker")) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden") continue;
+      const baseOp = opacityChain(el);
+      if (baseOp <= 0) continue;
+      const tag = el.tagName.toLowerCase();
+      const d = tag === "path" ? (el.getAttribute("d") || "") : "";
+      const fillRaw = cs.fill;
+      const strokeRaw = cs.stroke;
+      const fillAlpha = (parseFloat(cs.fillOpacity) || 0) * baseOp;
+      const strokeAlpha = (parseFloat(cs.strokeOpacity) || 0) * baseOp;
+      const hasFill = !!fillRaw && fillRaw !== "none" && !isTransparentColor(fillRaw) && !fillRaw.startsWith("url(") && fillAlpha > 0;
+      const hasStroke = !!strokeRaw && strokeRaw !== "none" && !isTransparentColor(strokeRaw) && !strokeRaw.startsWith("url(") && strokeAlpha > 0 && (parseFloat(cs.strokeWidth) || 0) > 0;
+      if (!hasFill && !hasStroke) continue;
+      const r = rectOf(el);
+      if (r.width <= 0 && r.height <= 0) continue;
+
+      const ctm = el.getScreenCTM?.();
+      const isCirclePath = tag === "circle" || tag === "ellipse" || (tag === "path" && /[Aa]/.test(d) && r.width <= 30 && r.height <= 30);
+      if (isCirclePath) {
+        if (hasFill) {
+          fills.push({ color: xpvNormalizeCssColor(fillRaw), alpha: fillAlpha, isRect: false, rect: null, box: r, arcs: 1, totalPts: 2 });
+        } else if (hasStroke) {
+          strokes.push({
+            color: xpvNormalizeCssColor(strokeRaw),
+            lineWidth: (parseFloat(cs.strokeWidth) || 1) * (ctm ? Math.hypot(ctm.a, ctm.b) : 1),
+            alpha: strokeAlpha,
+            curved: true,
+            totalPts: 2,
+            arcs: 1,
+            subpaths: [],
+            box: r,
+            isOrtho: false,
+          });
+        }
+        continue;
+      }
+
+      if (tag === "rect") {
+        if (hasFill) {
+          fills.push({ color: xpvNormalizeCssColor(fillRaw), alpha: fillAlpha, isRect: true, rect: r, box: r, arcs: 0, totalPts: 4 });
+        }
+        continue;
+      }
+
+      if (tag === "line") {
+        if (!hasStroke) continue;
+        const p0 = toPage(ctm, [parseFloat(el.getAttribute("x1")) || 0, parseFloat(el.getAttribute("y1")) || 0]);
+        const p1 = toPage(ctm, [parseFloat(el.getAttribute("x2")) || 0, parseFloat(el.getAttribute("y2")) || 0]);
+        const isOrtho = Math.abs(p1[0] - p0[0]) <= 2 || Math.abs(p1[1] - p0[1]) <= 2;
+        strokes.push({
+          color: xpvNormalizeCssColor(strokeRaw),
+          lineWidth: (parseFloat(cs.strokeWidth) || 1) * (ctm ? Math.hypot(ctm.a, ctm.b) : 1),
+          alpha: strokeAlpha,
+          curved: false,
+          totalPts: 2,
+          arcs: 0,
+          subpaths: [[p0, p1]],
+          box: r,
+          isOrtho,
+        });
+        continue;
+      }
+
+      const rawPts = tag === "path" ? xpvPolyline(d) : null;
+      const pts = rawPts ? rawPts.map((pt) => toPage(ctm, pt)) : null;
+      if (hasFill) {
+        const isRect = pts ? svgPathIsRect(pts) : false;
+        const totalPts = pts ? pts.length : (d.match(/[MLCSQTAmlcsqta]/g) || []).length;
+        fills.push({
+          color: xpvNormalizeCssColor(fillRaw),
+          alpha: fillAlpha,
+          isRect,
+          rect: isRect ? r : null,
+          box: r,
+          arcs: 0,
+          totalPts,
+        });
+      }
+      if (hasStroke) {
+        const curved = tag === "path" && xpvIsCurved(d);
+        const totalPts = pts ? pts.length : (d.match(/[MLCSQTAmlcsqta]/g) || []).length;
+        const subpaths = pts && pts.length >= 2 ? [pts] : [];
+        const isOrtho = !curved && pts && pts.length === 2 &&
+          (Math.abs(pts[1][0] - pts[0][0]) <= 2 || Math.abs(pts[1][1] - pts[0][1]) <= 2);
+        strokes.push({
+          color: xpvNormalizeCssColor(strokeRaw),
+          lineWidth: (parseFloat(cs.strokeWidth) || 1) * (ctm ? Math.hypot(ctm.a, ctm.b) : 1),
+          alpha: strokeAlpha,
+          curved,
+          totalPts,
+          arcs: 0,
+          subpaths,
+          box: r,
+          isOrtho,
+        });
+      }
+    }
+
+    return { cRect, strokes, fills, texts, continuousColors: svgGradientColors(svg) };
+  }
+
+  function xpvSvgChartFacts(svg) {
+    const pageBg = effectiveBg(svg);
+    return xpvFactsFromGeometry(svgPageGeometry(svg), { pageBg, emitVirtualTexts: false });
+  }
+
+  function xpvCanvasFactsFromLog(canvas, { title = null, legend = null, panelRect } = {}) {
+    const pageBg = canvas ? effectiveBg(canvas) : null;
+    const log = canvas ? canvasLogs.get(canvas) : null;
+    if (!log) {
+      const facts = xpvEmptyFacts();
+      facts.title = title;
+      facts.legend = legend;
+      if (panelRect?.width > 10 && panelRect.height > 10) facts.panels.push(panelRect);
+      facts.background = pageBg;
+      return facts;
+    }
+    return xpvFactsFromGeometry(canvasPageGeometry(canvas, log), { pageBg, title, legend, panelRect, emitVirtualTexts: true });
   }
 
   function recordCanvasTexts(facts, texts) {
@@ -1351,7 +1546,7 @@ const probeFacts = (() => {
     return { cRect, strokes, fills, texts };
   }
 
-  function inferCanvasPanel(strokes, cRect) {
+  function inferCanvasPanel(strokes, cRect, fills = []) {
     const hSegs = [];
     const vSegs = [];
     for (const s of strokes) {
@@ -1374,9 +1569,18 @@ const probeFacts = (() => {
       return { x: left, y: top, width: right - left, height: bottom - top };
     }
     const boxes = strokes.filter((s) => !s.isOrtho && s.totalPts >= 3 && s.box).map((s) => s.box);
-    if (!boxes.length) return null;
-    const bounds = boundingRect(boxes);
-    return bounds.width > 20 && bounds.height > 20 ? bounds : null;
+    if (boxes.length) {
+      const bounds = boundingRect(boxes);
+      if (bounds.width > 20 && bounds.height > 20) return bounds;
+    }
+    const dataRects = fills
+      .filter((f) => f.isRect && f.rect && !(f.rect.width >= cRect.width * 0.85 && f.rect.height >= cRect.height * 0.85))
+      .map((f) => f.rect);
+    if (dataRects.length >= 2) {
+      const bounds = boundingRect(dataRects);
+      if (bounds.width > 20 && bounds.height > 20) return bounds;
+    }
+    return null;
   }
 
   function boundingRect(rects) {
@@ -1400,6 +1604,7 @@ const probeFacts = (() => {
   }
 
   function recordCanvasFills(facts, fills, panel, cRect, pageBg) {
+    const candidateBars = [];
     for (const f of fills) {
       if (!f.box || recordCanvasPoints(facts, f, panel)) continue;
       if (f.isRect && f.rect) {
@@ -1410,8 +1615,12 @@ const probeFacts = (() => {
           facts.background = under ? seenColor(f.color, f.alpha, under) : f.color;
           continue;
         }
-        if (panel && xpvInside(f.rect, panel, 4) && f.rect.width >= 2 && f.rect.height >= 2) {
-          facts.bars.push({
+        const isBarLike =
+          (f.rect.width >= 2 && f.rect.height >= 2) ||
+          (f.rect.width >= 4 && f.rect.height < 0.5) ||
+          (f.rect.height >= 4 && f.rect.width < 0.5);
+        if (panel && xpvInside(f.rect, panel, 4) && isBarLike) {
+          candidateBars.push({
             x: f.rect.x,
             y: f.rect.y,
             width: f.rect.width,
@@ -1422,12 +1631,24 @@ const probeFacts = (() => {
             value: null,
             panel: 0,
           });
-          xpvMark(facts, "bar");
         }
       } else if (!panel && f.arcs >= 1 && f.box.width > 40) {
         xpvMark(facts, "arc");
       } else if (panel && f.totalPts >= 4 && f.arcs === 0 && xpvInside(f.box, panel, 4)) {
         xpvMark(facts, "area");
+      }
+    }
+    const nonZeroBars = candidateBars.filter((b) => b.width >= 2 && b.height >= 2);
+    const cols = new Set(nonZeroBars.map((b) => Math.round(b.x / 4)));
+    const rows = new Set(nonZeroBars.map((b) => Math.round(b.y / 4)));
+    const uniformW = nonZeroBars.length >= 9 && maxOf(nonZeroBars, (b) => b.width) - minOf(nonZeroBars, (b) => b.width) <= 3;
+    const uniformH = nonZeroBars.length >= 9 && maxOf(nonZeroBars, (b) => b.height) - minOf(nonZeroBars, (b) => b.height) <= 3;
+    if (cols.size >= 3 && rows.size >= 3 && uniformW && uniformH) {
+      xpvMark(facts, "cell", nonZeroBars.length);
+    } else {
+      for (const b of candidateBars) {
+        facts.bars.push(b);
+        xpvMark(facts, "bar");
       }
     }
   }
@@ -1583,7 +1804,11 @@ const probeFacts = (() => {
     const rightRotated = rightZone.filter((t) => t.rotation_deg >= 45);
     const rightTicks = rightZone.filter((t) => t.rotation_deg < 45);
     const rightTitle = rightRotated.length ? rightRotated.map((t) => t.text).join(" ") : null;
-    if (rightTicks.length >= 2 || rightTitle) {
+    const rightAligned = rightTicks.length >= 2 &&
+      (maxOf(rightTicks, (t) => t.x) - minOf(rightTicks, (t) => t.x) <= 12 ||
+        maxOf(rightTicks, (t) => t.x + t.width) - minOf(rightTicks, (t) => t.x + t.width) <= 12);
+    const rightNumeric = rightTicks.filter((t) => numericTextValue(t.text) !== null).length;
+    if ((rightAligned && rightNumeric >= 2) || rightTitle) {
       rightZone.forEach((t) => used.add(t));
       facts.axes.push(canvasAxis("y", "right", rightTicks, rightTitle, null));
     }

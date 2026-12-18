@@ -285,10 +285,16 @@ fn oversaturated_fill_boundaries() {
 #[test]
 fn sequential_palette_boundaries() {
     let ramp = ["#440154", "#3b528b", "#21918c", "#5ec962", "#fde725"];
+    let blues = ["#f7fbff", "#deebf7", "#9ecae1", "#4292c6", "#08519c"];
     for (name, colors, expected) in [
         ("empty", &[][..], false),
         ("four stops", &ramp[..4], false),
         ("viridis", &ramp[..], true),
+        (
+            "single-hue blues with near-white light stop",
+            &blues[..],
+            true,
+        ),
         (
             "categorical",
             &["#f00", "#0f0", "#00f", "#ff0", "#f0f"],

@@ -259,8 +259,29 @@ pub(super) fn missing_labels(ctx: &ChartContext<'_>) -> Outcome {
     });
     let title_names_unit = ctx.facts.title.as_deref().is_some_and(has_title_unit)
         || ctx.figure.caption.as_deref().is_some_and(has_title_unit);
-    let x_ok = titled(AxisDim::X) || temporal_x;
-    let y_ok = titled(AxisDim::Y) || title_names_unit;
+    let has_figure_title = ctx
+        .facts
+        .title
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty())
+        || ctx
+            .figure
+            .caption
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty());
+    let horizontal_band_y = has_figure_title
+        && ctx
+            .facts
+            .axes
+            .iter()
+            .any(|a| a.dim == AxisDim::Y && a.scale == ScaleKind::Band)
+        && ctx
+            .facts
+            .axes
+            .iter()
+            .any(|a| a.dim == AxisDim::X && a.scale != ScaleKind::Band);
+    let x_ok = titled(AxisDim::X) || temporal_x || (horizontal_band_y && title_names_unit);
+    let y_ok = titled(AxisDim::Y) || title_names_unit || horizontal_band_y;
     match (x_ok, y_ok) {
         (false, false) => Outcome::fail("x and y axes have no titles"),
         (false, true) => Outcome::fail("x axis has no title"),
@@ -849,6 +870,27 @@ mod tests {
                     "axes": [
                         {"dim": "x", "scale": "band", "labels": ["Alpha", "Beta", "Gamma"]},
                         {"dim": "y", "scale": "linear"}
+                    ]
+                }),
+                Verdict::Fail,
+            ),
+            (
+                "horizontal bar chart with titled x and figure title exempts category y",
+                json!({
+                    "title": "Great Britain · Generation by fuel",
+                    "axes": [
+                        {"dim": "y", "scale": "band", "labels": ["Wind", "Gas", "Nuclear"]},
+                        {"dim": "x", "scale": "linear", "title": "Output (MW)"}
+                    ]
+                }),
+                Verdict::Pass,
+            ),
+            (
+                "horizontal bar chart without figure title still requires y title",
+                json!({
+                    "axes": [
+                        {"dim": "y", "scale": "band", "labels": ["Wind", "Gas", "Nuclear"]},
+                        {"dim": "x", "scale": "linear", "title": "Output (MW)"}
                     ]
                 }),
                 Verdict::Fail,

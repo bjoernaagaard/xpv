@@ -10,8 +10,10 @@ use super::outcome::Outcome;
 use crate::ir::{AxisDim, MarkKind};
 
 static INTERVAL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)confidence|interval|standard (error|deviation)|\b(se|sd|ci|iqr)\b|±|percentile|quantile")
-        .expect("interval regex")
+    Regex::new(
+        r"(?i)confidence|interval|standard (error|deviation)|\b(se|sd|ci|iqr)\b|±|percentile|quantile|min[\s–-]+max|\brange\b",
+    )
+    .expect("interval regex")
 });
 
 static DENSITY_RE: LazyLock<Regex> = LazyLock::new(|| {

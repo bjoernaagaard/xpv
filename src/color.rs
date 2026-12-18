@@ -615,19 +615,30 @@ pub(crate) fn contrast_ratio(fg: SrgbColor, bg: SrgbColor) -> f64 {
 }
 
 /// Whether unordered colours form one sequential scale: hue moves steadily one way as
-/// lightness rises (viridis, single-hue ramps), unlike categorical or rainbow sets.
+/// lightness rises (viridis, single-hue ramps including light near-white tints), unlike
+/// categorical or rainbow sets.
 pub(crate) fn looks_sequential(colors: &[SrgbColor]) -> bool {
+    const MIN_STOPS: usize = 5;
     const MIN_CHROMA: f64 = 0.04;
-    const MIN_CHROMATIC_COLORS: usize = 5;
+    const MIN_CHROMATIC_COLORS: usize = 3;
+    const MIN_LIGHTNESS_SPAN: f64 = 0.25;
     const HALF_TURN_DEG: f64 = 180.0;
     const HUE_TRAVEL_FACTOR: f64 = 1.3;
     const HUE_TOLERANCE_DEG: f64 = 25.0;
 
-    let mut lch: Vec<(f64, f64, f64)> = colors
+    if colors.len() < MIN_STOPS {
+        return false;
+    }
+    let all_lch: Vec<(f64, f64, f64)> = colors.iter().map(|&c| oklch(c)).collect();
+    let min_l = all_lch.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+    let max_l = all_lch
         .iter()
-        .map(|&c| oklch(c))
-        .filter(|c| c.1 > MIN_CHROMA)
-        .collect();
+        .map(|c| c.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if max_l - min_l < MIN_LIGHTNESS_SPAN {
+        return false;
+    }
+    let mut lch: Vec<(f64, f64, f64)> = all_lch.into_iter().filter(|c| c.1 > MIN_CHROMA).collect();
     if lch.len() < MIN_CHROMATIC_COLORS {
         return false;
     }

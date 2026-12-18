@@ -338,6 +338,17 @@ async function measureDom() {
 
   function figureIndexOf(el) {
     for (let i = 0; i < figureRoots.length; i++) if (figureRoots[i].contains(el)) return i;
+    const fig = el.closest("figure");
+    if (fig) {
+      let match = -1;
+      for (let i = 0; i < figureRoots.length; i++) {
+        if (fig.contains(figureRoots[i])) {
+          if (match !== -1) return null;
+          match = i;
+        }
+      }
+      if (match !== -1) return match;
+    }
     return null;
   }
 
@@ -602,7 +613,7 @@ async function measureDom() {
         if (inBody) minRowPad = Math.min(minRowPad, pt + pb);
         if (inBody && prevRightPad !== null) minColGap = Math.min(minColGap, prevRightPad + pl);
         prevRightPad = pr;
-        const txt = (cell.textContent || "").trim();
+        const txt = cellText(cell);
         if (cell.tagName.toLowerCase() === "th") {
           headers.push(txt);
         } else if (numericTextValue(txt) !== null && !cell.querySelector("code")) {
@@ -633,7 +644,25 @@ async function measureDom() {
   });
 
   function cellText(cell) {
-    return (cell.textContent || "").replace(/\s+/g, " ").trim();
+    if (!cell) return "";
+    const parts = [];
+    const tw = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = tw.nextNode())) {
+      const parent = node.parentElement;
+      if (parent && hiddenByStyle(parent)) continue;
+      const val = (node.nodeValue || "").trim();
+      if (val) parts.push(val);
+    }
+    return parts.join(" ").replace(/\s+/g, " ").trim();
+  }
+
+  function noteTexts(el) {
+    if (!el || hiddenByStyle(el)) return [];
+    const blocks = Array.from(el.querySelectorAll(":scope > p, :scope > small, :scope > footer, :scope > li")).filter((b) => !hiddenByStyle(b));
+    if (blocks.length) return blocks.map((b) => cellText(b).slice(0, 300)).filter(Boolean);
+    const text = cellText(el).slice(0, 300);
+    return text ? [text] : [];
   }
 
   function nearbyText(tbl, direction) {
@@ -643,8 +672,39 @@ async function measureDom() {
     for (let k = 0; sib && k < 4 && !(direction === "before" && sib.matches("table, figure")); k++) {
       // Doc frameworks wrap headings (Starlight: div.sl-heading-wrapper > h2).
       const heading = /^h[1-6]$/i.test(sib.tagName) || !!sib.querySelector(":scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6");
-      out.push({ tag: sib.tagName.toLowerCase(), heading, text: cellText(sib).slice(0, 300) });
+      out.push({ tag: sib.tagName.toLowerCase(), heading, text: cellText(sib).slice(0, 300), notes: noteTexts(sib) });
       sib = direction === "before" ? sib.previousElementSibling : sib.nextElementSibling;
+    }
+    return out;
+  }
+
+  function resolveHeaderLabels(headerRows) {
+    const grid = [];
+    headerRows.forEach((row, r) => {
+      grid[r] ??= [];
+      let c = 0;
+      for (const cell of row.cells) {
+        while (grid[r][c] !== undefined) c += 1;
+        const text = cellText(cell);
+        const rs = Math.max(1, cell.rowSpan || 1);
+        const cs = Math.max(1, cell.colSpan || 1);
+        for (let dr = 0; dr < rs; dr++) {
+          grid[r + dr] ??= [];
+          for (let dc = 0; dc < cs; dc++) {
+            grid[r + dr][c + dc] = text;
+          }
+        }
+        c += cs;
+      }
+    });
+    const width = maxOf(grid, (row) => row.length);
+    const out = [];
+    for (let c = 0; c < width; c++) {
+      let label = "";
+      for (let r = grid.length - 1; r >= 0; r--) {
+        if (grid[r]?.[c]) { label = grid[r][c]; break; }
+      }
+      out.push(label);
     }
     return out;
   }
@@ -670,12 +730,13 @@ async function measureDom() {
       ariaLabelledBy,
     ].find((t) => t.length > 0) || null;
     const notes = [
-      ...Array.from(tbl.querySelectorAll("tfoot, .gt_sourcenote, .gt_footnote")).map(cellText),
-      figcap ? cellText(figcap) : "",
-      ...after.slice(0, 1).filter((a) => a.tag === "p" || a.tag === "small" || a.tag === "div").map((a) => a.text),
+      ...Array.from(tbl.querySelectorAll("tfoot, .gt_sourcenote, .gt_footnote")).flatMap(noteTexts),
+      ...(figcap ? noteTexts(figcap) : []),
+      ...(fig ? Array.from(fig.querySelectorAll(":scope > p, :scope > small, :scope > footer")).flatMap(noteTexts) : []),
+      ...after.filter((a) => a.tag === "p" || a.tag === "small" || a.tag === "div" || a.tag === "footer").flatMap((a) => a.notes),
     ];
     const headerRows = Array.from(tbl.tHead?.rows ?? []).filter((r) => !r.querySelector(".gt_title, .gt_subtitle"));
-    const headers = Array.from(headerRows.at(-1)?.cells ?? [], cellText);
+    const headers = resolveHeaderLabels(headerRows);
     const spanners = headerRows.flatMap((row) => Array.from(row.cells)).filter((cell) => cell.colSpan > 1).length;
     const prefixes = Object.create(null);
     for (const h of headers) {
@@ -688,7 +749,9 @@ async function measureDom() {
       (r.cells.length === 1 && maxCells > 1);
     const groupRows = bodyRows.filter(isGroupRow).length;
     const dataRows = bodyRows.filter((r) => r.cells.length && !isGroupRow(r));
-    const totalRow = dataRows.find((r) => /^(total|sum|all areas|overall)\b/i.test(cellText(r.cells[0])));
+    const footRows = Array.from(tbl.tFoot?.rows ?? []).filter((r) => r.cells.length > 1);
+    const totalRe = /^(total|sum|all\b|overall|grand total|summary)\b/i;
+    const totalRow = [...dataRows, ...footRows].find((r) => totalRe.test(cellText(r.cells[0])));
     const totalRowAlt = tbl.querySelector("tr.gt_grand_summary_row, tr[class*='grand_summary']");
     const totalCandidate = totalRow || totalRowAlt;
     const columns = [];
@@ -717,7 +780,8 @@ async function measureDom() {
         const c = r.cells[0];
         const cs = getComputedStyle(c);
         const rs = getComputedStyle(r);
-        return [cs.fontWeight, cs.borderTopWidth, cs.borderTopStyle, rs.borderTopWidth, cs.backgroundColor, rs.backgroundColor].join("|");
+        const ps = r.parentElement ? getComputedStyle(r.parentElement) : rs;
+        return [cs.fontWeight, cs.borderTopWidth, cs.borderTopStyle, rs.borderTopWidth, ps.borderTopWidth, ps.borderTopStyle, cs.backgroundColor, rs.backgroundColor].join("|");
       };
       total = { label: cellText(totalCandidate.cells[0]).slice(0, 40), set_apart: !ref || sig(ref) !== sig(totalCandidate) };
     }
