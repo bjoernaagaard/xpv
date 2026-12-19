@@ -10,7 +10,7 @@ Release by hand with [RELEASING.md](RELEASING.md): Linux wheels on `vps`, the ma
 
 ## Invariants
 
-Prior Art: headless Chromium, `maturin`, `clippy` and `hk` builtins. Mark any Bespoke script per ADR 0008 in `dynd/fleet`.
+Prior Art: headless Chromium, `maturin`, `clippy` and `hk` builtins. Mark any Bespoke script with a `Gap:` header line, then `Upstream: <url>`.
 
 1. **Zero Duroxide, zero `llama-cpp-2`, zero unvendored C header dependencies.** `xpv` stays a single fast, stateless Rust binary cross-compilable with `maturin build --release --zig`.
 2. **Keep `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` green** before every commit.
