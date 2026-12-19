@@ -9,7 +9,7 @@ Run every step from a clean checkout of `main` at the release commit. Set `VERSI
 ```sh
 git fetch origin && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
 test -z "$(git ls-remote --tags origin "refs/tags/v$VERSION")"   # bump Cargo.toml first if the tag exists
-hk check --all                                                     # full gate on the release commit
+# hk is removed: no full gate
 cargo nextest run --test smoke --release                           # smoke-test the stripped release binary
 npm ci --prefix website && node website/scripts/check-version.mjs --live   # public docs serve the previous release
 ```
@@ -23,13 +23,13 @@ The `release` profile runs `cargo_deny`, `release_dist` and `release_smoke`. It 
 On `vps`, it cross-compiles the 4 Linux wheels with zig and builds the sdist into `dist/`. It clears `CARGO_BUILD_RUSTFLAGS` and the `x86_64`/`aarch64` GNU `CARGO_TARGET_*_RUSTFLAGS`, so the global `mold` flags do not conflict with `cargo-zigbuild`. `sccache` stays on.
 
 ```sh
-hk check --all --profile release
+# hk is removed: run the release_dist and release_smoke steps from git show 55213ac:hk.pkl by hand
 ```
 
 On `mini`, the same command builds the macOS arm64 wheel (`MACOSX_DEPLOYMENT_TARGET=11.0`). Only a Mac can build and smoke-test it. Copy it to `vps`:
 
 ```sh
-hk check --all --profile release
+# hk is removed: run the release_dist and release_smoke steps from git show 55213ac:hk.pkl by hand
 scp dist/xpv-"$VERSION"-*macosx*.whl vps:"$PWD"/dist/
 ```
 

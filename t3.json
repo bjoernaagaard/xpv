@@ -2,16 +2,6 @@
   "$schema": "https://t3.codes/schema/t3.json",
   "scripts": [
     {
-      "name": "Quick lint",
-      "command": "hk check --all",
-      "icon": "lint"
-    },
-    {
-      "name": "Full gate",
-      "command": "hk check --all --profile ci",
-      "icon": "test"
-    },
-    {
       "name": "Clean target",
       "command": "cargo clean",
       "icon": "configure",
