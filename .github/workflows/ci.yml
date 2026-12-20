@@ -143,10 +143,10 @@ jobs:
         run: cargo test --locked --doc --quiet
 
       - name: Run test suite
-        run: cargo nextest run --locked --no-fail-fast
+        run: cargo nextest run --profile ci --locked --no-fail-fast
 
       - name: Run release smoke tests
-        run: cargo nextest run --locked --test smoke --release
+        run: cargo nextest run --profile ci --locked --test smoke --release
 
       - name: Build xpv binary
         run: cargo build --locked --quiet --bin xpv
