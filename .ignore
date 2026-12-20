@@ -1,0 +1,3 @@
+# Exclude tracked lockfiles from default grep.
+Cargo.lock
+website/package-lock.json
