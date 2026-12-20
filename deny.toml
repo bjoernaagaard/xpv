@@ -8,13 +8,13 @@ unused-ignored-advisory = "deny"
 
 [licenses]
 allow = [
-    "0BSD",
-    "Apache-2.0",
-    "BSD-3-Clause",
-    "MIT",
-    "Unicode-3.0",
-    "Unlicense",
-    "Zlib",
+  "0BSD",
+  "Apache-2.0",
+  "BSD-3-Clause",
+  "MIT",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
 ]
 confidence-threshold = 0.8
 
@@ -23,13 +23,13 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
-    { crate = "duroxide", reason = "xpv stays stateless with zero Duroxide runtime (AGENTS.md invariant 1)" },
-    { crate = "llama-cpp-2", reason = "xpv forbids C++ local LLM bindings (AGENTS.md invariant 1)" },
-    { crate = "rusqlite", reason = "xpv stays stateless with zero embedded SQLite" },
-    { crate = "sqlx", reason = "xpv stays stateless with zero DB or TLS stacks" },
-    { crate = "openssl", reason = "No unvendored system-header TLS crate in cross-compiled zig wheels" },
-    { crate = "openssl-sys", reason = "No unvendored system-header TLS crate in cross-compiled zig wheels" },
-    { crate = "native-tls", reason = "No unvendored system-header TLS crate in cross-compiled zig wheels" },
+  { crate = "duroxide", reason = "xpv stays stateless with zero Duroxide runtime" },
+  { crate = "llama-cpp-2", reason = "xpv forbids C++ local LLM bindings" },
+  { crate = "rusqlite", reason = "xpv stays stateless with zero embedded SQLite" },
+  { crate = "sqlx", reason = "xpv stays stateless with zero DB or TLS stacks" },
+  { crate = "openssl", reason = "No unvendored system-header TLS crate in cross-compiled zig wheels" },
+  { crate = "openssl-sys", reason = "No unvendored system-header TLS crate in cross-compiled zig wheels" },
+  { crate = "native-tls", reason = "No unvendored system-header TLS crate in cross-compiled zig wheels" },
 ]
 
 [sources]
