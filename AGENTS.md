@@ -2,7 +2,7 @@
 
 Use `uvx xpd@latest`, `uvx xpo@latest` and `uvx xpv@latest` for published tools, including companion calls and MCP. To verify unreleased changes, use the checkout binary or staged wheel explicitly. Build the docs against the checkout with `npm ci --prefix website && npm run build --prefix website`.
 
-There is no GitHub Actions CI. Add no self-hosted workflow jobs.
+Hosted GitHub Actions (`ubuntu-latest`) runs CI in [.github/workflows/ci.yml](.github/workflows/ci.yml) and docs builds, previews, production deploys, and scheduled live checks in [.github/workflows/docs.yml](.github/workflows/docs.yml). Add no self-hosted workflow jobs.
 
 Release by hand with [RELEASING.md](RELEASING.md): Linux wheels on `vps`, the macOS wheel on `mini`. Production docs follow PyPI publication. If promotion fails, rerun its step at the published revision, verify the public pages, then tag. Never republish a version.
 

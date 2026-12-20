@@ -1,0 +1,190 @@
+name: Docs
+
+on:
+  pull_request:
+    paths:
+      - website/**
+      - catalog/**
+      - src/**
+      - Cargo.toml
+      - Cargo.lock
+      - README.md
+      - rust-toolchain.toml
+      - .github/workflows/docs.yml
+  push:
+    branches: [main]
+    paths:
+      - website/**
+      - catalog/**
+      - src/**
+      - Cargo.toml
+      - Cargo.lock
+      - README.md
+      - rust-toolchain.toml
+      - .github/workflows/docs.yml
+  schedule:
+    - cron: "29 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  build-and-deploy:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    concurrency:
+      group: ${{ github.event_name == 'workflow_dispatch' && 'docs-production' || format('docs-build-{0}', github.event.pull_request.number || github.ref) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    env:
+      HAS_CLOUDFLARE_SECRETS: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: website/package.json
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: lychee@0.24.2
+
+      - name: Install website dependencies
+        run: npm ci --prefix website
+
+      - name: Build docs site
+        env:
+          XPV_CHROME_NO_SANDBOX: "1"
+        run: npm run build --prefix website
+
+      - name: Typecheck website
+        run: npm run typecheck --prefix website
+
+      - name: Validate Cloudflare Worker bundle
+        working-directory: website
+        env:
+          CF_SEND_TELEMETRY: "false"
+        run: npx --yes cf@1.2.0 deploy ./out --dry-run
+
+      - name: Upload docs artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site
+          path: website/out
+          retention-days: 7
+
+      - name: Deploy Cloudflare preview
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          env.HAS_CLOUDFLARE_SECRETS == 'true'
+        working-directory: website
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_SEND_TELEMETRY: "false"
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: npx --yes cf@1.2.0 previews deploy ./out --preview-name "pr-${PR_NUMBER}"
+
+      - name: Deploy production docs to Cloudflare
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_SEND_TELEMETRY: "false"
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets are required for production deploy" >&2
+            exit 1
+          fi
+          version="$(python3 -c 'import tomllib; from pathlib import Path; print(tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"])')"
+          published=""
+          for attempt in 1 2 3 4 5 6; do
+            published="$(uvx --refresh-package xpv --python '>=3.10' xpv@latest --version 2>/dev/null | awk '{ print $2 }' || true)"
+            if [ "$published" = "$version" ]; then
+              break
+            fi
+            if [ "$attempt" -lt 6 ]; then
+              echo "Waiting for PyPI xpv $version (attempt $attempt, got '${published:-none}')..."
+              sleep 20
+            fi
+          done
+          if [ "$published" != "$version" ]; then
+            echo "PyPI did not serve xpv $version (got '${published:-none}')" >&2
+            exit 1
+          fi
+          (
+            cd website
+            npx --yes cf@1.2.0 deploy ./out --force --tag "v$version" --message "xpv $version $SHA"
+          )
+          for attempt in 1 2 3 4 5 6; do
+            if node website/scripts/check-version.mjs --live --release; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 6 ]; then
+              echo "Live docs verification failed (attempt $attempt); retrying in 20s..."
+              sleep 20
+            fi
+          done
+          echo "Live docs verification failed after 6 attempts" >&2
+          exit 1
+
+  verify-live:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    concurrency:
+      group: docs-verify-live-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: website/package.json
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install website dependencies
+        run: npm ci --prefix website
+
+      - name: Verify live docs match PyPI
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5 6; do
+            if node website/scripts/check-version.mjs --live; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 6 ]; then
+              echo "Live docs verification failed (attempt $attempt); retrying in 20s..."
+              sleep 20
+            fi
+          done
+          echo "Live docs verification failed after 6 attempts" >&2
+          exit 1
