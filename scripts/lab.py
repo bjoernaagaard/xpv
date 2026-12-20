@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Gap: scores xpv look across a live sitemap and /lab/manifest.json into a finding x backend matrix.
+# Upstream: https://docs.pytest.org/
 """Score `xpv look` against a served documentation site and its seeded `/lab/` cases.
 
 Two corpora share one run:

@@ -9,7 +9,7 @@ keywords = ["agents", "charts", "dataviz", "tables", "visualization"]
 [project.urls]
 Documentation = "https://xpv.dynd.ai/"
 Homepage = "https://xpv.dynd.ai/"
-Repository = "https://git.cafe/dynd/xpv"
+Repository = "https://github.com/bjoernaagaard/xpv"
 
 [build-system]
 requires = ["maturin>=1.14,<2.0"]

@@ -27,7 +27,7 @@ export default function Layout({ children }: { children: ReactNode }) {
       }}
       links={[
         { text: 'llms.txt', url: '/llms.txt' },
-        { text: 'GitCafe', url: site.repoUrl, external: true },
+        { text: 'GitHub', url: site.repoUrl, external: true },
       ]}
     >
       {children}

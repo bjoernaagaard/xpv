@@ -1,6 +1,6 @@
 # Releasing xpv
 
-Releases run by hand. No forge CI or self-hosted runners exist. Build the Linux wheels and the sdist on `vps` and the macOS wheel on `mini`, then publish from `vps`. PyPI is the only artifact channel: the GitCafe release carries the tag and notes, not files.
+Releases run by hand. No GitHub Actions CI or self-hosted runners exist. Build the Linux wheels and the sdist on `vps` and the macOS wheel on `mini`, then publish from `vps`. PyPI is the only artifact channel: the GitHub release carries the tag and notes, not files.
 
 Run every step from a clean checkout of `main` at the release commit. Set `VERSION` to the `Cargo.toml` version and `REV` to `git rev-parse HEAD`.
 
@@ -9,31 +9,73 @@ Run every step from a clean checkout of `main` at the release commit. Set `VERSI
 ```sh
 git fetch origin && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
 test -z "$(git ls-remote --tags origin "refs/tags/v$VERSION")"   # bump Cargo.toml first if the tag exists
-# hk is removed: no full gate
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo deny check
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet
+cargo test --doc --quiet
+cargo nextest run --no-fail-fast
 cargo nextest run --test smoke --release                           # smoke-test the stripped release binary
-npm ci --prefix website && node website/scripts/check-version.mjs --live   # public docs serve the previous release
+cargo build --quiet --bin xpv
+XPV_BIN="${CARGO_TARGET_DIR:-target}/debug/xpv" uv run --script scripts/fidelity.py
+npm ci --prefix website && npm run build --prefix website
+node website/scripts/check-version.mjs --live                      # public docs serve the previous release
 ```
 
-The live check replaces the old weekly `verify-live` schedule. Run it by hand before each release.
+Run the live check by hand before each release.
 
 ## 2. Build and smoke-test the wheels (each host)
 
-The `release` profile runs `cargo_deny`, `release_dist` and `release_smoke`. It does not rerun the `ci` suite, so cut it from an already-green commit.
+Cut wheels from an already-green commit after step 1 passes.
 
-On `vps`, it cross-compiles the 4 Linux wheels with zig and builds the sdist into `dist/`. It clears `CARGO_BUILD_RUSTFLAGS` and the `x86_64`/`aarch64` GNU `CARGO_TARGET_*_RUSTFLAGS`, so the global `mold` flags do not conflict with `cargo-zigbuild`. `sccache` stays on.
+On `vps`, cross-compile the 4 Linux wheels with zig and build the sdist into `dist/`. Clearing `CARGO_BUILD_RUSTFLAGS` and the `x86_64`/`aarch64` GNU `CARGO_TARGET_*_RUSTFLAGS` keeps global `mold` flags from conflicting with `cargo-zigbuild`, while `sccache` stays on:
 
 ```sh
-# hk is removed: run the release_dist and release_smoke steps from git show 55213ac:hk.pkl by hand
+set -eu
+cargo deny check
+export CARGO_BUILD_RUSTFLAGS="" CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="" CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=""
+rm -rf dist
+for t in x86_64-unknown-linux-gnu:2014 aarch64-unknown-linux-gnu:2014 \
+         x86_64-unknown-linux-musl:musllinux_1_2 aarch64-unknown-linux-musl:musllinux_1_2; do
+  rustup target add "${t%%:*}"
+  uv run --no-project --isolated --with maturin==1.16.0 --with ziglang==0.17.1 --with patchelf==0.19.3.0 -- \
+    sh -c 'CARGO_ZIGBUILD_PYTHON_PATH="$(command -v python)" maturin build --release --zig --target "$1" --manylinux "$2" --out dist' sh "${t%%:*}" "${t#*:}"
+done
+uvx --from maturin==1.16.0 maturin sdist --out dist
 ```
 
-On `mini`, the same command builds the macOS arm64 wheel (`MACOSX_DEPLOYMENT_TARGET=11.0`). Only a Mac can build and smoke-test it. Copy it to `vps`:
+On `mini`, build the macOS arm64 wheel (`MACOSX_DEPLOYMENT_TARGET=11.0`). Only a Mac can build and smoke-test it:
 
 ```sh
-# hk is removed: run the release_dist and release_smoke steps from git show 55213ac:hk.pkl by hand
+set -eu
+cargo deny check
+rm -rf dist
+MACOSX_DEPLOYMENT_TARGET=11.0 uvx --from maturin==1.16.0 maturin build --release --out dist
+```
+
+On each host (`vps` and `mini`), install the host-native wheel into a throwaway `uv` venv and verify `xpv commands`, `xpv rules non-zero-baseline`, and MCP `server/discover` plus `tools/list` (`2026-07-28`, `look_inspect`, `color_check`):
+
+```sh
+set -eu
+venv="$(mktemp -d)"
+trap 'rm -rf "$venv"' EXIT
+uv venv -q "$venv"
+uv pip install -q --python "$venv/bin/python" --no-index --find-links dist --no-deps xpv
+bin="$venv/bin/xpv"
+"$bin" commands --format json >/dev/null
+"$bin" rules non-zero-baseline --format json >/dev/null
+meta='{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"release-smoke","version":"1.0"},"io.modelcontextprotocol/clientCapabilities":{}}'
+out=$(printf '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":%s}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":%s}}\n' "$meta" "$meta" | "$bin" mcp)
+for want in 2026-07-28 look_inspect color_check; do
+  printf '%s' "$out" | grep -q "$want" || { echo "release smoke: MCP output lacks $want" >&2; exit 1; }
+done
+```
+
+After the macOS smoke test passes on `mini`, copy the macOS wheel to `vps`:
+
+```sh
 scp dist/xpv-"$VERSION"-*macosx*.whl vps:"$PWD"/dist/
 ```
-
-`release_smoke` installs the host-native wheel into an isolated throwaway `uv` venv, then runs `xpv commands`, `xpv rules non-zero-baseline` and MCP `server/discover` plus `tools/list`. The output must contain `2026-07-28`, `color_check` and `look_inspect`.
 
 ## 3. Publish to PyPI (vps)
 
@@ -57,12 +99,12 @@ npm ci --prefix website && npm run build --prefix website
 node website/scripts/check-version.mjs --live --release
 ```
 
-## 5. Tag and publish the GitCafe release
+## 5. Tag and publish the GitHub release
 
 ```sh
 previous=$(git describe --tags --abbrev=0 "$REV^")
 git log --no-merges --format='- %s (%h)' "$previous..$REV" \
-  | cafe release create "v$VERSION" --target "$REV" --title "v$VERSION" --notes-file -
+  | gh release create "v$VERSION" --target "$REV" --title "v$VERSION" --notes-file -
 ```
 
 The release is complete once the tag exists. If docs promotion failed, rerun step 4 at `$REV` before tagging.

@@ -5,6 +5,8 @@
 #   "great-tables>=0.17", "pandas>=2", "matplotlib>=3.9",
 # ]
 # ///
+# Gap: falsifies xpv v2 ruleset fidelity against live Python viz libraries and rendered Chrome DOM.
+# Upstream: https://docs.pytest.org/
 """Falsify xpv's v2 ruleset enforcement fidelity with named boundary tables.
 
 Each section is one table of real `xpv look` runs whose expected outcome comes from an

@@ -28,7 +28,7 @@ export function PageActions({
           className="inline-flex items-center gap-1.5 rounded-lg border border-fd-border bg-fd-card px-2.5 py-1.5 font-medium text-fd-muted-foreground transition-colors hover:bg-fd-accent hover:text-fd-accent-foreground"
         >
           <ExternalLink className="size-3.5" />
-          <span>Open in GitCafe</span>
+          <span>Open in GitHub</span>
         </a>
       ) : null}
     </div>

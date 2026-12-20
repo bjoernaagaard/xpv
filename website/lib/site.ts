@@ -5,7 +5,7 @@ export const site = {
   domain: 'xpv.dynd.ai',
   origin: (process.env.XPV_DOCS_URL ?? 'https://xpv.dynd.ai').replace(/\/$/, ''),
   tagline: 'Stateless, visual-first chart, table, and dashboard inspector for Python, TypeScript, and coding agents.',
-  repoUrl: 'https://git.cafe/dynd/xpv',
+  repoUrl: 'https://github.com/bjoernaagaard/xpv',
   branch: 'main',
   accentLight: '#0f766e',
   accentDark: '#2dd4bf',

@@ -1,3 +1,5 @@
+// Gap: builds the xpv-lab finding x backend HTML report with 2x CDP figure crops without Playwright.
+// Upstream: https://playwright.dev/
 // Render the xpv lab progress site: crisp 2x figure screenshots plus a finding x backend matrix.
 // Usage: node scripts/lab_report.mjs [--run <dir>] [--base <url>] [--out <dir>] [--tabs <n>]
 import { spawn } from "node:child_process";
