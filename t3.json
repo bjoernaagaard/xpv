@@ -2,13 +2,18 @@
   "$schema": "https://t3.codes/schema/t3.json",
   "scripts": [
     {
-      "name": "Format & clippy",
-      "command": "cargo fmt --check && cargo clippy --all-targets -- -D warnings",
+      "name": "Format, clippy & deny",
+      "command": "cargo fmt --check && cargo clippy --locked --all-targets --all-features -- -D warnings && cargo deny --locked check bans",
       "icon": "lint"
     },
     {
       "name": "Test",
-      "command": "cargo test",
+      "command": "cargo test --locked",
+      "icon": "test"
+    },
+    {
+      "name": "Smoke test",
+      "command": "cargo test --locked --test smoke",
       "icon": "test"
     },
     {
