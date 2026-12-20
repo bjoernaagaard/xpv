@@ -1,6 +1,6 @@
 # Releasing xpv
 
-Releases run by hand. No GitHub Actions CI or self-hosted runners exist. Build the Linux wheels and the sdist on `vps` and the macOS wheel on `mini`, then publish from `vps`. PyPI is the only artifact channel: the GitHub release carries the tag and notes, not files.
+Package builds and PyPI publication run by hand. Hosted GitHub Actions (`ubuntu-latest`) runs CI and docs promotion, with no self-hosted runners. Build the Linux wheels and the sdist on `vps` and the macOS wheel on `mini`, then publish from `vps`. PyPI is the only artifact channel: the GitHub release carries the tag and notes, not files.
 
 Run every step from a clean checkout of `main` at the release commit. Set `VERSION` to the `Cargo.toml` version and `REV` to `git rev-parse HEAD`.
 
@@ -101,16 +101,15 @@ uv publish 'dist/*'
 
 Never republish a version. If a later step fails, repair it at this revision.
 
-## 4. Promote production docs (vps)
+## 4. Promote production docs (GitHub Actions)
 
-Production docs follow PyPI publication. Take `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from Bitwarden.
+Production docs follow PyPI publication. Set the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repository secrets, then dispatch [.github/workflows/docs.yml](.github/workflows/docs.yml) on `main` at the release commit (or `--ref "v$VERSION"` when recovering after tagging):
 
 ```sh
-test "$(uvx xpv@latest --version | awk '{ print $2 }')" = "$VERSION"   # retry until PyPI serves it
-npm ci --prefix website && npm run build --prefix website
-(cd website && cf deploy ./out --force --tag "v$VERSION" --message "xpv $VERSION $REV")
-node website/scripts/check-version.mjs --live --release
+gh workflow run docs.yml --ref main
 ```
+
+The workflow waits until PyPI serves `xpv` `$VERSION`, builds the docs site, deploys `website/out` to Cloudflare Workers with tag `v$VERSION`, and verifies the live pages with `node website/scripts/check-version.mjs --live --release`. Wait for the run to succeed before tagging.
 
 ## 5. Tag and publish the GitHub release
 

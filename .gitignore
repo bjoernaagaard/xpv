@@ -10,6 +10,7 @@ dist
 website/out
 website/.next
 website/.source
+website/.cloudflare
 website/content/docs/reference
 website/public/data
 website/public/showcase
