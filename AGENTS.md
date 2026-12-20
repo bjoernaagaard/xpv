@@ -1,16 +1,15 @@
-# Working in xpv
+# xpv
 
-Use `uvx xpd@latest`, `uvx xpo@latest` and `uvx xpv@latest` for published tools, including companion calls and MCP. To verify unreleased changes, use the checkout binary or staged wheel explicitly. Build the docs against the checkout with `npm ci --prefix website && npm run build --prefix website`.
+Use the checkout binary for changes. The installed CLI and MCP server use the fleet pin.
+Derive findings from public standards and mathematics so the catalog remains original and MIT compatible.
+Keep dependencies self contained because Zig wheel builds lack target system headers.
 
-Hosted GitHub Actions (`ubuntu-latest`) runs CI in [.github/workflows/ci.yml](.github/workflows/ci.yml) and docs builds, previews, production deploys, and scheduled live checks in [.github/workflows/docs.yml](.github/workflows/docs.yml). Add no self-hosted workflow jobs.
+Before committing, run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
+Run `cargo deny --locked check bans` and `cargo test --locked --test smoke`.
+The smoke tests exercise the real CLI, MCP server and Chromium renderer.
 
-Release by hand with [RELEASING.md](RELEASING.md): Linux wheels on `vps`, the macOS wheel on `mini`. Production docs follow PyPI publication. If promotion fails, rerun its step at the published revision, verify the public pages, then tag. Never republish a version.
+After CLI JSON, MCP schema or argument changes, sidecar changes or a release, run
+`cargo xtask run contract` in `../xpo`. This checks the published interfaces.
 
-## Invariants
-
-Prior Art: headless Chromium, `maturin` and `clippy`. Mark any Bespoke script with a `Gap:` header line, then `Upstream: <url>`.
-
-1. **Zero Duroxide, zero `llama-cpp-2`, zero unvendored C header dependencies.** `xpv` stays a single fast, stateless Rust binary cross-compilable with `maturin build --release --zig`.
-2. **Keep `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` green** before every commit.
-3. **Real CLI verification.** Prove changes against real HTML, Python, TypeScript, and PNG targets through `xpv look`, `xpv rules`, `xpv init`, `xpv sidecar`, and `xpv mcp`.
-4. **Original MIT-clean ruleset.** Every mechanical finding maps 1:1 to `catalog/rules.yml` (`schema_version: 2`, `error` -> `warning` -> `style`, `dashboard|publication|table` profiles) backed only by open standards and math; `build.rs` rejects unknown legacy fields, 64-hex digests, and `p.<digits>` page citations at compile time.
+Follow [the release procedure](RELEASING.md). Tag only after production docs match the PyPI commit.
+If promotion fails, repeat only the docs step because PyPI versions cannot be replaced.
