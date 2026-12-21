@@ -4,9 +4,9 @@ chrome = { max-threads = 4 }
 chrome-ci = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = "binary(smoke) & test(/^chrome_/)"
+filter = "binary(smoke) & test(/^(chrome|publication)_/)"
 test-group = "chrome"
 
 [[profile.ci.overrides]]
-filter = "binary(smoke) & test(/^chrome_/)"
+filter = "binary(smoke) & test(/^(chrome|publication)_/)"
 test-group = "chrome-ci"

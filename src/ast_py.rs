@@ -5,10 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use ast_grep_core::AstGrep;
 use ast_grep_core::tree_sitter::StrDoc;
 use ast_grep_language::SupportLang;
+use regex::Regex;
 
 use crate::facts::{AstFacts, AstLang, AstSignal, AstSignalKind, ValueAxis};
 
@@ -147,6 +149,15 @@ impl<'a> Call<'a> {
 
     fn kwarg(&self, name: &str) -> Option<Node<'a>> {
         keyword_value(&self.node, name)
+    }
+
+    fn axes(&self) -> Option<&str> {
+        self.receiver.as_deref().or_else(|| {
+            self.canon
+                .as_deref()
+                .filter(|c| c.starts_with("plt."))
+                .map(|_| "plt")
+        })
     }
 
     fn scope_start(&self) -> Option<usize> {
@@ -489,6 +500,87 @@ impl PyLowerer {
     }
 }
 
+fn step_label(value: &Node<'_>) -> bool {
+    static STEP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:^|[^a-z0-9])(?:ecdf|empirical[ _-]+cdf|piecewise[ _-]+constant|staircase|bid[ _-]+curve|step[ _-]+(?:series|curve|function|fn|values|y)|(?:auction|plot|y)[ _-]+step)(?:$|[^a-z0-9])").expect("step label")
+    });
+    let text = value.text();
+    STEP.is_match(&text) || text.trim_matches(['\'', '"']).eq_ignore_ascii_case("step")
+}
+
+fn linear_step(call: &Call<'_>, titled: bool) -> bool {
+    let interpolation = if call.is_method("plot") {
+        if call
+            .kwarg("linestyle")
+            .or_else(|| call.kwarg("ls"))
+            .and_then(|v| string_value(&v))
+            .is_some_and(|s| s.trim().is_empty() || s.eq_ignore_ascii_case("none"))
+        {
+            return false;
+        }
+        call.kwarg("drawstyle").or_else(|| call.kwarg("ds"))
+    } else if call.is("go.Scatter") || call.is("px.line") {
+        if call
+            .kwarg("mode")
+            .is_some_and(|m| !string_value(&m).is_some_and(|s| s.contains("lines")))
+        {
+            return false;
+        }
+        call.kwarg("line_shape")
+            .or_else(|| call.kwarg("shape"))
+            .or_else(|| {
+                call.kwarg("line")
+                    .and_then(|line| axis_setting(&line, "shape"))
+            })
+    } else if call.is_method("mark_line") {
+        call.kwarg("interpolate")
+    } else {
+        return false;
+    };
+    if interpolation
+        .is_some_and(|v| !matches!(string_value(&v).as_deref(), Some("linear" | "default")))
+    {
+        return false;
+    }
+
+    let labeled = |node: &Node<'_>| {
+        ["y", "name", "label", "title"]
+            .iter()
+            .any(|key| keyword_value(node, key).as_ref().is_some_and(step_label))
+    };
+    if titled || labeled(&call.node) {
+        return true;
+    }
+    if call.is_method("plot")
+        && let Some(args) = call.node.field("arguments")
+    {
+        let mut positional = args
+            .named_children()
+            .filter(|a| !a.is_extra() && a.kind() != "keyword_argument");
+        let first = positional.next();
+        if positional.next().or(first).as_ref().is_some_and(step_label) {
+            return true;
+        }
+    }
+    if call.is_method("mark_line") {
+        // Follow only this chart's fluent chain, never a sibling layer.
+        let parents = call
+            .node
+            .ancestors()
+            .take_while(|n| matches!(n.kind().as_ref(), "attribute" | "call"));
+        let receiver = call.node.field("function").and_then(|f| f.field("object"));
+        if parents.chain(receiver).any(|node| labeled(&node)) {
+            return true;
+        }
+    }
+    call.node
+        .ancestors()
+        .find(|n| n.kind() == "function_definition")
+        .and_then(|n| n.field("name"))
+        .as_ref()
+        .is_some_and(step_label)
+}
+
 fn is_dual_axis(call: &Call<'_>) -> bool {
     if call
         .kwarg("secondary_y")
@@ -595,13 +687,27 @@ pub(crate) fn lower_python_source(path: &Path, source: &str) -> AstFacts {
                 .insert(key, axis);
         }
     }
+    let step_titles: BTreeSet<_> = calls
+        .iter()
+        .filter(|c| c.is_method("set_title") || c.is("plt.title"))
+        .filter(|c| {
+            first_positional(&c.node)
+                .or_else(|| c.kwarg("label"))
+                .as_ref()
+                .is_some_and(step_label)
+        })
+        .map(|c| (c.scope_start(), c.axes()))
+        .collect();
     for call in &calls {
-        let receiver = call.receiver.as_deref().or_else(|| {
-            call.canon
-                .as_deref()
-                .filter(|c| c.starts_with("plt."))
-                .map(|_| "plt")
-        });
+        let receiver = call.axes();
+        if call.is_method("plot") || call.is_method("mark_line") {
+            lowerer.has_chart_call = true;
+        }
+        let titled =
+            call.is_method("plot") && step_titles.contains(&(call.scope_start(), receiver));
+        if linear_step(call, titled) {
+            lowerer.push(call.line(), AstSignalKind::StepFunctionInterpolation);
+        }
         if let Some(receiver) = receiver
             && let Some(&axis) = bar_figures
                 .get(&call.scope_start())

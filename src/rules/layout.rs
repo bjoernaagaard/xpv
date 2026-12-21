@@ -1,4 +1,4 @@
-//! Words, legends, typography, geometry, and layout rules (18 findings).
+//! Layout rules cover text, legends, geometry, and interactive controls.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +15,27 @@ use crate::color::{
 use crate::facts::{DomView, has_source_note};
 use crate::ir::{AxisDim, Contrast, Deg, FigureKind, MarkKind, Px, Ratio, RuleSource, ScaleKind};
 use crate::probe_metrics::{ChartFacts, MeasuredText, PageRect, VirtualText};
+
+pub(super) fn text_over_data_mark(ctx: &ChartContext<'_>) -> Outcome {
+    let count = ctx.facts.mark_count(&MarkKind::OccludedText);
+    if count > 0 {
+        Outcome::fail(format!("annotations crossing bars or lines: {count}"))
+    } else if ctx.figure.kind == FigureKind::Svg || ctx.figure.twin {
+        Outcome::Pass
+    } else {
+        Outcome::NotApplicable
+    }
+}
+
+pub(super) fn interactive_chrome(ctx: &ChartContext<'_>) -> Outcome {
+    if ctx.facts.mark_count(&MarkKind::InteractiveControl) > 0 {
+        Outcome::fail("visible interactive chart controls")
+    } else if matches!(ctx.figure.backend.as_str(), "plotly" | "vega") {
+        Outcome::Pass
+    } else {
+        Outcome::NotApplicable
+    }
+}
 
 pub(super) fn horizontal_overflow(dom: &DomView<'_>, out: &mut PageCollector<'_, '_>) {
     let vw = dom.metrics.viewport_width;

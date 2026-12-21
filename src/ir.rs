@@ -185,6 +185,17 @@ pub(crate) enum SizeMode {
 pub(crate) enum MarkKind {
     Bar,
     Area,
+    Ribbon,
+    #[serde(rename = "interpolated_step")]
+    InterpolatedStep,
+    #[serde(rename = "unreferenced_axis")]
+    UnreferencedAxis,
+    #[serde(rename = "crossed_quantile")]
+    CrossedQuantile,
+    #[serde(rename = "occluded_text")]
+    OccludedText,
+    #[serde(rename = "interactive_control")]
+    InteractiveControl,
     Line,
     Point,
     Arc,

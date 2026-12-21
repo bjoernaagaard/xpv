@@ -1,4 +1,4 @@
-//! Encoding and form rules (12 findings): chart form, facets, color scales, CVD, ordering.
+//! Encoding and form rules: chart form, facets, color scales, CVD, ordering.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -22,6 +22,15 @@ static MISSING_RE: LazyLock<Regex> = LazyLock::new(|| {
 enum StopOrder {
     Scale,
     Unordered,
+}
+
+pub(super) fn step_function_interpolation(ctx: &ChartContext<'_>) -> Outcome {
+    let count = ctx.facts.mark_count(&MarkKind::InterpolatedStep);
+    if count > 0 {
+        Outcome::fail(format!("linearly interpolated step series: {count}"))
+    } else {
+        Outcome::NotApplicable
+    }
 }
 
 pub(super) fn pie_chart(ctx: &ChartContext<'_>) -> Outcome {

@@ -1057,3 +1057,496 @@ fn mcp_http_token_and_allowlists_guard_wildcard_bind() {
         ],
     );
 }
+
+fn publication_report(body: &str) -> Value {
+    chart_report(body, "publication")
+}
+
+fn chart_report(body: &str, profile: &str) -> Value {
+    let work = tempfile::tempdir().expect("tempdir");
+    let html = work.path().join("publication.html");
+    fs::write(&html, format!("<!doctype html><body>{body}")).expect("write fixture");
+    json_ok(&[
+        "look",
+        utf8(&html),
+        "--format",
+        "json",
+        "--profile",
+        profile,
+    ])
+}
+
+#[test]
+fn publication_axis_titles_and_ticks() {
+    let report = publication_report(
+        r#"
+      <div class="vega-embed"><svg class="marks" width="360" height="200">
+        <g class="role-axis"><g class="role-axis-title"><text transform="translate(30 140) rotate(-90)">Height</text></g>
+        <g class="role-axis-label"><text transform="translate(120 150) rotate(-90)">January</text></g></g>
+      </svg></div>
+      <div class="js-plotly-plot"><svg width="360" height="200">
+        <text class="ytitle" transform="translate(30 140) rotate(-90)">Speed</text>
+      </svg></div>
+      <svg width="360" height="200"><g id="figure_1"><g id="axes_1"><g id="matplotlib.axis_2">
+        <g id="text_1"><!-- Weight --><g transform="translate(30 140) rotate(-90) scale(.14)">
+        <path d="M0 0H300V80H0Z"/></g></g>
+      </g></g></g></svg>"#,
+    );
+    let rotated: Vec<_> = report["defects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["rule_id"] == "rotated-ticks")
+        .collect();
+    assert_eq!(rotated.len(), 1, "{rotated:?}");
+    assert!(rotated[0].to_string().contains("January"), "{rotated:?}");
+}
+
+#[test]
+fn publication_panel_axes() {
+    let panels = r#"<div class="vega-embed"><svg class="marks" width="650" height="220">
+      <g transform="translate(50 10)"><path class="background" d="M0 0H200V160H0Z"/>
+        <g class="role-axis"><path d="M-25 0H0V160"/></g></g>
+      <g transform="translate(360 10)"><path class="background" d="M0 0H200V160H0Z"/>
+        <g class="role-axis"><path d="M-25 0H0V160"/></g></g>
+      </svg></div>"#;
+    let report = publication_report(panels);
+    assert!(!rule_ids(&report).contains(&"dual-axis"), "{report}");
+    let rows = panels
+        .replace("360 10", "50 210")
+        .replace("height=\"220\"", "height=\"400\"");
+    assert!(!rule_ids(&publication_report(&rows)).contains(&"dual-axis"));
+    let facets = r#"<div class="vega-embed"><svg class="marks" width="650" height="220">
+      <g class="role-scope">
+        <path class="background" d="M50 10H250V170H50Z"/>
+        <path class="background" d="M360 10H560V170H360Z"/>
+        <g class="role-axis"><path d="M25 10H50V170"/></g>
+        <g class="role-axis"><path d="M335 10H360V170"/></g>
+      </g></svg></div>"#;
+    assert!(!rule_ids(&publication_report(facets)).contains(&"dual-axis"));
+    let layered = panels
+        .replace("360 10", "50 10")
+        .replacen("M-25 0H0V160", "M200 0H225V160", 1);
+    let report = publication_report(&layered);
+    assert!(rule_ids(&report).contains(&"dual-axis"), "{report}");
+}
+
+#[test]
+fn publication_plotly_ribbon() {
+    let chart = r#"<div class="js-plotly-plot" id="chart"><svg class="main-svg" width="500" height="300">
+      <g class="scatterlayer" fill="none"><g class="trace">
+        <path class="js-line" stroke="blue" d="M50 140L200 60L400 170"/>
+        <path class="js-line" stroke="red" stroke-width="0" d="M50 180L200 100L400 210"/>
+        <path class="js-line" stroke="green" stroke-opacity="0" d="M50 100L200 20L400 130"/>
+      </g></g>
+      <g class="legend"><g class="traces"><text class="legendtext" x="420" y="40">Mean</text></g>
+        <g class="traces"><text class="legendtext" x="420" y="60">Interval</text></g></g>
+      <g id="symbol"><rect width="20" height="20" fill="rgb(0,0,254)"/></g>
+      </svg><div class="modebar"><svg width="200" height="30"></svg></div></div>
+      <script>
+      const gd = document.getElementById('chart');
+      gd._fullLayout = {showlegend:true,yaxis:{type:'linear',range:[10,40]}};
+      gd._fullData = [{type:'scatter',mode:'lines'},
+        {type:'scatter',mode:'lines',line:{width:0}},
+        {type:'scatter',mode:'lines',line:{width:0},fill:'tonexty'}];
+      for (let i=0;i<10;i++) gd.querySelector('svg:not(.main-svg)').innerHTML +=
+        `<rect x="${i*20}" width="18" height="18" fill="hsl(${i*32} 100% 50%)"/>`;
+      </script>"#;
+    let report = publication_report(chart);
+    let ids = rule_ids(&report);
+    for id in [
+        "non-zero-baseline",
+        "legend-instead-of-labels",
+        "cvd-collision",
+        "too-many-colors",
+    ] {
+        assert!(!ids.contains(&id), "{id}: {ids:?}");
+    }
+    assert!(ids.contains(&"interactive-chrome"));
+    assert!(!ids.contains(&"unlabeled-error-bars"));
+    let bands = chart
+        .replace("Mean", "Band A")
+        .replace("Interval", "Band B");
+    assert!(rule_ids(&publication_report(&bands)).contains(&"unlabeled-error-bars"));
+    let labeled = bands
+        .replace("Band A", "90% PI")
+        .replace("Band B", "95% CI");
+    assert!(!rule_ids(&publication_report(&labeled)).contains(&"unlabeled-error-bars"));
+    check_chrome_profiles(chart);
+    let hidden = chart.replace("class=\"modebar\"", "class=\"modebar\" hidden");
+    assert!(!rule_ids(&publication_report(&hidden)).contains(&"interactive-chrome"));
+    let anchored = chart.replace("fill:'tonexty'", "fill:'tozeroy'");
+    assert!(rule_ids(&publication_report(&anchored)).contains(&"non-zero-baseline"));
+    let area = chart
+        .replace("fill:'tonexty'", "fill:'tonexty',stackgroup:'total'")
+        .replace("stroke-width=\"0\"", "stroke-width=\"2\"")
+        .replace("class=\"modebar\"", "class=\"series\"");
+    let report = publication_report(&area);
+    let ids = rule_ids(&report);
+    for id in [
+        "non-zero-baseline",
+        "legend-instead-of-labels",
+        "too-many-colors",
+        "cvd-collision",
+    ] {
+        assert!(ids.contains(&id), "{id}: {ids:?}");
+    }
+}
+
+#[test]
+fn publication_ranged_areas_and_controls() {
+    let vega = r#"<div class="vega-embed"><svg class="marks" width="300" height="180">
+      <g class="mark-area role-mark"><path d="M20 30L150 50L150 90L20 70Z"/></g>
+      <text x="150" y="160">Band A</text></svg>
+      <details title="Click to view actions"><summary>Actions</summary></details></div>"#;
+    let mpl = r#"<svg width="300" height="180"><g id="figure_1"><g id="axes_1">
+      <g id="FillBetweenPolyCollection_1"><path d="M20 30L150 50L150 90L20 70Z"/></g>
+      <text x="150" y="160">Band A</text></g></g></svg>"#;
+    let anchored = vega.replace("L20 70", "L20 90");
+    assert!(!rule_ids(&publication_report(&anchored)).contains(&"unlabeled-error-bars"));
+    check_chrome_profiles(vega);
+    for chart in [vega, mpl] {
+        let report = publication_report(chart);
+        let ids = rule_ids(&report);
+        assert!(ids.contains(&"unlabeled-error-bars"), "{ids:?}");
+        assert_eq!(ids.contains(&"interactive-chrome"), chart == vega);
+        let clean = chart
+            .replace("Band A", "90% PI")
+            .replace("<details", "<details hidden");
+        let report = publication_report(&clean);
+        let ids = rule_ids(&report);
+        assert!(!ids.contains(&"unlabeled-error-bars") && !ids.contains(&"interactive-chrome"));
+    }
+}
+
+#[test]
+fn publication_annotation_geometry() {
+    let mpl = r#"<svg width="300" height="180"><g id="figure_1"><g id="axes_1">
+      <g id="line2d_1"><path d="M20 95H200V50" stroke="blue" fill="none"/></g>
+      <g id="text_1"><!-- Note --><g transform="translate(80 90) scale(1 -1)">
+      <path d="M0 -10H40V0H0Z"/></g></g></g></g></svg>"#;
+    assert!(rule_ids(&publication_report(mpl)).contains(&"text-over-data-mark"));
+    let chart = r#"<svg width="400" height="200">
+      <rect x="20" y="20" width="90" height="150" fill="navy"/>
+      <path d="M140 95L230 95V145H300" stroke="blue" fill="none"/>
+      <path d="M140 30L300 70" stroke="red" fill="none"/>
+      <text x="50" y="100" fill="white">42</text>
+      <text x="110" y="160">Adjacent</text><text x="302" y="150">End</text>
+      <g class="legend"><text x="150" y="100">Series</text></g>
+      <g class="axis"><text x="22" y="140">Tick</text></g>
+      </svg>"#;
+    assert!(!rule_ids(&publication_report(chart)).contains(&"text-over-data-mark"));
+    for (x, y) in [(80, 70), (155, 100), (210, 125), (185, 55)] {
+        let annotated = chart.replace(
+            "</svg>",
+            &format!(r#"<text x="{x}" y="{y}">Note here</text></svg>"#),
+        );
+        let report = publication_report(&annotated);
+        assert!(
+            rule_ids(&report).contains(&"text-over-data-mark"),
+            "{x} {y}: {report}"
+        );
+    }
+}
+
+#[test]
+fn publication_quantiles_zero_and_steps() {
+    let chart = r#"<div class="js-plotly-plot" id="chart">
+      <svg class="main-svg" width="500" height="300">
+        <g class="scatterlayer"><g class="trace">
+          <path class="js-line" fill="none" stroke="blue" d="M50 240L150 60L400 20"/>
+        </g></g>
+      </svg></div>
+      <script>
+      const gd = document.getElementById('chart');
+      gd._fullLayout = {yaxis:{type:'linear',range:[-200,300],zeroline:false}};
+      gd._fullData = [
+        {name:'ECDF',y:[0,0.5,1],line:{shape:'linear'}},
+        {name:'Change',y:[-150,100,250]},
+        {name:'q10',legendgroup:'A',y:[1,6,3]},
+        {name:'q50',legendgroup:'A',y:[4,5,6],fill:'tonexty'},
+        {name:'q90',legendgroup:'A',y:[7,8,9],fill:'tonexty'}
+      ].map(t => ({type:'scatter',mode:'lines',x:[1,3,9],...t}));
+      </script>"#;
+    let check = |html: &str, profile: &str, expected| {
+        check_series(&chart_report(html, profile), expected);
+    };
+    check(chart, "publication", [true; 3]);
+    check(chart, "dashboard", [false; 3]);
+    let nested = chart
+        .replace("[1,6,3]", "[1,2,3]")
+        .replace("shape:'linear'", "shape:'hv'")
+        .replace("zeroline:false", "zeroline:true");
+    check(&nested, "publication", [false; 3]);
+    let unrelated = chart
+        .replace(
+            "y:[1,6,3]}",
+            "y:[1,6,3]}, {name:'q90',legendgroup:'A',y:[3,7,5],fill:'tonexty'}",
+        )
+        .replace(
+            "q50',legendgroup:'A',y:[4,5,6],fill:'tonexty'",
+            "q10',legendgroup:'B',y:[4,5,6]",
+        )
+        .replace(
+            "q90',legendgroup:'A',y:[7,8,9]",
+            "q90',legendgroup:'B',y:[7,8,9]",
+        )
+        .replace("ECDF", "Temperature")
+        .replace("[-150,100,250]", "[50,100,250]");
+    check(&unrelated, "publication", [false; 3]);
+    let reference = chart.replace(
+        "yaxis:",
+        "shapes:[{type:'line',xref:'x domain',x0:0,x1:1,y0:0,y1:0}],yaxis:",
+    );
+    check(&reference, "publication", [true, false, true]);
+    let fan = chart
+        .replace("q10", "lo_90")
+        .replace("q50", "lo_50")
+        .replace("q90", "hi_50")
+        .replace("[-150,100,250]", "[0,100,250]");
+    check(&fan, "publication", [true, false, true]);
+}
+
+#[test]
+fn publication_vega_step_metadata() {
+    let chart = r#"<div class="vega-embed" data-vega-spec='{"mark":{"type":"line","interpolate":"linear"},"encoding":{"y":{"field":"empirical_cdf"}}}'>
+      <svg class="marks" width="500" height="300">
+        <g class="mark-line role-mark"><path stroke="blue" fill="none" d="M50 240L150 60L400 20"/></g>
+      </svg></div>"#;
+    let id = "step-function-interpolation";
+    assert!(rule_ids(&publication_report(chart)).contains(&id));
+    let steps = chart.replace("linear", "step-after");
+    assert!(!rule_ids(&publication_report(&steps)).contains(&id));
+}
+
+fn check_chrome_profiles(chart: &str) {
+    let report = chart_report(chart, "auto");
+    assert_eq!(report["profile"], "publication");
+    let ids = rule_ids(&report);
+    assert!(
+        ids.contains(&"interactive-chrome") && ids.contains(&"missing-source"),
+        "{ids:?}"
+    );
+    assert!(!rule_ids(&chart_report(chart, "dashboard")).contains(&"interactive-chrome"));
+    let app = format!("<nav><button>A</button><button>B</button><select></select></nav>{chart}");
+    assert_eq!(chart_report(&app, "auto")["profile"], "dashboard");
+}
+
+fn check_series(report: &Value, expected: [bool; 3]) {
+    let facts = &report["dom_metrics"]["figures"][0]["facts"];
+    if expected.iter().any(|&b| b) {
+        assert!(facts.is_object() && facts["error"].is_null(), "{facts}");
+    } else {
+        assert!(
+            facts.is_null() || (facts.is_object() && facts["error"].is_null()),
+            "{facts}"
+        );
+    }
+    let ids = rule_ids(report);
+    let observed = [
+        "crossing-quantile-bands",
+        "missing-zero-reference",
+        "step-function-interpolation",
+    ]
+    .map(|id| ids.contains(&id));
+    assert_eq!(observed, expected, "{ids:?}");
+}
+
+#[test]
+fn publication_matplotlib_series() {
+    // Matplotlib SVG stores labels as comments when text is converted to paths.
+    let chart = r#"<svg xmlns="http://www.w3.org/2000/svg" width="360" height="240">
+      <g id="figure_1"><g id="axes_1">
+        <g id="patch_2"><path d="M40 20H300V220H40Z" fill="white"/></g>
+        <g id="matplotlib.axis_2">
+          <g id="ytick_1"><g id="text_1"><text x="10" y="214">−150</text></g></g>
+          <g id="ytick_2"><g id="text_2"><text x="10" y="139">0</text></g></g>
+          <g id="ytick_3"><g id="text_3"><text x="10" y="14">250</text></g></g>
+        </g>
+        <g id="line2d_1"><path fill="none" stroke="blue" d="M50 210L150 50L280 80"/></g>
+        <g id="line2d_2"><path fill="none" stroke="red" d="M50 110L150 90L280 30"/></g>
+        <g id="text_4"><!-- ECDF --><path d="M150 5H180V15Z"/></g>
+        <g id="legend_1">
+          <g id="line2d_3"><path stroke="red" d="M300 30H320"/></g><g id="text_5"><!-- q90 --></g>
+          <g id="line2d_4"><path stroke="blue" d="M300 50H320"/></g><g id="text_6"><!-- q10 --></g>
+        </g>
+      </g></g></svg>"#;
+    let work = tempfile::tempdir().unwrap();
+    let svg = work.path().join("series.svg");
+    let check = |body: &str, expected| {
+        fs::write(&svg, body).unwrap();
+        check_series(
+            &json_ok(&["look", utf8(&svg), "--format", "json"]),
+            expected,
+        );
+    };
+    check(chart, [true; 3]);
+    let referenced = chart.replace(
+        "<g id=\"text_4\">",
+        r#"<g id="line2d_5"><path stroke="black" d="M40 134H300"/></g><g id="text_4">"#,
+    );
+    check(&referenced, [true, false, true]);
+    check(
+        &referenced.replace("stroke=\"black\"", "stroke=\"black\" opacity=\"0\""),
+        [true; 3],
+    );
+    let ordered = chart.replace("150 50", "150 100").replace("ECDF", "Change");
+    check(&ordered, [false, true, false]);
+    check(&ordered.replace("50 210", "50 120"), [false; 3]);
+    let negative = ordered
+        .replace("150 100L280 80", "150 190L280 170")
+        .replace("50 110L150 90L280 30", "50 180L150 160L280 150");
+    check(&negative, [false; 3]);
+    let steps = chart
+        .replace("q10", "A q10")
+        .replace("q90", "B q90")
+        .replace("L150 50L280 80", "H150V50H280V80")
+        .replace("L150 90L280 30", "H150V90H280V30");
+    check(&steps, [false, true, false]);
+}
+
+#[test]
+fn publication_matplotlib_intervals() {
+    let chart = r#"<svg width="360" height="220"><g id="figure_1"><g id="axes_1">
+        <g id="FillBetweenPolyCollection_1"><path fill="red" d="M10 40L150 40L300 40L300 180L150 180L10 180Z"/></g>
+        <g id="FillBetweenPolyCollection_2"><path fill="blue" d="M10 70L150 20L300 70L300 120L150 120L10 120Z"/></g>
+        <g id="legend_1">
+          <g id="patch_3"><path fill="blue" d="M300 30H320V40Z"/></g><g id="text_5"><!-- 50% PI --></g>
+          <g id="patch_4"><path fill="red" d="M300 50H320V60Z"/></g><g id="text_6"><!-- 90% PI --></g>
+        </g></g></g></svg>"#;
+    check_series(&publication_report(chart), [true, false, false]);
+    check_series(
+        &publication_report(&chart.replace("150 20", "150 60")),
+        [false; 3],
+    );
+}
+
+#[test]
+fn publication_vega_series() {
+    let chart = r#"<div class="vega-embed" data-vega-spec='{"hconcat":[{"facet":{"field":"region"},"spec":{
+      "data":{"values":[{"x":1,"q10":-150,"q90":80},{"x":2,"q10":250,"q90":100}]},
+      "encoding":{"x":{"field":"x","type":"quantitative"}},
+      "layer":[{"mark":"line","encoding":{"y":{"field":"q10"}}},
+               {"mark":"line","encoding":{"y":{"field":"q90"}}},
+               {"mark":{"type":"line","interpolate":"linear"},"encoding":{"y":{"field":"bid_curve"}}}]
+      }}]}'><svg class="marks" width="400" height="220">
+      <g class="mark-line role-mark"><path stroke="blue" fill="none" d="M40 180L300 40"/></g>
+      </svg></div>"#;
+    check_series(&publication_report(chart), [true; 3]);
+    let reference = chart.replace(
+        r#""layer":["#,
+        r#""layer":[{"mark":"rule","encoding":{"y":{"datum":0}}},"#,
+    );
+    check_series(&publication_report(&reference), [true, false, true]);
+    let clean = chart.replace("linear", "step-after").replace("250", "50");
+    check_series(&publication_report(&clean), [false, true, false]);
+    check_series(
+        &publication_report(&clean.replace("-150", "10")),
+        [false; 3],
+    );
+    check_series(
+        &publication_report(&clean.replace(":50,", ":-50,")),
+        [false; 3],
+    );
+    let separate = chart
+        .replace("q10", "A q10")
+        .replace("q90", "B q90")
+        .replace("bid_curve", "value");
+    check_series(&publication_report(&separate), [false, true, false]);
+}
+
+#[test]
+fn publication_python_step_semantics() {
+    let work = tempfile::tempdir().unwrap();
+    let file = work.path().join("lines.py");
+    let check = |src: &str, profile: &str, count| {
+        fs::write(&file, src).unwrap();
+        let report = json_ok(&[
+            "look",
+            utf8(&file),
+            "--static-only",
+            "--profile",
+            profile,
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            rule_ids(&report)
+                .iter()
+                .filter(|&&id| id == "step-function-interpolation")
+                .count(),
+            count,
+            "{report}"
+        );
+    };
+    let bad = r#"
+ax.plot(x, ecdf)
+ax.plot(x, y_step)
+other.plot(x, p)
+other.set_title("Bid curve")
+go.Scatter(x=x, y=y, name="Staircase", mode="lines")
+px.line(df, x="time", y="piecewise_constant")
+alt.Chart(df).mark_line().encode(x="x", y="empirical_cdf:Q")
+def plot_step_function():
+    plt.plot(x, values)
+"#;
+    check(bad, "auto", 7);
+    check(bad, "dashboard", 0);
+    check(
+        r#"
+ax.plot(x, temperature)
+ax.plot(time_step, temperature)
+ax.plot(x, ecdf, drawstyle="steps-post")
+ax.step(x, ecdf)
+go.Scatter(x=x, y=ecdf, line=dict(shape="hv"))
+go.Scatter(x=x, y=ecdf, line={"shape":"vhv"})
+go.Scatter(x=x, y=ecdf, mode="markers")
+px.line(df, y="bid_curve", line_shape="hvh")
+alt.Chart(df).mark_line(interpolate="step-after").encode(y="ecdf:Q")
+alt.Chart(df).mark_line().encode(y="temperature:Q")
+def ordinary():
+    other.plot(x, p)
+"#,
+        "auto",
+        0,
+    );
+}
+
+#[test]
+fn publication_rendered_vega_axes_and_labels() {
+    let chart = r#"<div class="vega-embed"><svg class="marks" width="360" height="240">
+      <g transform="translate(40 20)">
+        <path class="background" d="M0 0H280V200H0Z" fill="white"/>
+        <g class="role-axis" aria-label="X-axis for a linear scale with values from −2 to 2">
+          <g class="role-axis-label" text-anchor="middle">
+            <text x="0" y="215">−2</text><text x="140" y="215">0</text><text x="280" y="215">2</text>
+          </g>
+        </g>
+        <g class="mark-line role-mark" stroke="blue" fill="none">
+          <path aria-label="x: −2; lower: 1" d="M0 180L140 50L280 130"/>
+          <path aria-label="x: −2; upper: 3" d="M0 100L140 70L280 20"/>
+        </g>
+        <g class="mark-rule role-mark"><line x1="140" x2="140" y2="200" stroke="black" stroke-width="0"/></g>
+      </g></svg></div>"#;
+    check_series(&publication_report(chart), [true, true, false]);
+    let fixed = chart
+        .replace("140 50", "140 80")
+        .replace("stroke-width=\"0\"", "stroke-width=\"1\"");
+    check_series(&publication_report(&fixed), [false; 3]);
+}
+
+#[test]
+fn publication_plain_svg_series() {
+    let chart = r#"<svg width="360" height="240">
+      <g class="axis" stroke="black"><path d="M50 20V220"/><path d="M50 220H320"/></g>
+      <g text-anchor="end"><text x="40" y="24">1</text><text x="40" y="124">0</text><text x="40" y="224">−1</text></g>
+      <path data-series="q10" stroke="blue" fill="none" d="M50 210L150 60L300 130"/>
+      <path data-series="q90" stroke="red" fill="none" d="M50 80L150 90L300 30"/>
+    </svg>"#;
+    check_series(&publication_report(chart), [true, true, false]);
+    let fixed = chart.replace("150 60", "150 110").replace(
+        "</svg>",
+        r#"<line x1="50" x2="320" y1="120" y2="120" stroke="black"/></svg>"#,
+    );
+    check_series(&publication_report(&fixed), [false; 3]);
+}

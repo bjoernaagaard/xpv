@@ -1,4 +1,4 @@
-//! Distributions and uncertainty rules (6 findings): error bars, density bounds, overplotting.
+//! Distributions and uncertainty rules: error bars, density bounds, overplotting.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -11,7 +11,7 @@ use crate::ir::{AxisDim, MarkKind};
 
 static INTERVAL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)confidence|interval|standard (error|deviation)|\b(se|sd|ci|iqr)\b|±|percentile|quantile|min[\s–-]+max|\brange\b",
+        r"(?i)confidence|interval|standard (error|deviation)|\b(se|sd|ci|pi|iqr)\b|±|\+/-|percentile|quantile|min[\s–-]+max|\brange\b",
     )
     .expect("interval regex")
 });
@@ -25,14 +25,25 @@ static NONNEGATIVE_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("non-negative quantity regex")
 });
 
+pub(super) fn crossing_quantile_bands(ctx: &ChartContext<'_>) -> Outcome {
+    let count = ctx.facts.mark_count(&MarkKind::CrossedQuantile);
+    if count > 0 {
+        Outcome::fail(format!("declared quantiles out of order: {count}"))
+    } else {
+        Outcome::NotApplicable
+    }
+}
+
 pub(super) fn unlabeled_error_bars(ctx: &ChartContext<'_>) -> Outcome {
-    let count = ctx.facts.error_bars;
+    let count = ctx.facts.error_bars + ctx.facts.mark_count(&MarkKind::Ribbon);
     if count == 0 {
         Outcome::NotApplicable
     } else if any_text(ctx.texts, &INTERVAL_RE) {
         Outcome::Pass
     } else {
-        Outcome::fail(format!("{count} error bars without a stated meaning"))
+        Outcome::fail(format!(
+            "{count} error bars or ribbons without a stated meaning"
+        ))
     }
 }
 

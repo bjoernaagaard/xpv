@@ -40,6 +40,8 @@ macro_rules! catalog_rules {
 }
 
 catalog_rules! {
+    MissingZeroReference => Chart(integrity::missing_zero_reference),
+        "Draw a visible reference line at zero on the signed axis.";
     NonZeroBaseline => Chart(integrity::non_zero_baseline),
         "Start the bar axis at zero, or show the values as dots.";
     DualAxis => Chart(integrity::dual_axis),
@@ -56,8 +58,10 @@ catalog_rules! {
         "Draw bars on a linear axis from zero, or switch to dots on the log scale.";
     NonEqualAreaChoropleth => Chart(integrity::non_equal_area_choropleth),
         "Use an equal-area projection (Equal Earth, Albers) for shaded regions.";
+    CrossingQuantileBands => Chart(distributions::crossing_quantile_bands),
+        "Order quantiles at each input and keep inner prediction intervals inside outer intervals.";
     UnlabeledErrorBars => Chart(distributions::unlabeled_error_bars),
-        "State what the bars show (95% confidence interval, standard error, standard deviation).";
+        "State what the error bars or ribbons show (95% confidence interval, standard error, standard deviation).";
     DynamitePlot => Chart(distributions::dynamite_plot),
         "Show the estimate as a dot with its interval, or show the observations.";
     StackedOrOverlappingHistogram => Chart(distributions::stacked_or_overlapping_histogram),
@@ -108,12 +112,18 @@ catalog_rules! {
         "Label fewer ticks (5-10 per axis) at round values.";
     AlphabeticalOrder => Chart(encoding::alphabetical_order),
         "Sort the bars by value unless the categories have a natural order.";
+    StepFunctionInterpolation => Chart(encoding::step_function_interpolation),
+        "Use step interpolation, with steps after each observation for a right-continuous function.";
     ZeroMissingAmbiguity => Chart(encoding::zero_missing_ambiguity),
         "Mark missing values explicitly (n/a) so they differ from a zero bar.";
     LegendInsteadOfLabels => Chart(layout::legend_instead_of_labels),
         "Label each line at its end instead of using a legend.";
     LegendOrderMismatch => Chart(layout::legend_order_mismatch),
         "Order legend entries like the lines' end values, top to bottom.";
+    TextOverDataMark => Chart(layout::text_over_data_mark),
+        "Move the annotation away from bars and plotted lines.";
+    InteractiveChrome => Chart(layout::interactive_chrome),
+        "Set displayModeBar to false in Plotly or actions to false in Vega Embed.";
     LegendInsidePlot => Chart(layout::legend_inside_plot),
         "Move the legend outside the data region or label the data directly.";
     LabelCollision => Page(layout::label_collision),

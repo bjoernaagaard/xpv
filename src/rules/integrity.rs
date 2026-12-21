@@ -1,4 +1,4 @@
-//! Graphical integrity rules (8 findings): scale, baseline, dimensions, money, context.
+//! Graphical integrity rules: scale, baseline, dimensions, money, context.
 
 use std::sync::LazyLock;
 
@@ -46,6 +46,15 @@ static PROJECTION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)mercator|equirectangular|miller|natural earth|robinson")
         .expect("projection regex")
 });
+
+pub(super) fn missing_zero_reference(ctx: &ChartContext<'_>) -> Outcome {
+    let count = ctx.facts.mark_count(&MarkKind::UnreferencedAxis);
+    if count > 0 {
+        Outcome::fail(format!("signed axes without a zero reference: {count}"))
+    } else {
+        Outcome::NotApplicable
+    }
+}
 
 pub(super) fn non_zero_baseline(ctx: &ChartContext<'_>) -> Outcome {
     let Some((count, marks, axis)) = bar_value_axis(ctx.facts) else {
