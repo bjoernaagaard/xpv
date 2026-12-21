@@ -100,7 +100,7 @@ const probeFacts = (() => {
     canvasBaseRgba = [255, 255, 255, 1];
     const root = document.documentElement;
     if (!root) return canvasBaseRgba;
-    const probe = document.createElement("div");
+    const probe = document.createElementNS(root.namespaceURI, root instanceof SVGElement ? "g" : "div");
     probe.style.cssText = "position:fixed;width:0;height:0;visibility:hidden;pointer-events:none;background-color:Canvas;";
     root.appendChild(probe);
     try {
@@ -534,24 +534,25 @@ const probeFacts = (() => {
         facts.legend = xpvLegendFromItems(items, rectOf(legend));
       }
     }
-    finishChartMarks(facts, rules);
     const view = xpvVegaView(root);
     const scales = view && view._runtime ? view._runtime.scales || {} : {};
     for (const op of Object.values(scales)) {
       const value = op && op.value;
       if (typeof value === "function" && typeof value.fitSize === "function" && typeof value.type === "string") facts.projection = value.type;
     }
-    if (spec) {
-      if (!facts.projection) facts.projection = xpvVegaSpecProjection(spec);
-      xpvVegaDetectViolin(spec, view, facts);
-      for (const layer of spec.layer ?? [spec]) {
-        if ((layer.mark?.type ?? layer.mark) === "line" &&
-            (layer.mark.interpolate ?? spec.config?.line?.interpolate ?? "linear") === "linear" &&
-            xpvStepSeries(layer.encoding?.y?.field ?? spec.encoding?.y?.field)) {
-          xpvMark(facts, "interpolated_step");
-        }
-      }
+    if (spec) xpvVegaDetectViolin(spec, view, facts);
+    const checked = spec && xpvVegaSeries(spec, facts);
+    const marks = svg.querySelectorAll(".role-mark:is(.mark-line, .mark-area, .mark-rule) :is(path, line)");
+    const panels = new Map();
+    for (const mark of marks) {
+      const panel = panelOf(rectOf(mark));
+      if (!panels.has(panel)) panels.set(panel, []);
+      panels.get(panel).push(mark);
     }
+    for (const [panel, items] of panels) {
+      xpvSvgSeries(facts, panel, items, facts.legend, facts.title, checked);
+    }
+    finishChartMarks(facts, rules);
     return facts;
   }
 
@@ -567,20 +568,6 @@ const probeFacts = (() => {
       // Embed hosts may supply malformed JSON.
       return null;
     }
-  }
-
-  function xpvVegaSpecProjection(spec) {
-    if (!spec || typeof spec !== "object") return null;
-    if (spec.projection && typeof spec.projection.type === "string") return spec.projection.type;
-    for (const key of ["layer", "hconcat", "vconcat", "concat"]) {
-      if (Array.isArray(spec[key])) {
-        for (const child of spec[key]) {
-          const p = xpvVegaSpecProjection(child);
-          if (p) return p;
-        }
-      }
-    }
-    return spec.spec ? xpvVegaSpecProjection(spec.spec) : null;
   }
 
   // Detects Vega-Lite mirrored density violins (transform_density + centered mark_area)
@@ -625,17 +612,200 @@ const probeFacts = (() => {
     });
   }
 
-  // ---------------------------------------------------------------- Plotly
+  // Layers share axes. Concatenated views and facet values define distinct distributions.
+  function xpvVegaSeries(spec, facts) {
+    const families = new Map();
+    const checked = {axes: new Set(), quantiles: new Set(), layers: new Map()};
+    const signed = new Set();
+    const references = new Set();
+    let nextPanel = 1;
+    function visit(unit, panel, inherited, data, title, facets, layer) {
+      if (!facts.projection && isText(unit.projection?.type)) facts.projection = unit.projection.type;
+      const encoding = {...inherited, ...unit.encoding};
+      // Raw rows do not describe the rendered observations after a transform.
+      data = unit.transform?.length ? null : unit.data ?? data;
+      title = unit.title?.text ?? unit.title ?? title;
+      const scales = unit.resolve?.scale;
+      const independent = scales?.x === "independent" || scales?.y === "independent";
+      for (const [i, child] of (unit.layer ?? []).entries()) {
+        visit(child, independent && i > 0 ? nextPanel++ : panel, encoding, data, title, facets, i);
+      }
+      const concat = unit.hconcat ?? unit.vconcat ?? unit.concat ?? [];
+      for (const [i, child] of concat.entries()) {
+        visit(child, i === 0 ? panel : nextPanel++, encoding, data, title, facets);
+      }
+      if (unit.spec) {
+        const facet = unit.facet;
+        const fields = [facet, facet?.row, facet?.column].map(c => c?.field).filter(Boolean);
+        visit(unit.spec, panel, encoding, data, title, facets.concat(fields));
+      }
+      const mark = unit.mark;
+      const type = mark?.type ?? mark;
+      if (!mark || mark.opacity === 0 || mark.strokeOpacity === 0 || mark.strokeWidth === 0 ||
+          mark.stroke === "transparent" || encoding.opacity?.value === 0) return;
+      const rows = data?.values ?? spec.datasets?.[data?.name];
+      if (type === "rule") {
+        for (const dim of ["x", "y"]) {
+          const field = encoding[dim]?.field;
+          const zero = encoding[dim]?.datum === 0 || (field && Array.isArray(rows) && rows.some(r => r[field] === 0));
+          if (zero && !encoding[dim + "2"]) references.add(panel + dim);
+        }
+        return;
+      }
+      if (!["line", "area", "point", "circle"].includes(type)) return;
+      const {x, y, y2} = encoding;
+      if (layer != null) checked.layers.set(panel + ":" + layer, y?.field);
+      if (type === "line" && (mark.interpolate ?? spec.config?.line?.interpolate ?? "linear") === "linear" &&
+          [y?.field, y?.title, y?.axis?.title, title, unit.name].some(xpvStepSeries)) {
+        xpvMark(facts, "interpolated_step");
+      }
+      if (!Array.isArray(rows) || !y?.field || x?.aggregate || y.aggregate) return;
+      const fields = [encoding.color, encoding.stroke, encoding.strokeDash, ...asList(encoding.detail),
+        encoding.facet, encoding.row, encoding.column].map(c => c?.field).filter(Boolean);
+      const groups = new Map();
+      for (const row of rows) {
+        if (row[y.field] == null || (x?.field && row[x.field] == null) || (y2?.field && row[y2.field] == null)) continue;
+        const key = JSON.stringify([...facets, ...fields].map(f => row[f]));
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
+      }
+      for (const group of groups.values()) {
+        const xs = x?.field ? group.map(r => r[x.field]) : null;
+        const ys = group.map(r => r[y.field]);
+        for (const [dim, values] of [["x", xs], ["y", ys]]) {
+          const channel = encoding[dim];
+          if (!values || (channel.type && channel.type !== "quantitative") ||
+              (channel.scale?.type ?? "linear") !== "linear") continue;
+          if (values.some(Number.isFinite)) checked.axes.add(panel + dim);
+          if (values.some(v => Number.isFinite(v) && v < 0) && values.some(v => Number.isFinite(v) && v > 0)) {
+            signed.add(panel + dim);
+          }
+          if (type === "line" && values.length >= 2 && values.every(v => v === 0)) references.add(panel + dim);
+        }
+        if (!xs) continue;
+        const labels = fields.map(f => group[0][f]);
+        const names = [unit.name, y.title, y.field, ...labels];
+        const interval = y2?.field && names.find(s => isText(s) && INTERVAL_LABEL.test(s));
+        const name = interval || names.find(s => isText(s) && QUANTILE_LABEL.test(s));
+        const key = [panel, x.field, ...facets.map(f => group[0][f]), ...labels.filter(l => l !== name)];
+        if (interval) {
+          checked.quantiles.add(panel);
+          const bounds = group.map(r => [r[y.field], r[y2.field]].sort((a, b) => a - b));
+          xpvInterval(families, key, interval, xs, bounds);
+          continue;
+        }
+        if (name) {
+          checked.quantiles.add(panel);
+          xpvQuantile(families, key, {name, x: xs, y: ys});
+        }
+        if (y2?.field) {
+          xpvQuantile(families, key, {name: y2.field, x: xs, y: group.map(r => r[y2.field])});
+        }
+      }
+    }
+    visit(spec, 0, {}, null, null, []);
+    for (const levels of families.values()) {
+      if (xpvCrosses(levels)) xpvMark(facts, "crossed_quantile");
+    }
+    for (const axis of signed) {
+      if (!references.has(axis)) xpvMark(facts, "unreferenced_axis");
+    }
+    return checked;
+  }
+
+  function xpvSvgSeries(facts, panel, elements, legend, title, checked = null) {
+    const families = new Map();
+    const lines = [];
+    const references = [];
+    const yAxis = facts.axes.find(a => a.panel === panel && a.dim === "y");
+    const ticks = yAxis?.label_positions ?? [];
+    const first = ticks[0], last = ticks.at(-1);
+    // SVG y increases downward unless the numeric axis is reversed.
+    const sign = first && (last.y - first.y) * (numericTextValue(last.text) - numericTextValue(first.text)) > 0 ? 1 : -1;
+    for (const el of elements) {
+      const cs = getComputedStyle(el);
+      const box = rectOf(el);
+      if (cs.visibility !== "visible" || opacityChain(el) === 0 || (!box.width && !box.height)) continue;
+      const stroke = xpvVisibleStroke(cs);
+      const d = el.getAttribute("d");
+      const band = /[Zz]\s*$/.test(d) && cs.fill !== "none" && parseFloat(cs.fillOpacity) > 0;
+      if (!stroke && !band) continue;
+      if (stroke && (!box.width || !box.height)) references.push(box);
+      const color = band ? cs.fill : cs.stroke;
+      const entries = legend?.entries.filter(e => e.color === color) ?? [];
+      const aria = el.getAttribute("aria-label");
+      const fields = aria?.split(/;\s*|:\s*/);
+      const declared = fields?.find(s => QUANTILE_LABEL.test(s) || INTERVAL_LABEL.test(s));
+      const layer = checked && /layer_(\d+)_marks/.exec(el.parentElement.getAttribute("class"));
+      const field = layer && checked.layers.get(panel + ":" + layer[1]);
+      const name = el.getAttribute("data-series") ?? el.querySelector("title")?.textContent ??
+        (entries.length === 1 ? entries[0].text : declared ?? field ?? aria);
+      const points = el.points ? Array.from(el.points, p => [p.x, p.y]) : xpvPolyline(d);
+      if (box.width && box.height && (points?.length || el.matches("line"))) lines.push(box);
+      if (!points?.length || /[Mm].*[Mm]/s.test(d)) continue;
+      if (!band && !checked && [title, name, yAxis?.title].some(xpvStepSeries) &&
+          points.some(([x, y], i) => i && x !== points[i - 1][0] && y !== points[i - 1][1])) {
+        xpvMark(facts, "interpolated_step");
+      }
+      if (checked?.quantiles.has(panel) || !(band ? INTERVAL_LABEL : QUANTILE_LABEL).test(name)) continue;
+      const matrix = el.getScreenCTM();
+      const page = points.map(([x, y]) => new DOMPoint(x, y).matrixTransform(matrix));
+      if (band) {
+        const bounds = new Map();
+        for (const {x, y} of page) {
+          const [lo, hi] = bounds.get(x) ?? [Infinity, -Infinity];
+          bounds.set(x, [Math.min(lo, sign * y), Math.max(hi, sign * y)]);
+        }
+        xpvInterval(families, panel, name, [...bounds.keys()], [...bounds.values()]);
+      } else {
+        xpvQuantile(families, panel, {name, x: page.map(p => p.x), y: page.map(p => sign * p.y)});
+      }
+    }
+    for (const levels of families.values()) {
+      if (xpvCrosses(levels)) xpvMark(facts, "crossed_quantile");
+    }
+    for (const axis of facts.axes) {
+      if (axis.panel !== panel || checked?.axes.has(panel + axis.dim) || !["linear", "unknown"].includes(axis.scale)) continue;
+      const dim = axis.dim;
+      const size = dim === "y" ? "height" : "width";
+      const values = axis.label_positions.map(l => [numericTextValue(l.text), l[dim]]);
+      const neg = values.find(([v]) => v < 0);
+      const pos = values.find(([v]) => v > 0);
+      if (!neg || !pos) continue;
+      const zero = values.find(([v]) => v === 0)?.[1] ??
+        neg[1] - neg[0] * (pos[1] - neg[1]) / (pos[0] - neg[0]);
+      // Tick text centers can differ from their tick marks by a few pixels.
+      if (lines.some(b => b[dim] < zero - 2 && b[dim] + b[size] > zero + 2) &&
+          !references.some(b => b[size] === 0 && Math.abs(b[dim] - zero) <= 2)) {
+        xpvMark(facts, "unreferenced_axis");
+      }
+    }
+  }
+
+  const INTERVAL_LABEL = /^(?:(.+?)[ _-]+)?(\d{1,2})%\s*(PI|CI)$/i;
+
+  function xpvInterval(families, panel, name, x, bounds) {
+    const match = INTERVAL_LABEL.exec(name);
+    if (!match) return;
+    const [, model, coverage, kind] = match;
+    for (const [i, side] of ["lo", "hi"].entries()) {
+      xpvQuantile(families, panel, {
+        name: side + "_" + coverage, legendgroup: [model, kind], x, y: bounds.map(b => b[i]),
+      });
+    }
+  }
 
   function xpvStepSeries(label) {
     return typeof label === "string" &&
-      /(?:^|[ _-])(?:ecdf|empirical[ _-]+cdf|piecewise[ _-]+constant|step[ _-]+(?:series|curve|function)|auction[ _-]+step)(?:$|[ _-])/i.test(label);
+      /^step$|(?:^|[^a-z0-9])(?:ecdf|staircase|bid[ _-]+curve|empirical[ _-]+cdf|piecewise[ _-]+constant|step[ _-]+(?:series|curve|function|fn|values|y)|(?:auction|plot|y)[ _-]+step)(?:$|[^a-z0-9])/i.test(label);
   }
+
+  const QUANTILE_LABEL = /^(?:(.+?)[ _-]+)?(?:q(\d{2}|100)|(lo|hi|lower|upper)[ _-](\d{1,2})%?|(lower|upper))$/i;
 
   // Group only declared quantile levels of the same model on the same axes.
   function xpvQuantile(families, subplot, trace) {
     if (!isText(trace.name) || !trace.y) return;
-    const match = /^(?:(.+?)[ _-]+)?(?:q(\d{2}|100)|(lo|hi|lower|upper)[ _-](\d{1,2})%?|(lower|upper))$/i.exec(trace.name.trim());
+    const match = QUANTILE_LABEL.exec(trace.name.trim());
     if (!match) return;
     const [, model, q, side, coverage, bound] = match;
     const family = q ? "quantile" : side ? "interval" : "bounds";
@@ -670,6 +840,8 @@ const probeFacts = (() => {
     }
     return false;
   }
+
+  // ---------------------------------------------------------------- Plotly
 
   function xpvVisibleLine(trace) {
     return trace.mode?.includes("lines") && trace.line?.width !== 0 &&
@@ -1263,12 +1435,14 @@ const probeFacts = (() => {
 
   function xpvMplText(g) {
     const c = Array.from(g.childNodes).find((n) => n.nodeType === 8);
-    return c ? c.nodeValue.trim() : "";
+    return c ? c.nodeValue.trim() : g.querySelector("text")?.textContent.trim() ?? "";
   }
 
   function xpvMplFacts(svg) {
     const facts = xpvEmptyFacts();
     const axesGroups = Array.from(svg.querySelectorAll("g[id^='axes_']"));
+    const sup = svg.querySelector(":scope > g > g[id^='text_']");
+    if (sup) facts.title = xpvMplText(sup) || null;
     const rules = [];
     axesGroups.forEach((axes, panel) => {
       const bgPatch = axes.querySelector(":scope > g[id^='patch_'] path");
@@ -1300,8 +1474,12 @@ const probeFacts = (() => {
       axes.querySelectorAll(":scope > g[id^='matplotlib.axis_']").forEach((axis, ai) => {
         const dim = axis.querySelector(":scope > g[id^='ytick_']") ? "y" : axis.querySelector(":scope > g[id^='xtick_']") ? "x" : ai === 0 ? "x" : "y";
         const tickGroups = Array.from(axis.querySelectorAll(`:scope > g[id^='${dim}tick_']`));
-        const labels = tickGroups.map((t) => t.querySelector("g[id^='text_']")).filter(Boolean)
-          .map((g) => ({ text: xpvMplText(g), ...xpvCenter(rectOf(g)) })).filter((l) => l.text);
+        const labels = tickGroups.flatMap(t => {
+          const label = t.querySelector("g[id^='text_']");
+          const text = label && xpvMplText(label);
+          const tick = t.querySelector("g[id^='line2d_'] use");
+          return text ? [{text, ...xpvCenter(rectOf(tick ?? label))}] : [];
+        });
         const titleG = axis.querySelector(":scope > g[id^='text_']");
         let grid = false;
         let gridColor = null;
@@ -1360,16 +1538,17 @@ const probeFacts = (() => {
         const items = texts.map((t) => {
           const prev = t.previousElementSibling;
           const path = prev ? prev.querySelector("path") : null;
-          return { text: xpvMplText(t), color: path ? getComputedStyle(path).stroke : null };
+          const style = path && getComputedStyle(path);
+          return { text: xpvMplText(t), color: style ? (prev.id.startsWith("patch_") ? style.fill : style.stroke) : null };
         });
         facts.legend = xpvLegendFromItems(items, rectOf(legend));
       }
       const titleG = Array.from(axes.querySelectorAll(":scope > g[id^='text_']")).map(xpvMplText).filter(Boolean);
+      const paths = axes.querySelectorAll(":scope > g:is([id^='line2d_'], [id^='LineCollection_'], [id^='FillBetweenPolyCollection_'], [id^='PolyCollection_']) > path");
+      xpvSvgSeries(facts, panel, paths, legend && facts.legend, titleG[0] ?? (axesGroups.length === 1 ? facts.title : null));
       if (titleG.length && !facts.title) facts.title = titleG[0];
       if (titleG.length > 1 && facts.lines.length) facts.direct_labels = true;
     });
-    const sup = Array.from(svg.querySelectorAll(":scope > g > g[id^='text_']")).map(xpvMplText).filter(Boolean);
-    if (sup.length) facts.title = sup[0];
     finishChartMarks(facts, rules);
     return facts;
   }
@@ -1436,6 +1615,11 @@ const probeFacts = (() => {
         );
         if (hasEndLabel) facts.direct_labels = true;
       }
+    }
+    if (geom.svg) {
+      const paths = Array.from(geom.svg.querySelectorAll("path, line, polyline"))
+        .filter(el => !el.closest("defs, clipPath, .legend, .axis"));
+      xpvSvgSeries(facts, 0, paths, facts.legend, facts.title);
     }
     finishChartMarks(facts, grid.rules);
     return facts;
@@ -1606,7 +1790,7 @@ const probeFacts = (() => {
       }
     }
 
-    return { cRect, strokes, fills, texts, continuousColors: svgGradientColors(svg) };
+    return { svg, cRect, strokes, fills, texts, continuousColors: svgGradientColors(svg) };
   }
 
   function xpvSvgChartFacts(svg) {
@@ -2125,6 +2309,7 @@ const probeFacts = (() => {
       if (backend === "echarts") return xpvEchartsFacts(root);
       if (backend === "uplot") return xpvUplotFacts(root);
       if (backend === "observable-plot") return xpvPlotFacts(root);
+      if (backend === "svg") return xpvSvgChartFacts(root);
       if (backend === "matplotlib") return xpvMplFacts(root);
     } catch (err) {
       // Isolate library failures to their figure and report them through ChartFacts.error.

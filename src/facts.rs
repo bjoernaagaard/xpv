@@ -73,6 +73,7 @@ pub(crate) enum AstSignalKind {
         fix: &'static str,
     },
     DynamitePlot,
+    StepFunctionInterpolation,
     RainbowColorscale {
         token: String,
         fix: &'static str,

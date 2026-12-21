@@ -150,7 +150,8 @@ pub(crate) fn evaluate_ast_facts(
     }
 
     if ast.has_viz_or_table {
-        for id in STATIC_AST_RULES {
+        let python = (source == RuleSource::AstPy).then_some(FindingId::StepFunctionInterpolation);
+        for id in STATIC_AST_RULES.into_iter().chain(python) {
             if catalog.applies_to_profile(id, profile) {
                 results.applied.record(None, id);
             }
@@ -178,6 +179,10 @@ fn lower_ast_signal(signal: AstSignal, source: RuleSource) -> (RuleMeta, Violati
         AstSignalKind::PieChart { measured, fix } => {
             make(FindingId::PieChart, fix, measured.to_string())
         }
+        AstSignalKind::StepFunctionInterpolation => default_fix(
+            FindingId::StepFunctionInterpolation,
+            "linear interpolation on a declared step series",
+        ),
         AstSignalKind::DynamitePlot => default_fix(
             FindingId::DynamitePlot,
             "bar chart with error bars hides distribution shape",

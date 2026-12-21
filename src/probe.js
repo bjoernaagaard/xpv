@@ -931,7 +931,7 @@ async function measureDom() {
     document.querySelectorAll("button, select, input, [role='tab'], [role='switch']"),
   ).filter((el) => !el.closest(".modebar") && !hiddenByStyle(el)).length;
   const gridCardContainers = document.querySelectorAll(".react-grid-layout, [data-grid], figure, article").length;
-  const dashboardShell = figures.some(f => f.facts?.marks.interactive_control) || (hasAppLandmark && visibleControls >= 3) || gridCardContainers >= 2 && visibleControls >= 2;
+  const dashboardShell = (hasAppLandmark && visibleControls >= 3) || gridCardContainers >= 2 && visibleControls >= 2;
 
   return {
     viewport_width: vw,

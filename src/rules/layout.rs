@@ -1,4 +1,4 @@
-//! Words, legends, typography, geometry, and layout rules (20 findings).
+//! Layout rules cover text, legends, geometry, and interactive controls.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
