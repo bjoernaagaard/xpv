@@ -343,8 +343,8 @@ mod tests {
         assert_eq!(catalog.groups.len(), 6, "six rule groups");
         assert_eq!(
             catalog.rules.len(),
-            86,
-            "68 mechanical + 18 checklist rules"
+            89,
+            "71 mechanical + 18 checklist rules"
         );
         let mechanical = catalog
             .rules
@@ -356,7 +356,7 @@ mod tests {
             .iter()
             .filter(|r| r.mode == RuleMode::Checklist)
             .count();
-        assert_eq!(mechanical, 68, "mechanical rule count");
+        assert_eq!(mechanical, 71, "mechanical rule count");
         assert_eq!(checklist, 18, "checklist rule count");
         assert_eq!(
             FindingId::ALL.len(),

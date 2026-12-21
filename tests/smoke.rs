@@ -1249,3 +1249,80 @@ fn publication_annotation_geometry() {
         );
     }
 }
+
+#[test]
+fn publication_quantiles_zero_and_steps() {
+    let chart = r#"<div class="js-plotly-plot" id="chart">
+      <svg class="main-svg" width="500" height="300">
+        <g class="scatterlayer"><g class="trace">
+          <path class="js-line" fill="none" stroke="blue" d="M50 240L150 60L400 20"/>
+        </g></g>
+      </svg></div>
+      <script>
+      const gd = document.getElementById('chart');
+      gd._fullLayout = {yaxis:{type:'linear',range:[-200,300],zeroline:false}};
+      gd._fullData = [
+        {name:'ECDF',y:[0,0.5,1],line:{shape:'linear'}},
+        {name:'Change',y:[-150,100,250]},
+        {name:'q10',legendgroup:'A',y:[1,6,3]},
+        {name:'q50',legendgroup:'A',y:[4,5,6],fill:'tonexty'},
+        {name:'q90',legendgroup:'A',y:[7,8,9],fill:'tonexty'}
+      ].map(t => ({type:'scatter',mode:'lines',x:[1,3,9],...t}));
+      </script>"#;
+    let rules = [
+        "crossing-quantile-bands",
+        "missing-zero-reference",
+        "step-function-interpolation",
+    ];
+    let check = |html: &str, profile: &str, expected: [bool; 3]| {
+        let report = chart_report(html, profile);
+        let ids = rule_ids(&report);
+        assert_eq!(rules.map(|id| ids.contains(&id)), expected, "{ids:?}");
+    };
+    check(chart, "publication", [true; 3]);
+    check(chart, "dashboard", [false; 3]);
+    let nested = chart
+        .replace("[1,6,3]", "[1,2,3]")
+        .replace("shape:'linear'", "shape:'hv'")
+        .replace("zeroline:false", "zeroline:true");
+    check(&nested, "publication", [false; 3]);
+    let unrelated = chart
+        .replace(
+            "y:[1,6,3]}",
+            "y:[1,6,3]}, {name:'q90',legendgroup:'A',y:[3,7,5],fill:'tonexty'}",
+        )
+        .replace(
+            "q50',legendgroup:'A',y:[4,5,6],fill:'tonexty'",
+            "q10',legendgroup:'B',y:[4,5,6]",
+        )
+        .replace(
+            "q90',legendgroup:'A',y:[7,8,9]",
+            "q90',legendgroup:'B',y:[7,8,9]",
+        )
+        .replace("ECDF", "Temperature")
+        .replace("[-150,100,250]", "[50,100,250]");
+    check(&unrelated, "publication", [false; 3]);
+    let reference = chart.replace(
+        "yaxis:",
+        "shapes:[{type:'line',xref:'x domain',x0:0,x1:1,y0:0,y1:0}],yaxis:",
+    );
+    check(&reference, "publication", [true, false, true]);
+    let fan = chart
+        .replace("q10", "lo_90")
+        .replace("q50", "lo_50")
+        .replace("q90", "hi_50")
+        .replace("[-150,100,250]", "[0,100,250]");
+    check(&fan, "publication", [true, false, true]);
+}
+
+#[test]
+fn publication_vega_step_metadata() {
+    let chart = r#"<div class="vega-embed" data-vega-spec='{"mark":{"type":"line","interpolate":"linear"},"encoding":{"y":{"field":"empirical_cdf"}}}'>
+      <svg class="marks" width="500" height="300">
+        <g class="mark-line role-mark"><path stroke="blue" fill="none" d="M50 240L150 60L400 20"/></g>
+      </svg></div>"#;
+    let id = "step-function-interpolation";
+    assert!(rule_ids(&publication_report(chart)).contains(&id));
+    let steps = chart.replace("linear", "step-after");
+    assert!(!rule_ids(&publication_report(&steps)).contains(&id));
+}

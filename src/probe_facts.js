@@ -544,6 +544,13 @@ const probeFacts = (() => {
     if (spec) {
       if (!facts.projection) facts.projection = xpvVegaSpecProjection(spec);
       xpvVegaDetectViolin(spec, view, facts);
+      for (const layer of spec.layer ?? [spec]) {
+        if ((layer.mark?.type ?? layer.mark) === "line" &&
+            (layer.mark.interpolate ?? spec.config?.line?.interpolate ?? "linear") === "linear" &&
+            xpvStepSeries(layer.encoding?.y?.field ?? spec.encoding?.y?.field)) {
+          xpvMark(facts, "interpolated_step");
+        }
+      }
     }
     return facts;
   }
@@ -620,6 +627,87 @@ const probeFacts = (() => {
 
   // ---------------------------------------------------------------- Plotly
 
+  function xpvStepSeries(label) {
+    return typeof label === "string" &&
+      /(?:^|[ _-])(?:ecdf|empirical[ _-]+cdf|piecewise[ _-]+constant|step[ _-]+(?:series|curve|function)|auction[ _-]+step)(?:$|[ _-])/i.test(label);
+  }
+
+  // Group only declared quantile levels of the same model on the same axes.
+  function xpvQuantile(families, subplot, trace) {
+    if (!isText(trace.name) || !trace.y) return;
+    const match = /^(?:(.+?)[ _-]+)?(?:q(\d{2}|100)|(lo|hi|lower|upper)[ _-](\d{1,2})%?|(lower|upper))$/i.exec(trace.name.trim());
+    if (!match) return;
+    const [, model, q, side, coverage, bound] = match;
+    const family = q ? "quantile" : side ? "interval" : "bounds";
+    const key = JSON.stringify([subplot, trace.legendgroup, model, family]);
+    if (!families.has(key)) families.set(key, new Map());
+    const levels = families.get(key);
+    // Wider intervals have smaller lower bounds and larger upper bounds.
+    const level = q ? Number(q) : (/^lo/i.test(side ?? bound) ? -1 : 1) * Number(coverage ?? 1);
+    // Duplicate levels leave the estimator identity ambiguous.
+    if (!levels || levels.has(level)) {
+      families.set(key, null);
+      return;
+    }
+    const samples = new Map();
+    for (let i = 0; i < trace.y.length; i++) {
+      const x = trace.x ? trace.x[i] : (trace.x0 ?? 0) + i * (trace.dx ?? 1);
+      if (x == null || !Number.isFinite(trace.y[i])) continue;
+      samples.set(x, samples.has(x) ? null : trace.y[i]);
+    }
+    levels.set(level, samples);
+  }
+
+  function xpvCrosses(levels) {
+    if (!levels || levels.size < 2) return false;
+    const lower = new Map();
+    for (const level of Array.from(levels.keys()).sort((a, b) => a - b)) {
+      for (const [x, y] of levels.get(level)) {
+        if (y == null) continue;
+        if (lower.get(x) > y) return true;
+        lower.set(x, y);
+      }
+    }
+    return false;
+  }
+
+  function xpvVisibleLine(trace) {
+    return trace.mode?.includes("lines") && trace.line?.width !== 0 &&
+      !isTransparentColor(trace.line?.color ?? "black");
+  }
+
+  function xpvSignedAxes(axes, layout, subplot, t) {
+    if (!t.mode?.includes("markers") && !xpvVisibleLine(t) && (!t.fill || t.fill === "none")) return;
+    for (const dim of ["x", "y"]) {
+      const key = subplot + dim;
+      const id = t[dim + "axis"] || dim;
+      const other = dim === "x" ? t.yaxis || "y" : t.xaxis || "x";
+      const axis = layout[dim + "axis" + id.slice(1)];
+      const values = t[dim];
+      const paired = t[other[0]];
+      if (axes.has(key) || axis?.type !== "linear" || !values?.some) continue;
+      const plotted = (v, i) => Number.isFinite(v) && (!paired || paired[i] != null);
+      if (values.some((v, i) => plotted(v, i) && v < 0) &&
+          values.some((v, i) => plotted(v, i) && v > 0)) axes.set(key, {axis, id, other});
+    }
+  }
+
+  function xpvZeroReference(layout, {axis, id, other}, traces) {
+    const dim = id[0];
+    const perpendicular = other[0];
+    if (axis.visible !== false && axis.zeroline && axis.zerolinewidth !== 0 &&
+        !isTransparentColor(axis.zerolinecolor ?? "black")) return true;
+    if (traces.some((t) => t.opacity !== 0 && xpvVisibleLine(t) &&
+        (t[dim + "axis"] ?? dim) === id && (t[perpendicular + "axis"] ?? perpendicular) === other &&
+        t[dim]?.length >= 2 && t[dim].every?.((v) => v === 0))) return true;
+    return (layout.shapes || []).some((s) =>
+      s.type === "line" && s.visible !== false && s.opacity !== 0 &&
+      s.line?.width !== 0 && !isTransparentColor(s.line?.color ?? "black") &&
+      (s[dim + "ref"] ?? dim) === id && s[dim + "0"] === 0 && s[dim + "1"] === 0 &&
+      [other, other + " domain", "paper"].includes(s[perpendicular + "ref"] ?? perpendicular) &&
+      s[perpendicular + "0"] !== s[perpendicular + "1"]);
+  }
+
   function xpvPlotlyFacts(gd) {
     const facts = xpvEmptyFacts();
     const L = gd._fullLayout || {};
@@ -670,6 +758,8 @@ const probeFacts = (() => {
       }
     }
     const previousScatter = new Map();
+    const quantiles = new Map();
+    const signedAxes = new Map();
     let spline = false;
     for (const t of data) {
       const type = t.type;
@@ -680,9 +770,17 @@ const probeFacts = (() => {
         if (t.error_y && t.error_y.visible) facts.error_bars += (t.y || []).length;
       } else if (type === "scatter" || type === "scattergl") {
         if (mode.includes("lines") && t.line?.shape === "spline") spline = true;
-        // An unstacked tonexty spans two curves on the same subplot.
-        // Without a preceding curve Plotly falls back to filling to zero.
         const subplot = (t.xaxis || "x") + (t.yaxis || "y");
+        if (t.opacity !== 0 && !t.stackgroup) {
+          xpvQuantile(quantiles, subplot, t);
+          if (xpvVisibleLine(t) && (t.line?.shape ?? "linear") === "linear" && xpvStepSeries(t.name) &&
+              t.y?.some((y, i) => i > 0 && Number.isFinite(y) && Number.isFinite(t.y[i - 1]) &&
+                y !== t.y[i - 1] && (!t.x || t.x[i] !== t.x[i - 1]))) {
+            xpvMark(facts, "interpolated_step");
+          }
+          xpvSignedAxes(signedAxes, L, subplot, t);
+        }
+        // Without a preceding curve Plotly falls back to filling to zero.
         const previous = previousScatter.get(subplot);
         const interval = t.fill === "tonexty" && previous && !previous.stackgroup && !t.stackgroup;
         if (interval) xpvMark(facts, "ribbon");
@@ -749,6 +847,12 @@ const probeFacts = (() => {
     const dataNotes = annotations.filter((a) => a.xref !== "paper" && !/ domain$/.test(a.xref || ""));
     if (dataNotes.length && facts.lines.length) facts.direct_labels = true;
     xpvFinishPoints(facts);
+    for (const levels of quantiles.values()) {
+      if (xpvCrosses(levels)) xpvMark(facts, "crossed_quantile");
+    }
+    for (const axis of signedAxes.values()) {
+      if (!xpvZeroReference(L, axis, data)) xpvMark(facts, "unreferenced_axis");
+    }
     return facts;
   }
 

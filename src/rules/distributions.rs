@@ -1,4 +1,4 @@
-//! Distributions and uncertainty rules (6 findings): error bars, density bounds, overplotting.
+//! Distributions and uncertainty rules: error bars, density bounds, overplotting.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -24,6 +24,15 @@ static NONNEGATIVE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)generation|load|demand|capacity|consumption|hours|count|share|volume|\b[GMkT]W\b|\bMWh\b|%")
         .expect("non-negative quantity regex")
 });
+
+pub(super) fn crossing_quantile_bands(ctx: &ChartContext<'_>) -> Outcome {
+    let count = ctx.facts.mark_count(&MarkKind::CrossedQuantile);
+    if count > 0 {
+        Outcome::fail(format!("declared quantiles out of order: {count}"))
+    } else {
+        Outcome::NotApplicable
+    }
+}
 
 pub(super) fn unlabeled_error_bars(ctx: &ChartContext<'_>) -> Outcome {
     let count = ctx.facts.error_bars + ctx.facts.mark_count(&MarkKind::Ribbon);

@@ -24,8 +24,20 @@ groups:
 
 rules:
   # ---------------------------------------------------------------------------
-  # 1. Scale integrity (8 mechanical + 3 checklist)
+  # 1. Scale integrity (9 mechanical + 3 checklist)
   # ---------------------------------------------------------------------------
+  - id: missing-zero-reference
+    group: scale-integrity
+    severity: warning
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Signed data have a visible zero reference."
+    why: "A visible zero line separates gains from losses and locates sign changes."
+    measure: "Checks axes where a line, scatter or area series has both negative and positive observations."
+    fix: "Draw a visible reference line at zero on the signed axis."
+    standards: ["Cleveland (1985), The Elements of Graphing Data", "Tufte (1983), The Visual Display of Quantitative Information"]
+
   - id: non-zero-baseline
     group: scale-integrity
     severity: error
@@ -155,8 +167,20 @@ rules:
     fix: "Disaggregate by key subgroup, show finer intervals, or accompany means with quantiles."
 
   # ---------------------------------------------------------------------------
-  # 2. Distribution fidelity (6 mechanical + 3 checklist)
+  # 2. Distribution fidelity (7 mechanical + 3 checklist)
   # ---------------------------------------------------------------------------
+  - id: crossing-quantile-bands
+    group: distribution-fidelity
+    severity: error
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Quantiles of one distribution never decrease as probability increases."
+    why: "A higher conditional quantile cannot fall below a lower one at the same input."
+    measure: "Compares labeled quantiles within one series group at shared x values."
+    fix: "Order quantiles at each input and keep inner prediction intervals inside outer intervals."
+    standards: ["Koenker and Bassett (1978), Regression Quantiles"]
+
   - id: unlabeled-error-bars
     group: distribution-fidelity
     severity: warning
@@ -383,7 +407,7 @@ rules:
     fix: "Add concise annotations anchored cleanly with short leader lines to major events or thresholds."
 
   # ---------------------------------------------------------------------------
-  # 4. Encoding and perception (12 mechanical + 3 checklist)
+  # 4. Encoding and perception (13 mechanical + 3 checklist)
   # ---------------------------------------------------------------------------
   - id: pie-chart
     group: encoding-perception
@@ -509,6 +533,18 @@ rules:
     measure: "Flags nominal bar charts whose non-temporal, non-ordinal category labels appear in alphabetical order."
     fix: "Sort nominal categories by value (descending or ascending) unless an intrinsic order applies."
 
+  - id: step-function-interpolation
+    group: encoding-perception
+    severity: warning
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Step functions stay constant between jumps."
+    why: "Joining jump points with slopes changes crossing locations and the area under the curve."
+    measure: "Checks explicitly labeled step functions and empirical CDFs for linear interpolation."
+    fix: "Use step interpolation, with steps after each observation for a right-continuous function."
+    standards: ["Piecewise constant functions and right continuity"]
+
   - id: zero-missing-ambiguity
     group: encoding-perception
     severity: error
@@ -554,7 +590,7 @@ rules:
     fix: "Replace unnecessary maps with sorted bars, dot plots, or cartograms when value ranking is the real goal."
 
   # ---------------------------------------------------------------------------
-  # 5. Typography and layout (19 mechanical + 3 checklist)
+  # 5. Typography and layout (21 mechanical + 3 checklist)
   # ---------------------------------------------------------------------------
   - id: legend-instead-of-labels
     group: typography-layout
