@@ -242,6 +242,11 @@ const probeFacts = (() => {
     return slopes;
   }
 
+  function xpvVisibleStroke(cs) {
+    return cs.stroke !== "none" && !isTransparentColor(cs.stroke) &&
+      parseFloat(cs.strokeWidth) > 0 && parseFloat(cs.strokeOpacity) > 0;
+  }
+
   function xpvSvgLine(el, facts) {
     const cs = getComputedStyle(el);
     const r = rectOf(el);
@@ -399,12 +404,20 @@ const probeFacts = (() => {
       const inside = facts.panels.findIndex((p) => xpvInside(rect, p, 2));
       if (inside >= 0 || !dim) return inside < 0 ? 0 : inside;
       let best = 0;
-      let bestOverlap = -1;
+      let bestOverlap = -Infinity;
+      let bestGap = Infinity;
       facts.panels.forEach((p, i) => {
         const overlap = dim === "x"
           ? Math.min(rect.x + rect.width, p.x + p.width) - Math.max(rect.x, p.x)
           : Math.min(rect.y + rect.height, p.y + p.height) - Math.max(rect.y, p.y);
-        if (overlap > bestOverlap) { bestOverlap = overlap; best = i; }
+        const gap = dim === "x"
+          ? Math.max(p.y - rect.y - rect.height, rect.y - p.y - p.height, 0)
+          : Math.max(p.x - rect.x - rect.width, rect.x - p.x - p.width, 0);
+        if (overlap > bestOverlap || (overlap === bestOverlap && gap < bestGap)) {
+          bestOverlap = overlap;
+          bestGap = gap;
+          best = i;
+        }
       });
       return best;
     };
@@ -417,7 +430,10 @@ const probeFacts = (() => {
       const grid = Array.from(axis.querySelectorAll("g.role-axis-grid line, g.role-axis-grid path"));
       const gridColor = grid.length ? xpvEffectiveStroke(grid[0], facts.background) : null;
       const dim = m ? m[1].toLowerCase() : (rect.width > rect.height ? "x" : "y");
-      const panel = panelOf(rect, dim);
+      // Concatenated views can have identical axis spans. Prefer the group
+      // containing the panel background, falling back to geometry for shared axes.
+      const owners = leaves.filter((b) => b.el.parentElement.contains(axis));
+      const panel = owners.length === 1 ? leaves.indexOf(owners[0]) : panelOf(rect, dim);
       const plot = facts.panels[panel];
       let side = dim === "x" ? "bottom" : "left";
       if (plot) {
@@ -584,7 +600,7 @@ const probeFacts = (() => {
   function xpvPlotlyFacts(gd) {
     const facts = xpvEmptyFacts();
     const L = gd._fullLayout || {};
-    const data = (gd._fullData ?? []).filter((t) => t.visible !== false);
+    const data = (gd._fullData ?? []).filter((t) => t.visible !== false && t.visible !== "legendonly");
     const titleText = stringOrNull(L.title?.text);
     facts.title = titleText && !/^Click to enter/.test(titleText) ? titleText : null;
     const drags = Array.from(gd.querySelectorAll(".draglayer .nsewdrag"));
@@ -630,6 +646,7 @@ const probeFacts = (() => {
         facts.legend = xpvLegendFromItems(items, rectOf(leg.querySelector(".bg") || leg));
       }
     }
+    const previousScatter = new Map();
     let spline = false;
     for (const t of data) {
       const type = t.type;
@@ -639,10 +656,14 @@ const probeFacts = (() => {
         if (Array.isArray(shape) ? shape.some(Boolean) : shape) facts.pattern = true;
         if (t.error_y && t.error_y.visible) facts.error_bars += (t.y || []).length;
       } else if (type === "scatter" || type === "scattergl") {
-        if (mode.includes("lines")) {
-          if (t.line && t.line.shape === "spline") spline = true;
-          if (t.fill && t.fill !== "none") xpvMark(facts, "area");
-        }
+        if (mode.includes("lines") && t.line?.shape === "spline") spline = true;
+        // An unstacked tonexty spans two curves on the same subplot.
+        // Without a preceding curve Plotly falls back to filling to zero.
+        const subplot = (t.xaxis || "x") + (t.yaxis || "y");
+        const previous = previousScatter.get(subplot);
+        const interval = t.fill === "tonexty" && previous && !previous.stackgroup && !t.stackgroup;
+        if (t.fill && t.fill !== "none" && !interval) xpvMark(facts, "area");
+        previousScatter.set(subplot, t);
         if (mode.includes("markers")) {
           const m = t.marker || {};
           const op = Array.isArray(m.opacity) ? minOf(m.opacity) : (m.opacity ?? 1) * (t.opacity ?? 1);
@@ -681,6 +702,7 @@ const probeFacts = (() => {
     }
     for (const p of gd.querySelectorAll(".barlayer .point path")) xpvSvgBar(p, facts, 0);
     for (const p of gd.querySelectorAll(".scatterlayer .trace .js-line")) {
+      if (!xpvVisibleStroke(getComputedStyle(p)) || !p.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
       xpvSvgLine(p, facts);
       if (spline) facts.lines[facts.lines.length - 1].curved = true;
     }
@@ -1981,6 +2003,6 @@ const probeFacts = (() => {
   return {
     boundingRect, effectiveBg, finiteOr, maxOf, minOf, numericTextValue, opacityChain,
     pageRect, rectOf, seenColor, xpvChartFacts, xpvEmptyFacts, xpvMplText, xpvNormalizeCssColor,
-    xpvPixelPalette, xpvVegaView,
+    xpvPixelPalette, xpvVegaView, xpvVisibleStroke,
   };
 })();

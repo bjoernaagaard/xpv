@@ -1057,3 +1057,114 @@ fn mcp_http_token_and_allowlists_guard_wildcard_bind() {
         ],
     );
 }
+
+fn publication_report(body: &str) -> Value {
+    let work = tempfile::tempdir().expect("tempdir");
+    let html = work.path().join("publication.html");
+    fs::write(&html, format!("<!doctype html><body>{body}")).expect("write fixture");
+    json_ok(&["look", utf8(&html), "--format", "json"])
+}
+
+#[test]
+fn publication_axis_titles_and_ticks() {
+    let report = publication_report(
+        r#"
+      <div class="vega-embed"><svg class="marks" width="360" height="200">
+        <g class="role-axis"><g class="role-axis-title"><text transform="translate(30 140) rotate(-90)">Height</text></g>
+        <g class="role-axis-label"><text transform="translate(120 150) rotate(-90)">January</text></g></g>
+      </svg></div>
+      <div class="js-plotly-plot"><svg width="360" height="200">
+        <text class="ytitle" transform="translate(30 140) rotate(-90)">Speed</text>
+      </svg></div>
+      <svg width="360" height="200"><g id="figure_1"><g id="axes_1"><g id="matplotlib.axis_2">
+        <g id="text_1"><!-- Weight --><g transform="translate(30 140) rotate(-90) scale(.14)">
+        <path d="M0 0H300V80H0Z"/></g></g>
+      </g></g></g></svg>"#,
+    );
+    let rotated: Vec<_> = report["defects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["rule_id"] == "rotated-ticks")
+        .collect();
+    assert_eq!(rotated.len(), 1, "{rotated:?}");
+    assert!(rotated[0].to_string().contains("January"), "{rotated:?}");
+}
+
+#[test]
+fn publication_panel_axes() {
+    let panels = r#"<div class="vega-embed"><svg class="marks" width="650" height="220">
+      <g transform="translate(50 10)"><path class="background" d="M0 0H200V160H0Z"/>
+        <g class="role-axis"><path d="M-25 0H0V160"/></g></g>
+      <g transform="translate(360 10)"><path class="background" d="M0 0H200V160H0Z"/>
+        <g class="role-axis"><path d="M-25 0H0V160"/></g></g>
+      </svg></div>"#;
+    let report = publication_report(panels);
+    assert!(!rule_ids(&report).contains(&"dual-axis"), "{report}");
+    let rows = panels
+        .replace("360 10", "50 210")
+        .replace("height=\"220\"", "height=\"400\"");
+    assert!(!rule_ids(&publication_report(&rows)).contains(&"dual-axis"));
+    let facets = r#"<div class="vega-embed"><svg class="marks" width="650" height="220">
+      <g class="role-scope">
+        <path class="background" d="M50 10H250V170H50Z"/>
+        <path class="background" d="M360 10H560V170H360Z"/>
+        <g class="role-axis"><path d="M25 10H50V170"/></g>
+        <g class="role-axis"><path d="M335 10H360V170"/></g>
+      </g></svg></div>"#;
+    assert!(!rule_ids(&publication_report(facets)).contains(&"dual-axis"));
+    let layered = panels
+        .replace("360 10", "50 10")
+        .replacen("M-25 0H0V160", "M200 0H225V160", 1);
+    let report = publication_report(&layered);
+    assert!(rule_ids(&report).contains(&"dual-axis"), "{report}");
+}
+
+#[test]
+fn publication_plotly_ribbon() {
+    let chart = r#"<div class="js-plotly-plot" id="chart"><svg class="main-svg" width="500" height="300">
+      <g class="scatterlayer" fill="none"><g class="trace">
+        <path class="js-line" stroke="blue" d="M50 140L200 60L400 170"/>
+        <path class="js-line" stroke="red" stroke-width="0" d="M50 180L200 100L400 210"/>
+        <path class="js-line" stroke="green" stroke-opacity="0" d="M50 100L200 20L400 130"/>
+      </g></g>
+      <g class="legend"><g class="traces"><text class="legendtext" x="420" y="40">Mean</text></g>
+        <g class="traces"><text class="legendtext" x="420" y="60">Interval</text></g></g>
+      <g id="symbol"><rect width="20" height="20" fill="rgb(0,0,254)"/></g>
+      </svg><div class="modebar"><svg width="200" height="30"></svg></div></div>
+      <script>
+      const gd = document.getElementById('chart');
+      gd._fullLayout = {showlegend:true,yaxis:{type:'linear',range:[10,40]}};
+      gd._fullData = [{type:'scatter',mode:'lines'},
+        {type:'scatter',mode:'lines',line:{width:0}},
+        {type:'scatter',mode:'lines',line:{width:0},fill:'tonexty'}];
+      for (let i=0;i<10;i++) gd.querySelector('svg:not(.main-svg)').innerHTML +=
+        `<rect x="${i*20}" width="18" height="18" fill="hsl(${i*32} 100% 50%)"/>`;
+      </script>"#;
+    let report = publication_report(chart);
+    let ids = rule_ids(&report);
+    for id in [
+        "non-zero-baseline",
+        "legend-instead-of-labels",
+        "cvd-collision",
+        "too-many-colors",
+    ] {
+        assert!(!ids.contains(&id), "{id}: {ids:?}");
+    }
+    let anchored = chart.replace("fill:'tonexty'", "fill:'tozeroy'");
+    assert!(rule_ids(&publication_report(&anchored)).contains(&"non-zero-baseline"));
+    let area = chart
+        .replace("fill:'tonexty'", "fill:'tonexty',stackgroup:'total'")
+        .replace("stroke-width=\"0\"", "stroke-width=\"2\"")
+        .replace("class=\"modebar\"", "class=\"series\"");
+    let report = publication_report(&area);
+    let ids = rule_ids(&report);
+    for id in [
+        "non-zero-baseline",
+        "legend-instead-of-labels",
+        "too-many-colors",
+        "cvd-collision",
+    ] {
+        assert!(ids.contains(&id), "{id}: {ids:?}");
+    }
+}

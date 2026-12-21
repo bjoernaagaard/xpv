@@ -3,7 +3,7 @@ async function measureDom() {
   const {
     boundingRect, effectiveBg, finiteOr, maxOf, minOf, numericTextValue, opacityChain,
     pageRect, rectOf, seenColor, xpvChartFacts, xpvEmptyFacts, xpvMplText, xpvNormalizeCssColor,
-    xpvPixelPalette, xpvVegaView,
+    xpvPixelPalette, xpvVegaView, xpvVisibleStroke,
   } = probeFacts;
   const { isTransparentColor, matrixRotationDeg } = window.__xpvProbeHook;
   const vw = window.innerWidth;
@@ -126,6 +126,10 @@ async function measureDom() {
   }
 
   function textRotationDeg(el) {
+    // Axis titles follow the axis direction. Matplotlib nests tick labels
+    // under tick groups, but places the title directly under the axis.
+    if (el.closest(".role-axis-title, g[id^='matplotlib.axis_'] > g[id^='text_']") ||
+        Array.from(el.classList).some((name) => /^[xy]\d*title$/.test(name))) return 0;
     let matrix = el.getScreenCTM?.();
     if (!matrix) {
       matrix = new DOMMatrix();
@@ -496,14 +500,19 @@ async function measureDom() {
       for (const el of root.querySelectorAll(markSelectors)) {
         if (!el.closest("svg")) continue;
         if (el.closest("defs, clipPath, mask, pattern, marker")) continue;
+        if (figures[fi].backend === "plotly" && el.closest(".modebar, #symbol")) continue;
         if (el.tagName.toLowerCase() === "use" && el.closest("g[id^='text_']")) continue;
         const r = el.getBoundingClientRect();
         if (r.width <= 0 && r.height <= 0) continue;
         // Plot backgrounds and frames span the whole figure: they are not data marks.
         if (r.width >= rr.width * 0.9 && r.height >= rr.height * 0.9) continue;
-        markCount += 1;
         const cs = getComputedStyle(el);
-        for (const raw of [cs.fill, cs.stroke]) {
+        if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+        const fill = parseFloat(cs.fillOpacity) > 0 ? cs.fill : "none";
+        const stroke = xpvVisibleStroke(cs) ? cs.stroke : "none";
+        if (fill === "none" && stroke === "none") continue;
+        markCount += 1;
+        for (const raw of [fill, stroke]) {
           if (isTransparentColor(raw) || raw === "none" || raw.startsWith("url(")) continue;
           const color = xpvNormalizeCssColor(raw);
           let entry = seenColors.get(color);
