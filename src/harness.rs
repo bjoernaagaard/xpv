@@ -104,7 +104,12 @@ for val in reversed(list(ns.values())):
     mod = getattr(type(val), "__module__", "")
     if hasattr(val, "to_html") and ("plotly" in mod or "altair" in mod or "styler" in cls.lower()):
         try:
-            rendered = val.to_html(include_plotlyjs="cdn") if "plotly" in mod else val.to_html()
+            if "plotly" in mod:
+                rendered = val.to_html(include_plotlyjs="cdn", config={"displayModeBar": False})
+            elif "altair" in mod:
+                rendered = val.to_html(embed_options={"actions": False})
+            else:
+                rendered = val.to_html()
             sys.stdout.write(rendered)
             sys.exit(0)
         except Exception as exc:
