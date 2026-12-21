@@ -589,6 +589,28 @@ rules:
     measure: "Checks whether the legend bounding box intersects the active data region or marks."
     fix: "Move the legend outside the plot area (top/bottom/margin) or use direct series labels."
 
+  - id: text-over-data-mark
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [dashboard, publication]
+    surfaces: [chart]
+    invariant: "Annotations leave bars and plotted lines readable."
+    why: "Text across a bar edge or curve can hide the value or direction of change."
+    measure: "Checks for a bar covering at least a quarter of a text box or a line crossing its inner 60 percent. Excludes contained numeric bar labels."
+    fix: "Offset the annotation into open space and use a leader line if needed."
+
+  - id: interactive-chrome
+    group: typography-layout
+    severity: warning
+    mode: mechanical
+    profiles: [publication]
+    surfaces: [chart]
+    invariant: "Published figures omit interactive toolbars and action menus."
+    why: "Controls occupy space and suggest actions unavailable in a static export."
+    measure: "Detects visible Plotly mode bars and Vega action controls."
+    fix: "Set displayModeBar to false in Plotly or actions to false in Vega Embed."
+
   - id: label-collision
     group: typography-layout
     severity: warning

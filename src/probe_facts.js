@@ -247,11 +247,19 @@ const probeFacts = (() => {
       parseFloat(cs.strokeWidth) > 0 && parseFloat(cs.strokeOpacity) > 0;
   }
 
+  // Retain the adapter's data elements for geometry checks without serializing DOM nodes.
+  const svgDataMarks = new WeakMap();
+  function rememberMark(facts, el, bar, points) {
+    if (!svgDataMarks.has(facts)) svgDataMarks.set(facts, []);
+    svgDataMarks.get(facts).push({ el, bar, points });
+  }
+
   function xpvSvgLine(el, facts) {
     const cs = getComputedStyle(el);
     const r = rectOf(el);
     const d = el.getAttribute("d") || "";
     const pts = xpvPolyline(d);
+    rememberMark(facts, el, false, pts);
     const ctm = el.getScreenCTM ? el.getScreenCTM() : null;
     let endY = r.y + r.height / 2;
     let slopes = [];
@@ -268,6 +276,7 @@ const probeFacts = (() => {
   }
 
   function xpvSvgBar(el, facts, panelIndex) {
+    rememberMark(facts, el, true, null);
     const cs = getComputedStyle(el);
     const r = rectOf(el);
     facts.bars.push({ x: r.x, y: r.y, width: r.width, height: r.height, fill: cs.fill, opacity: parseFloat(cs.opacity) * parseFloat(cs.fillOpacity || 1), label: null, value: null, panel: panelIndex });
@@ -381,6 +390,16 @@ const probeFacts = (() => {
     return Array.from(grad.querySelectorAll("stop"), (s) => getComputedStyle(s).stopColor).filter(isText);
   }
 
+  // A range traces two varying boundaries in opposite directions. A normal
+  // area chart returns along a fixed baseline instead.
+  function hasRangeBoundaries(pts) {
+    if (!pts || pts.length < 4 || pts.length % 2) return false;
+    const upper = pts.slice(0, pts.length / 2);
+    const lower = pts.slice(pts.length / 2).reverse();
+    return upper.every(([x], i) => x === lower[i][0]) &&
+      [upper, lower].every(side => side.some(([, y]) => y !== side[0][1]));
+  }
+
   // ---------------------------------------------------------------- Vega (SVG)
 
   function xpvVegaFacts(root) {
@@ -453,6 +472,7 @@ const probeFacts = (() => {
         grid_color: gridColor,
       });
     }
+    const spec = xpvVegaSpec(root);
     const rules = [];
     for (const g of svg.querySelectorAll("g.role-mark")) {
       const role = (g.getAttribute("aria-roledescription") || "").replace(/ mark container$/, "");
@@ -462,7 +482,11 @@ const probeFacts = (() => {
       if (/^(line|trail)$/.test(type) || cls.includes("mark-line")) {
         for (const p of g.querySelectorAll("path")) xpvSvgLine(p, facts);
       } else if (cls.includes("mark-area")) {
-        xpvMark(facts, "area", items.length);
+        const layer = /layer_(\d+)_marks/.exec(cls);
+        const unit = layer ? spec?.layer?.[Number(layer[1])] : spec;
+        const ranged = unit?.encoding ? unit.encoding.y2?.field :
+          items.some(p => hasRangeBoundaries(xpvPolyline(p.getAttribute("d"))));
+        xpvMark(facts, ranged ? "ribbon" : "area", items.length);
       } else if (cls.includes("mark-arc")) {
         xpvMark(facts, "arc", items.length);
       } else if (cls.includes("mark-rect")) {
@@ -517,7 +541,6 @@ const probeFacts = (() => {
       const value = op && op.value;
       if (typeof value === "function" && typeof value.fitSize === "function" && typeof value.type === "string") facts.projection = value.type;
     }
-    const spec = xpvVegaSpec(root);
     if (spec) {
       if (!facts.projection) facts.projection = xpvVegaSpecProjection(spec);
       xpvVegaDetectViolin(spec, view, facts);
@@ -662,7 +685,8 @@ const probeFacts = (() => {
         const subplot = (t.xaxis || "x") + (t.yaxis || "y");
         const previous = previousScatter.get(subplot);
         const interval = t.fill === "tonexty" && previous && !previous.stackgroup && !t.stackgroup;
-        if (t.fill && t.fill !== "none" && !interval) xpvMark(facts, "area");
+        if (interval) xpvMark(facts, "ribbon");
+        else if (t.fill && t.fill !== "none") xpvMark(facts, "area");
         previousScatter.set(subplot, t);
         if (mode.includes("markers")) {
           const m = t.marker || {};
@@ -1214,9 +1238,16 @@ const probeFacts = (() => {
         coll.querySelectorAll("path").forEach((p) => { const r = xpvVerticalRule(p); if (r) rules.push(r); });
         xpvMark(facts, "rule");
       }
-      const polygons = axes.querySelectorAll(":scope > g[id^='PolyCollection_']").length;
-      const bands = axes.querySelectorAll(":scope > g[id^='FillBetweenPolyCollection_']").length;
-      if (polygons + bands) xpvMark(facts, polygons > 1 ? "violin" : "area", polygons + bands);
+      let polygons = 0, bands = 0;
+      for (const group of axes.querySelectorAll(":scope > g[id^='PolyCollection_'], :scope > g[id^='FillBetweenPolyCollection_']")) {
+        // Older Matplotlib versions used PolyCollection for fill_between.
+        // The polygon repeats the first and last points of its return edge.
+        const pts = xpvPolyline(group.querySelector("path")?.getAttribute("d"));
+        if (group.id.startsWith("FillBetweenPolyCollection_") || hasRangeBoundaries(pts?.slice(1, -1))) bands++;
+        else polygons++;
+      }
+      if (bands) xpvMark(facts, "ribbon", bands);
+      if (polygons) xpvMark(facts, polygons > 1 ? "violin" : "area", polygons);
       if (axes.querySelector(":scope > g[id^='Poly3DCollection_'], :scope > g[id^='pane']") || /3d/i.test(axes.id)) facts.three_d = true;
       if (axes.querySelector("image")) xpvMark(facts, "cell");
       const legend = axes.querySelector(":scope > g[id^='legend_']") || (panel === 0 ? svg.querySelector("g#figure_1 > g[id^='legend_']") : null);
@@ -2003,6 +2034,6 @@ const probeFacts = (() => {
   return {
     boundingRect, effectiveBg, finiteOr, maxOf, minOf, numericTextValue, opacityChain,
     pageRect, rectOf, seenColor, xpvChartFacts, xpvEmptyFacts, xpvMplText, xpvNormalizeCssColor,
-    xpvPixelPalette, xpvVegaView, xpvVisibleStroke,
+    xpvPixelPalette, xpvVegaView, xpvVisibleStroke, xpvPolyline, svgPathIsRect, svgDataMarks,
   };
 })();

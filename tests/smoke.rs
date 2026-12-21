@@ -1059,10 +1059,21 @@ fn mcp_http_token_and_allowlists_guard_wildcard_bind() {
 }
 
 fn publication_report(body: &str) -> Value {
+    chart_report(body, "publication")
+}
+
+fn chart_report(body: &str, profile: &str) -> Value {
     let work = tempfile::tempdir().expect("tempdir");
     let html = work.path().join("publication.html");
     fs::write(&html, format!("<!doctype html><body>{body}")).expect("write fixture");
-    json_ok(&["look", utf8(&html), "--format", "json"])
+    json_ok(&[
+        "look",
+        utf8(&html),
+        "--format",
+        "json",
+        "--profile",
+        profile,
+    ])
 }
 
 #[test]
@@ -1151,6 +1162,21 @@ fn publication_plotly_ribbon() {
     ] {
         assert!(!ids.contains(&id), "{id}: {ids:?}");
     }
+    assert!(ids.contains(&"interactive-chrome"));
+    assert!(!ids.contains(&"unlabeled-error-bars"));
+    let bands = chart
+        .replace("Mean", "Band A")
+        .replace("Interval", "Band B");
+    assert!(rule_ids(&publication_report(&bands)).contains(&"unlabeled-error-bars"));
+    let labeled = bands
+        .replace("Band A", "90% PI")
+        .replace("Band B", "95% CI");
+    assert!(!rule_ids(&publication_report(&labeled)).contains(&"unlabeled-error-bars"));
+    for profile in ["auto", "dashboard"] {
+        assert!(!rule_ids(&chart_report(chart, profile)).contains(&"interactive-chrome"));
+    }
+    let hidden = chart.replace("class=\"modebar\"", "class=\"modebar\" hidden");
+    assert!(!rule_ids(&publication_report(&hidden)).contains(&"interactive-chrome"));
     let anchored = chart.replace("fill:'tonexty'", "fill:'tozeroy'");
     assert!(rule_ids(&publication_report(&anchored)).contains(&"non-zero-baseline"));
     let area = chart
@@ -1166,5 +1192,60 @@ fn publication_plotly_ribbon() {
         "cvd-collision",
     ] {
         assert!(ids.contains(&id), "{id}: {ids:?}");
+    }
+}
+
+#[test]
+fn publication_ranged_areas_and_controls() {
+    let vega = r#"<div class="vega-embed"><svg class="marks" width="300" height="180">
+      <g class="mark-area role-mark"><path d="M20 30L150 50L150 90L20 70Z"/></g>
+      <text x="150" y="160">Band A</text></svg>
+      <details title="Click to view actions"><summary>Actions</summary></details></div>"#;
+    let mpl = r#"<svg width="300" height="180"><g id="figure_1"><g id="axes_1">
+      <g id="FillBetweenPolyCollection_1"><path d="M20 30L150 50L150 90L20 70Z"/></g>
+      <text x="150" y="160">Band A</text></g></g></svg>"#;
+    let anchored = vega.replace("L20 70", "L20 90");
+    assert!(!rule_ids(&publication_report(&anchored)).contains(&"unlabeled-error-bars"));
+    for chart in [vega, mpl] {
+        let report = publication_report(chart);
+        let ids = rule_ids(&report);
+        assert!(ids.contains(&"unlabeled-error-bars"), "{ids:?}");
+        assert_eq!(ids.contains(&"interactive-chrome"), chart == vega);
+        let clean = chart
+            .replace("Band A", "90% PI")
+            .replace("<details", "<details hidden");
+        let report = publication_report(&clean);
+        let ids = rule_ids(&report);
+        assert!(!ids.contains(&"unlabeled-error-bars") && !ids.contains(&"interactive-chrome"));
+    }
+}
+
+#[test]
+fn publication_annotation_geometry() {
+    let mpl = r#"<svg width="300" height="180"><g id="figure_1"><g id="axes_1">
+      <g id="line2d_1"><path d="M20 95H200V50" stroke="blue" fill="none"/></g>
+      <g id="text_1"><!-- Note --><g transform="translate(80 90) scale(1 -1)">
+      <path d="M0 -10H40V0H0Z"/></g></g></g></g></svg>"#;
+    assert!(rule_ids(&publication_report(mpl)).contains(&"text-over-data-mark"));
+    let chart = r#"<svg width="400" height="200">
+      <rect x="20" y="20" width="90" height="150" fill="navy"/>
+      <path d="M140 95L230 95V145H300" stroke="blue" fill="none"/>
+      <path d="M140 30L300 70" stroke="red" fill="none"/>
+      <text x="50" y="100" fill="white">42</text>
+      <text x="110" y="160">Adjacent</text><text x="302" y="150">End</text>
+      <g class="legend"><text x="150" y="100">Series</text></g>
+      <g class="axis"><text x="22" y="140">Tick</text></g>
+      </svg>"#;
+    assert!(!rule_ids(&publication_report(chart)).contains(&"text-over-data-mark"));
+    for (x, y) in [(80, 70), (155, 100), (210, 125), (185, 55)] {
+        let annotated = chart.replace(
+            "</svg>",
+            &format!(r#"<text x="{x}" y="{y}">Note here</text></svg>"#),
+        );
+        let report = publication_report(&annotated);
+        assert!(
+            rule_ids(&report).contains(&"text-over-data-mark"),
+            "{x} {y}: {report}"
+        );
     }
 }

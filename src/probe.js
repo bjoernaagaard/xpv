@@ -3,7 +3,7 @@ async function measureDom() {
   const {
     boundingRect, effectiveBg, finiteOr, maxOf, minOf, numericTextValue, opacityChain,
     pageRect, rectOf, seenColor, xpvChartFacts, xpvEmptyFacts, xpvMplText, xpvNormalizeCssColor,
-    xpvPixelPalette, xpvVegaView, xpvVisibleStroke,
+    xpvPixelPalette, xpvVegaView, xpvVisibleStroke, xpvPolyline, svgPathIsRect, svgDataMarks,
   } = probeFacts;
   const { isTransparentColor, matrixRotationDeg } = window.__xpvProbeHook;
   const vw = window.innerWidth;
@@ -72,6 +72,87 @@ async function measureDom() {
       box = box ? { left: Math.max(box.left, u.left), right: Math.min(box.right, u.right), top: Math.max(box.top, u.top), bottom: Math.min(box.bottom, u.bottom) } : u;
     }
     return box;
+  }
+
+  function barCoverage(t, b) {
+    const w = Math.min(t.right, b.right) - Math.max(t.left, b.left);
+    const h = Math.min(t.bottom, b.bottom) - Math.max(t.top, b.top);
+    return Math.max(0, w) * Math.max(0, h) / (t.width * t.height);
+  }
+
+  // Clip a stroke segment to the inner text box, ignoring grazes at glyph edges.
+  function crossesText(t, a, b) {
+    const inset = 0.2;
+    let lo = 0, hi = 1;
+    for (const [axis, start, size] of [["x", t.left, t.width], ["y", t.top, t.height]]) {
+      const min = start + inset * size, max = start + (1 - inset) * size;
+      const d = b[axis] - a[axis];
+      if (!d) {
+        if (a[axis] <= min || a[axis] >= max) return false;
+        continue;
+      }
+      const u = (min - a[axis]) / d, v = (max - a[axis]) / d;
+      lo = Math.max(lo, Math.min(u, v));
+      hi = Math.min(hi, Math.max(u, v));
+    }
+    return hi > lo;
+  }
+
+  function genericMarks(root) {
+    return Array.from(root.querySelectorAll("rect, path, polyline, line"), el => {
+      let points = null;
+      if (el.matches("path")) points = xpvPolyline(el.getAttribute("d"));
+      if (el.matches("polyline")) points = Array.from(el.points, p => [p.x, p.y]);
+      if (el.matches("line")) points = [[el.x1.baseVal.value, el.y1.baseVal.value], [el.x2.baseVal.value, el.y2.baseVal.value]];
+      const bar = el.matches("rect") || (points && svgPathIsRect(points) && /z\s*$/i.test(el.getAttribute("d")));
+      return { el, bar, points };
+    });
+  }
+
+  function countOccludedText(root, figure) {
+    const generic = figure.backend === "svg";
+    const candidates = generic ? genericMarks(root) : svgDataMarks.get(figure.facts);
+    if (!candidates?.length) return 0;
+    const excluded = "defs, clipPath, mask, .axis, .tick, .legend, .grid, .role-axis, .role-title, .role-legend, " +
+      "g[id^='legend_'], g[id^='matplotlib.axis_'], .xaxislayer-above, .yaxislayer-above, .g-xtitle, .g-ytitle";
+    const marks = [];
+    for (const { el, bar, points } of candidates) {
+      if (el.closest(excluded) || hiddenByStyle(el)) continue;
+      const cs = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      const svg = el.ownerSVGElement;
+      if (bar) {
+        if (cs.fill === "none" || isTransparentColor(cs.fill) || parseFloat(cs.fillOpacity) * opacityChain(el) < 0.5) continue;
+        const frame = svg.getBoundingClientRect();
+        if (rect.width >= frame.width * 0.9 && rect.height >= frame.height * 0.9) continue;
+        marks.push({ rect, clip: clipBox(el, svg) });
+      } else if (xpvVisibleStroke(cs)) {
+        // Never join separate subpaths across a missing observation.
+        if (el.matches("path") && /[Mm].*[Mm]/s.test(el.getAttribute("d"))) continue;
+        const matrix = el.getScreenCTM();
+        if (!matrix || !points || points.length < 2) continue;
+        if (generic && el.matches("line") && (!rect.width || !rect.height) && !el.matches(".line, .series")) continue;
+        marks.push({ rect, clip: clipBox(el, svg), points: points.map(([x, y]) => new DOMPoint(x, y).matrixTransform(matrix)) });
+      }
+    }
+    if (!marks.length) return 0;
+    let count = 0;
+    for (const el of root.querySelectorAll("text, g[id^='text_']")) {
+      if (el.closest(excluded) || hiddenByStyle(el) || textRotationDeg(el)) continue;
+      if (el.matches("g") && el.querySelector("text")) continue;
+      const label = el.matches("text") ? el.textContent.trim() : xpvMplText(el);
+      const t = el.getBoundingClientRect();
+      if (!label || !t.width || !t.height) continue;
+      const hit = marks.some(({ rect, clip, points }) => {
+        if (rect.right < t.left || rect.left > t.right || rect.bottom < t.top || rect.top > t.bottom) return false;
+        if (clip && barCoverage(t, clip) < 0.5) return false;
+        if (points) return points.some((p, i) => i && crossesText(t, points[i - 1], p));
+        const coverage = barCoverage(t, rect);
+        return coverage >= 0.25 && !(coverage >= 0.98 && numericTextValue(label) !== null);
+      });
+      if (hit) count++;
+    }
+    return count;
   }
 
   // Filled SVG shapes per <svg>, in paint (document) order, for backdrop lookups.
@@ -298,7 +379,9 @@ async function measureDom() {
     if (el.closest("nav, header, button, a, [role='button']")) continue;
     const marks = el.querySelectorAll("rect, path, circle, line, polyline, polygon, ellipse").length;
     const texts = el.querySelectorAll("text").length;
-    if (marks >= 3 && texts >= 1) addFigure(el, "svg", "svg");
+    if (texts && (marks >= 3 || (marks && countOccludedText(el, { backend: "svg" })))) {
+      addFigure(el, "svg", "svg");
+    }
   }
   for (const el of document.querySelectorAll("canvas")) {
     const r = el.getBoundingClientRect();
@@ -370,6 +453,18 @@ async function measureDom() {
       figure.facts = twinError !== null
         ? { ...xpvEmptyFacts(), error: twinError }
         : xpvChartFacts(root, figure.backend);
+      const controls = ["plotly", "vega"].includes(figure.backend)
+        ? root.querySelectorAll('.modebar, .vega-actions, details[title="Click to view actions"]') : [];
+      const visibleControls = Array.from(controls).filter(el => {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && !hiddenByStyle(el);
+      });
+      const occluded = countOccludedText(root, figure);
+      if (visibleControls.length || occluded) {
+        figure.facts ??= xpvEmptyFacts();
+        if (visibleControls.length) figure.facts.marks.interactive_control = visibleControls.length;
+        if (occluded) figure.facts.marks.occluded_text = occluded;
+      }
     }
     measureSvgText();
     measureMatplotlibText();
@@ -836,7 +931,7 @@ async function measureDom() {
     document.querySelectorAll("button, select, input, [role='tab'], [role='switch']"),
   ).filter((el) => !el.closest(".modebar") && !hiddenByStyle(el)).length;
   const gridCardContainers = document.querySelectorAll(".react-grid-layout, [data-grid], figure, article").length;
-  const dashboardShell = (hasAppLandmark && visibleControls >= 3) || gridCardContainers >= 2 && visibleControls >= 2;
+  const dashboardShell = figures.some(f => f.facts?.marks.interactive_control) || (hasAppLandmark && visibleControls >= 3) || gridCardContainers >= 2 && visibleControls >= 2;
 
   return {
     viewport_width: vw,
