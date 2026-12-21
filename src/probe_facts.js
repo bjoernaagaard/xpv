@@ -1798,6 +1798,22 @@ const probeFacts = (() => {
     return xpvFactsFromGeometry(svgPageGeometry(svg), { pageBg, emitVirtualTexts: false });
   }
 
+  function xpvPlainSvgSeriesFacts(svg) {
+    const full = xpvSvgChartFacts(svg);
+    const keep = {};
+    for (const key of ["crossed_quantile", "unreferenced_axis", "interpolated_step"]) {
+      if (full.marks[key]) keep[key] = full.marks[key];
+    }
+    if (!Object.keys(keep).length) return null;
+    const facts = xpvEmptyFacts();
+    facts.marks = keep;
+    facts.title =
+      svg.closest("figure")?.querySelector("h1, h2, h3, h4")?.textContent?.trim() ||
+      full.title ||
+      null;
+    return facts;
+  }
+
   function xpvCanvasFactsFromLog(canvas, { title = null, legend = null, panelRect } = {}) {
     const pageBg = canvas ? effectiveBg(canvas) : null;
     const log = canvas ? canvasLogs.get(canvas) : null;
@@ -2309,7 +2325,7 @@ const probeFacts = (() => {
       if (backend === "echarts") return xpvEchartsFacts(root);
       if (backend === "uplot") return xpvUplotFacts(root);
       if (backend === "observable-plot") return xpvPlotFacts(root);
-      if (backend === "svg") return xpvSvgChartFacts(root);
+      if (backend === "svg") return xpvPlainSvgSeriesFacts(root);
       if (backend === "matplotlib") return xpvMplFacts(root);
     } catch (err) {
       // Isolate library failures to their figure and report them through ChartFacts.error.

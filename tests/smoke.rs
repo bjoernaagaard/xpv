@@ -1334,7 +1334,14 @@ fn check_chrome_profiles(chart: &str) {
 
 fn check_series(report: &Value, expected: [bool; 3]) {
     let facts = &report["dom_metrics"]["figures"][0]["facts"];
-    assert!(facts.is_object() && facts["error"].is_null(), "{facts}");
+    if expected.iter().any(|&b| b) {
+        assert!(facts.is_object() && facts["error"].is_null(), "{facts}");
+    } else {
+        assert!(
+            facts.is_null() || (facts.is_object() && facts["error"].is_null()),
+            "{facts}"
+        );
+    }
     let ids = rule_ids(report);
     let observed = [
         "crossing-quantile-bands",
