@@ -1,6 +1,8 @@
 # Releasing xpv
 
-Package builds and PyPI publication run by hand. Hosted GitHub Actions (`ubuntu-latest`) runs CI and docs promotion, with no self-hosted runners. Build the Linux wheels and the sdist on `vps` and the macOS wheel on `mini`, then publish from `vps`. PyPI is the only artifact channel: the GitHub release carries the tag and notes, not files.
+xpv is released to PyPI, and its docs are served at https://xpv.dynd.ai. Builds, publication and the docs deployment run by hand. GitHub Actions only runs checks. Build the Linux wheels and the sdist on `vps` and the macOS wheel on `mini`, then publish from `vps`. PyPI is the only artifact channel: the GitHub release carries the tag and notes, not files.
+
+The PyPI token and the Cloudflare token are stored encrypted in `fnox` on every fleet machine, so no step needs a token from anywhere else.
 
 Run every step from a clean checkout of `main` at the release commit. Set `VERSION` to the `Cargo.toml` version and `REV` to `git rev-parse HEAD`.
 
@@ -92,24 +94,26 @@ scp dist/xpv-"$VERSION"-*macosx*.whl vps:"$PWD"/dist/
 
 ## 3. Publish to PyPI (vps)
 
-`dist/` must hold 5 wheels and `xpv-$VERSION.tar.gz`. Take `UV_PUBLISH_TOKEN` from Bitwarden.
+`dist/` must hold 5 wheels and `xpv-$VERSION.tar.gz`.
 
 ```sh
 ls dist/ && test -f "dist/xpv-$VERSION.tar.gz"
-uv publish 'dist/*'
+fnox -P pypi exec -- uv publish dist/*
 ```
 
 Never republish a version. If a later step fails, repair it at this revision.
 
-## 4. Promote production docs (GitHub Actions)
+## 4. Deploy the docs (vps)
 
-Production docs follow PyPI publication. Set the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repository secrets, then dispatch [.github/workflows/docs.yml](.github/workflows/docs.yml) on `main` at the release commit (or `--ref "v$VERSION"` when recovering after tagging):
+Wait until `uvx --refresh --python '>=3.13' xpv@latest --version` reports `$VERSION`. GitHub Actions builds the site to check it but never deploys it. Deploy from the checkout of the release commit:
 
 ```sh
-gh workflow run docs.yml --ref main
+npm ci --prefix website && npm run build --prefix website
+(cd website && fnox exec -- cf deploy ./out --force --tag "v$VERSION" --message "xpv $VERSION $REV")
+node website/scripts/check-version.mjs --live --release
 ```
 
-The workflow waits until PyPI serves `xpv` `$VERSION`, builds the docs site, deploys `website/out` to Cloudflare Workers with tag `v$VERSION`, and verifies the live pages with `node website/scripts/check-version.mjs --live --release`. Wait for the run to succeed before tagging.
+If the deploy or the check fails, repeat this step at `$REV` until the public pages serve `$VERSION`.
 
 ## 5. Tag and publish the GitHub release
 
@@ -119,4 +123,4 @@ git log --no-merges --format='- %s (%h)' "$previous..$REV" \
   | gh release create "v$VERSION" --target "$REV" --title "v$VERSION" --notes-file -
 ```
 
-The release is complete once the tag exists. If docs promotion failed, rerun step 4 at `$REV` before tagging.
+The release is complete once the tag exists. Do not tag before step 4 has passed.
