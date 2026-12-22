@@ -89,7 +89,7 @@ On each host (`vps` and `mini`), install the host-native wheel into a throwaway 
 After the macOS smoke test passes on `mini`, copy the macOS wheel to `vps`:
 
 ```sh
-scp dist/xpv-"$VERSION"-*macosx*.whl vps:"$PWD"/dist/
+scp dist/xpv-"$VERSION"-*macosx*.whl vps:src/xpv/dist/
 ```
 
 ## 3. Publish to PyPI (vps)
@@ -98,7 +98,7 @@ scp dist/xpv-"$VERSION"-*macosx*.whl vps:"$PWD"/dist/
 
 ```sh
 ls dist/ && test -f "dist/xpv-$VERSION.tar.gz"
-fnox -P pypi exec -- uv publish dist/*
+fnox -P pypi --no-defaults exec -- uv publish dist/*
 ```
 
 Never republish a version. If a later step fails, repair it at this revision.
