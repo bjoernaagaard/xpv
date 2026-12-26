@@ -15,12 +15,6 @@
       "name": "Smoke test",
       "command": "cargo test --locked --test smoke",
       "icon": "test"
-    },
-    {
-      "name": "Clean target",
-      "command": "cargo clean",
-      "icon": "configure",
-      "runOnSettle": true
     }
   ]
 }
