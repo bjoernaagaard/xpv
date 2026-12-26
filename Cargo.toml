@@ -93,6 +93,10 @@ lto = "thin"
 codegen-units = 16
 strip = true
 
+[profile.perf]
+inherits = "release"
+lto = false
+
 [profile.dev]
 debug = "line-tables-only"
 
